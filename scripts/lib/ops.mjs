@@ -164,6 +164,7 @@ export function run(command, args, options = {}) {
     input: options.input,
     maxBuffer: 256 * 1024 * 1024,
     timeout: options.timeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS,
+    killSignal: options.killSignal ?? "SIGTERM",
   });
   if (result.error && options.allowFailure !== true) {
     throw commandFailure(command, args, result);
@@ -2700,6 +2701,19 @@ export function copyDataFromContainer({ containerId, destination, timeoutMs }) {
   return { destination };
 }
 
+/**
+ * Readies a copy of /data for a snapshot: refuses one that holds an
+ * interrupted restore's safety copy (that /data was never verified), and
+ * removes a committed restore's leftover, which never goes in a snapshot.
+ */
+export function readyCopiedDataForSnapshot(dataDir, dataMount) {
+  if (fs.existsSync(path.join(dataDir, RESTORE_SAFETY_DIR_NAME))) {
+    return { ok: false, message: `${safetyCopyMessage(dataMount)} No snapshot was created.` };
+  }
+  fs.rmSync(path.join(dataDir, RESTORE_DONE_DIR_NAME), { recursive: true, force: true });
+  return { ok: true };
+}
+
 /** Hashes and records every file in a copied data directory. */
 export function collectDataManifest(dataDir) {
   requireDirectory(dataDir, "Copied data directory");
@@ -2776,13 +2790,20 @@ export function assertDataSnapshotValid({ dataManifest, workerLayout }) {
 // The swap's states, inside the data volume: no $SAFETY (nothing in flight);
 // $SAFETY holding the previous data (a restore in flight, not yet verified);
 // $DONE (verified, the previous data is garbage). A restore killed in flight
-// (SIGKILL, a crash, a power loss) leaves $SAFETY: what is in /data was never
-// verified, so the next restore first puts the previous data back and then
-// proceeds, and its own rollback returns to that data.
+// (SIGKILL, a crash, a power loss) leaves $SAFETY. Nothing decides on its own
+// what happens to it: chat may have run on the unverified data since, and
+// putting the previous data back would discard what was written there. A
+// restore refuses (exit 3) until the operator chooses (safetyCopyMessage).
+// Entries of these names inside a snapshot (an older backup copied them) are
+// never restored.
 const RESTORE_DATA_SCRIPT = `
 set -eu
 SAFETY=/data/${RESTORE_SAFETY_DIR_NAME}
 DONE=/data/${RESTORE_DONE_DIR_NAME}
+if [ -e "$SAFETY" ]; then
+  echo "restore-data-refused-safety-copy"
+  exit 3
+fi
 rollback() {
   for entry in /data/* /data/.[!.]* /data/..?*; do
     [ -e "$entry" ] || continue
@@ -2796,14 +2817,6 @@ rollback() {
   rmdir "$SAFETY" 2>/dev/null || true
 }
 rm -rf "$DONE"
-if [ -e "$SAFETY" ]; then
-  rollback
-  if [ -e "$SAFETY" ]; then
-    echo "An interrupted restore left $SAFETY inside the data volume and it could not be put back." >&2
-    exit 3
-  fi
-  echo "restore-data-note-interrupted-rolled-back"
-fi
 mkdir -p "$SAFETY"
 move_failed=0
 for entry in /data/* /data/.[!.]* /data/..?*; do
@@ -2816,7 +2829,15 @@ if [ "$move_failed" -ne 0 ]; then
   rollback
   exit 1
 fi
-if ! cp -a /restore/${DATA_DIR_NAME}/. /data/; then
+copy_failed=0
+for entry in /restore/${DATA_DIR_NAME}/* /restore/${DATA_DIR_NAME}/.[!.]* /restore/${DATA_DIR_NAME}/..?*; do
+  [ -e "$entry" ] || continue
+  case "\${entry##*/}" in
+    ${RESTORE_SAFETY_DIR_NAME}|${RESTORE_DONE_DIR_NAME}) continue ;;
+  esac
+  cp -a "$entry" /data/ || { copy_failed=1; break; }
+done
+if [ "$copy_failed" -ne 0 ]; then
   echo "Copying snapshot data failed; rolling back the previous data directory." >&2
   rollback
   exit 1
@@ -2869,6 +2890,16 @@ fi
 echo "finalize-data-ok"
 `;
 
+const DISCARD_SAFETY_COPY_SCRIPT = `
+set -eu
+rm -rf /data/${RESTORE_SAFETY_DIR_NAME} /data/${RESTORE_DONE_DIR_NAME}
+echo "discard-safety-copy-ok"
+`;
+
+const SAFETY_COPY_PRESENT_SCRIPT = `
+if [ -e /data/${RESTORE_SAFETY_DIR_NAME} ]; then echo "safety-copy-present"; else echo "safety-copy-absent"; fi
+`;
+
 const INSPECT_DATA_SCRIPT = `
 set -eu
 printf 'ROOT %s\\n' "$(stat -c '%u:%g' /data)"
@@ -2894,13 +2925,28 @@ function dataMountArgs(dataMount, extraMounts = []) {
   return args;
 }
 
-/** Runs a short-lived root shell helper container (no network) against /data. */
+/** The data helper label's value: which data volume or directory a helper works on, so one install never touches another's helpers. */
+function dataHelperLabel(dataMount) {
+  const target = dataMount.type === "volume" ? `volume:${dataMount.name}` : `bind:${sha256Text(path.resolve(dataMount.hostPath)).slice(0, 32)}`;
+  return `${DATA_HELPER_LABEL}=${target}`;
+}
+
+/**
+ * Runs a short-lived root shell helper container (no network) against /data.
+ * The timeout is real: the CLI is killed with SIGKILL and the named container
+ * removed. A gentler signal is forwarded to the shell, which as PID 1 may
+ * ignore it, and the CLI would then wait for the container to exit. `timedOut` says the helper was stopped, so whatever it
+ * was doing may be half done. Throws if the container cannot be removed.
+ */
 export function runDataHelper({ dataMount, helperImage, extraMounts = [], script, timeoutMs = 300_000 }) {
+  const name = `confab-data-helper-${crypto.randomBytes(6).toString("hex")}`;
   const args = [
     "run",
     "--rm",
+    "--name",
+    name,
     "--label",
-    DATA_HELPER_LABEL,
+    dataHelperLabel(dataMount),
     "--network",
     "none",
     "--user",
@@ -2912,51 +2958,99 @@ export function runDataHelper({ dataMount, helperImage, extraMounts = [], script
     "-c",
     script,
   ];
-  const result = docker(args, { allowFailure: true, timeoutMs });
-  return result;
+  const result = docker(args, { allowFailure: true, timeoutMs, killSignal: "SIGKILL" });
+  const timedOut = result.error?.code === "ETIMEDOUT";
+  if (timedOut) {
+    docker(["rm", "-f", name], { allowFailure: true, timeoutMs: 60_000 });
+    if (docker(["ps", "-aq", "--filter", `name=^${name}$`], { allowFailure: true }).stdout.trim() !== "") {
+      throw new Error(`The data helper ${name} timed out after ${timeoutMs}ms and could not be removed; it may still be changing /data. Remove it (docker rm -f ${name}) before anything else.`);
+    }
+  }
+  return { ...result, timedOut };
+}
+
+/** A restore refused to start: an interrupted restore left its safety copy. Nothing was changed. */
+export class SafetyCopyPresentError extends Error {
+  constructor(dataMount) {
+    super(safetyCopyMessage(dataMount));
+    this.name = "SafetyCopyPresentError";
+  }
+}
+
+/** What a leftover safety copy is and the operator's two ways forward. */
+export function safetyCopyMessage(dataMount) {
+  const where = dataMount.type === "volume" ? `the data volume ${dataMount.name}` : `the data directory ${dataMount.hostPath}`;
+  return (
+    `An interrupted restore left ${RESTORE_SAFETY_DIR_NAME} in ${where}. It holds the data from before that restore; ` +
+    "/data itself holds data that restore never verified, and anything chat wrote after it came back. Nothing was changed. " +
+    "Decide which data to keep, then run one of:\n" +
+    "  node scripts/restore.mjs --discard-safety-copy       keep the current data and delete the safety copy\n" +
+    "  node scripts/restore.mjs --roll-back-to-safety-copy  put the safety copy back, replacing the current data\n" +
+    'See "An interrupted restore" in docs/deployment.md.'
+  );
+}
+
+/** Whether /data holds a restore safety copy. */
+export function safetyCopyPresent({ dataMount, helperImage }) {
+  const result = runDataHelper({ dataMount, helperImage, script: SAFETY_COPY_PRESENT_SCRIPT, timeoutMs: 120_000 });
+  if (result.stdout.includes("safety-copy-present")) {
+    return true;
+  }
+  if (result.stdout.includes("safety-copy-absent")) {
+    return false;
+  }
+  throw new Error(`Could not look for ${RESTORE_SAFETY_DIR_NAME} in /data: ${trimOutput(result.stderr) || `helper exited ${String(result.status)}`}`);
+}
+
+/** Deletes the safety copy (and a committed restore's leftover), keeping /data as it is. */
+export function discardSafetyCopy({ dataMount, helperImage }) {
+  const result = runDataHelper({ dataMount, helperImage, script: DISCARD_SAFETY_COPY_SCRIPT });
+  if (result.status !== 0 || !result.stdout.includes("discard-safety-copy-ok")) {
+    throw new Error(`Could not delete ${RESTORE_SAFETY_DIR_NAME}: ${trimOutput(result.stderr) || `helper exited ${String(result.status)}`}`);
+  }
 }
 
 /**
  * Replaces /data contents with the snapshot data inside a transactional helper:
  * the previous contents move to a hidden safety directory, the snapshot is
- * copied in, and ownership becomes 65532:65532. Any failure rolls back to the
- * previous data before returning non-zero.
+ * copied in, and ownership becomes 65532:65532. A failure inside the helper
+ * rolls back before it exits; any failure here (a timeout included) may leave
+ * the swap half done, so the caller rolls back with rollbackDataRestore.
+ * Throws SafetyCopyPresentError, having changed nothing, when an interrupted
+ * restore left its safety copy.
  */
-export function restoreDataTransaction({ dataMount, helperImage, snapshotDir, logger }) {
+export function restoreDataTransaction({ dataMount, helperImage, snapshotDir, logger, timeoutMs = 3_600_000 }) {
   requireDirectory(snapshotDir, "Snapshot directory");
   const result = runDataHelper({
     dataMount,
     helperImage,
     extraMounts: ["-v", `${snapshotDir}:/restore:ro`],
     script: RESTORE_DATA_SCRIPT,
+    timeoutMs,
   });
+  if (result.status === 3 && result.stdout.includes("restore-data-refused-safety-copy")) {
+    throw new SafetyCopyPresentError(dataMount);
+  }
+  if (result.timedOut) {
+    throw new Error(`Restoring data into /data did not finish within ${Math.round(timeoutMs / 1000)}s; the helper was stopped.`);
+  }
   if (result.status !== 0 || !result.stdout.includes("restore-data-ok")) {
     throw new Error(
-      `Restoring data into /data failed; the previous data directory was left in place.\n${trimOutput(result.stderr) || trimOutput(result.stdout) || `helper exited ${String(result.status)}`}`,
+      `Restoring data into /data failed.\n${trimOutput(result.stderr) || trimOutput(result.stdout) || `helper exited ${String(result.status)}`}`,
     );
   }
-  if (logger !== undefined) {
-    if (result.stdout.includes("restore-data-note-interrupted-rolled-back")) {
-      logger.warn(
-        `An earlier restore was interrupted before it was verified and left its pre-restore data in ${RESTORE_SAFETY_DIR_NAME}; that data was put back first, so a rollback now returns to it.`,
-      );
-    }
-    logger.info("Restored snapshot data into /data with ownership 65532:65532 (previous data staged for rollback)");
-  }
+  logger?.info("Restored snapshot data into /data with ownership 65532:65532 (previous data staged for rollback)");
 }
 
 /**
  * Removes data helper containers a killed docker client left behind (Created
- * or Exited, holding the data volume), and throws if one is still running: an
- * earlier restore's helper is then still changing /data. Called under the
- * backup lock, before anything live changes.
+ * or Exited, holding this install's data volume or directory), and throws if
+ * one is still running: an earlier restore's helper is then still changing
+ * /data. Called under the backup lock, before anything live changes.
  */
 export function clearLeftoverDataHelpers(dataMount) {
-  const filters = ["--filter", `label=${DATA_HELPER_LABEL}`];
-  if (dataMount.type === "volume") {
-    filters.push("--filter", `volume=${dataMount.name}`);
-  }
-  const listed = docker(["ps", "-a", ...filters, "--format", "{{.ID}}\t{{.State}}"]).stdout;
+  const label = dataHelperLabel(dataMount);
+  const listed = docker(["ps", "-a", "--filter", `label=${label}`, "--format", "{{.ID}}\t{{.State}}"]).stdout;
   const leftovers = [];
   for (const line of listed.split(/\r?\n/)) {
     const [id, state] = line.trim().split("\t");
@@ -2965,7 +3059,7 @@ export function clearLeftoverDataHelpers(dataMount) {
     }
     if (state === "running" || state === "restarting") {
       throw new Error(
-        `A data helper container (${id}) from an earlier restore is still running against /data. Wait for it to exit (docker ps --filter label=${DATA_HELPER_LABEL}); no live state was changed.`,
+        `A data helper container (${id}) from an earlier restore is still running against /data. Wait for it to exit (docker ps --filter label=${label}); no live state was changed.`,
       );
     }
     leftovers.push(id);
@@ -2980,6 +3074,15 @@ export function clearLeftoverDataHelpers(dataMount) {
 export function listProjectVolumes(projectName) {
   assertValidComposeProjectName(projectName);
   return docker(["volume", "ls", "-q", "--filter", `label=com.docker.compose.project=${projectName}`])
+    .stdout.split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+}
+
+/** The networks Docker holds for a Compose project. */
+export function listProjectNetworks(projectName) {
+  assertValidComposeProjectName(projectName);
+  return docker(["network", "ls", "-q", "--filter", `label=com.docker.compose.project=${projectName}`])
     .stdout.split(/\r?\n/)
     .map((line) => line.trim())
     .filter((line) => line.length > 0);
@@ -3002,7 +3105,8 @@ export function runningServices(projectName) {
 
 /** Rolls /data back to the content preserved in the restore safety directory. */
 export function rollbackDataRestore({ dataMount, helperImage, logger }) {
-  const result = runDataHelper({ dataMount, helperImage, script: ROLLBACK_DATA_SCRIPT });
+  clearLeftoverDataHelpers(dataMount);
+  const result = runDataHelper({ dataMount, helperImage, script: ROLLBACK_DATA_SCRIPT, timeoutMs: 3_600_000 });
   if (result.status !== 0 || !result.stdout.includes("rollback-data-ok")) {
     throw new Error(
       `Could not roll back /data from the restore safety directory.\n${trimOutput(result.stderr) || trimOutput(result.stdout)}`,
@@ -3015,7 +3119,7 @@ export function rollbackDataRestore({ dataMount, helperImage, logger }) {
 
 /** Removes the restore safety directory after a healthy restore. */
 export function finalizeDataRestore({ dataMount, helperImage, logger }) {
-  const result = runDataHelper({ dataMount, helperImage, script: FINALIZE_DATA_SCRIPT });
+  const result = runDataHelper({ dataMount, helperImage, script: FINALIZE_DATA_SCRIPT, timeoutMs: 3_600_000 });
   if (result.status !== 0 || !result.stdout.includes("finalize-data-ok")) {
     throw new Error(
       `Restored data is healthy, but the temporary pre-restore data directory could not be removed.\n${trimOutput(result.stderr) || trimOutput(result.stdout)}`,
@@ -3032,7 +3136,7 @@ export function finalizeDataRestore({ dataMount, helperImage, logger }) {
  * restore safety directory remains.
  */
 export function inspectDataOwnership({ dataMount, helperImage }) {
-  const result = runDataHelper({ dataMount, helperImage, script: INSPECT_DATA_SCRIPT });
+  const result = runDataHelper({ dataMount, helperImage, script: INSPECT_DATA_SCRIPT, timeoutMs: 3_600_000 });
   if (result.status !== 0) {
     throw new Error(
       `Could not inspect /data ownership: ${trimOutput(result.stderr) || trimOutput(result.stdout)}`,

@@ -131,3 +131,7 @@ export function verifySnapshotIntegrity(options: {
   snapshot: { kind: string; id: string; dir: string; manifest: unknown; dataDir: string; configDir: string };
   shouldStop?: () => boolean;
 }): Promise<{ ok: boolean; problems: string[] }>;
+
+export type DataMount = { type: "volume"; name: string } | { type: "bind"; hostPath: string };
+
+export function readyCopiedDataForSnapshot(dataDir: string, dataMount: DataMount): { ok: true } | { ok: false; message: string };

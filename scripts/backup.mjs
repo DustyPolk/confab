@@ -64,6 +64,7 @@ import {
   parsePromotionWeekday,
   planBackup,
   planRetention,
+  printable,
   promoteManifestToWeekly,
   snapshotRelativePath,
   validateManifest,
@@ -342,6 +343,10 @@ async function runBackup({ config, plan, promotionWeekday, context, signal }) {
     await checkpoint("after the copy; workerd is running again and nothing was committed");
 
     // ---- Validate the copied data and build the manifest --------------------
+    const ready = ops.readyCopiedDataForSnapshot(dataDir, context.dataMount);
+    if (!ready.ok) {
+      throw new BackupFailure("copy_failed", ready.message);
+    }
     const dataManifest = ops.collectDataManifest(dataDir);
     const dataStats = ops.assertDataSnapshotValid({ dataManifest, workerLayout });
     logger.info(
@@ -718,7 +723,7 @@ main().then(
   (error) => {
     logger.error(ops.formatError(error));
     if (process.env.CONFAB_DEBUG === "1" && error instanceof Error && error.stack) {
-      process.stderr.write(`${error.stack}\n`);
+      process.stderr.write(`${error.stack.split("\n").map(printable).join("\n")}\n`);
     }
     process.exitCode = 1;
   },

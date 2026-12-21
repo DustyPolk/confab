@@ -414,6 +414,10 @@ if (callsRecord && (cmd === "compose" || cmd === "run")) {
   fs.appendFileSync(callsRecord, JSON.stringify(args) + "\\n");
 }
 if (cmd === "run") {
+  if (args[args.length - 1].includes("safety-copy-absent")) {
+    process.stdout.write("safety-copy-absent\\n");
+    process.exit(0);
+  }
   // The ownership helper: report the owner it was asked to set, as stat would.
   if (${JSON.stringify(helperChown)} === "fail") {
     process.stderr.write("injected helper failure\\n");
@@ -457,7 +461,7 @@ if (cmd === "image" && args[1] === "inspect") {
   }
   process.exit(1);
 }
-if (cmd === "volume" && args[1] === "ls") process.exit(0);
+if ((cmd === "volume" || cmd === "network") && args[1] === "ls") process.exit(0);
 if (cmd === "ps" && (args.includes("status=running") || args.some((arg) => arg.startsWith("label=org.confab.data-helper")))) process.exit(0);
 if (cmd === "ps") {
   if (args.includes("--format")) {
@@ -1532,13 +1536,14 @@ describe("a restore over a running stack whose env file the scripts refuse", () 
    * A docker that runs a stack: one workerd container, running until
    * `compose stop`. `editEnvOnInspect` appends a refused line to the live env
    * file on the first inspect, after the pre-flight read it, the way a
-   * concurrent edit would. The first `compose up` always fails. `fresh` starts
-   * with no container until `compose create`, as on a new host; its
-   * `compose down` fails like Compose's when the env file is gone.
+   * concurrent edit would. The first `compose up` fails unless the data
+   * helper does. `fresh` starts with no container until `compose create`, as
+   * on a new host; `caddyBefore` adds a Caddy that runs on its own there, and
+   * `caddy().caddyRemoved` says whether anything removed it.
    */
   function installStackDocker(
     fixture: ReturnType<typeof buildSnapshotFixture>,
-    { helperFails, editEnvOnInspect, fresh = false, caddyStaysDown = false }: { helperFails: boolean; editEnvOnInspect: boolean; fresh?: boolean; caddyStaysDown?: boolean },
+    { helperFails, editEnvOnInspect, fresh = false, caddyStaysDown = false, caddyBefore = false, safetyCopy = false, helperSleepMs = 0, helperStillRunning = false, swapRefuses = false }: { helperFails: boolean; editEnvOnInspect: boolean; fresh?: boolean; caddyStaysDown?: boolean; caddyBefore?: boolean; safetyCopy?: boolean; helperSleepMs?: number; helperStillRunning?: boolean; swapRefuses?: boolean },
   ) {
     const binDir = path.join(fixture.root, "stack-bin");
     fs.mkdirSync(binDir, { recursive: true });
@@ -1546,7 +1551,7 @@ describe("a restore over a running stack whose env file the scripts refuse", () 
     const calls = path.join(fixture.root, "stack-calls.jsonl");
     const renderedPath = path.join(fixture.root, "stack-rendered.json");
     fs.writeFileSync(renderedPath, JSON.stringify(fixture.renderedCompose));
-    fs.writeFileSync(state, JSON.stringify({ running: !fresh, caddy: !fresh, created: !fresh, inspected: false, ups: 0 }));
+    fs.writeFileSync(state, JSON.stringify({ running: !fresh, caddy: !fresh || caddyBefore, caddyExists: !fresh || caddyBefore, caddyRemoved: false, created: !fresh, inspected: false, ups: 0 }));
     // "node --": this Node reads an --env-file anywhere in argv, so without it a
     // Compose call naming a missing env file would fail in Node itself.
     const script = `#!/usr/bin/env -S node --
@@ -1565,14 +1570,23 @@ if (args[0] === "image" && args[1] === "inspect") {
     Config: { Labels: { ${JSON.stringify(WORKERD_VERSION_LABEL)}: ${JSON.stringify(PINNED_IMAGES.workerdVersion)} } }, RepoDigests: [] }]));
 }
 if (args[0] === "volume" && args[1] === "ls") out("");
-if (args[0] === "ps" && args.some((arg) => arg.startsWith("label=org.confab.data-helper"))) out("");
+if (args[0] === "network" && args[1] === "ls") out(st.network ? "net1\\n" : "");
+if (args[0] === "network" && args[1] === "rm") { st.network = false; save(); out(""); }
+if (args[0] === "rm") {
+  if (args.includes("wkr1")) { st.created = false; st.running = false; }
+  if (args.includes("cdy1")) { st.caddyExists = false; st.caddy = false; st.caddyRemoved = true; }
+  save(); out("");
+}
+if (args[0] === "ps" && args.some((arg) => arg.startsWith("label=org.confab.data-helper"))) out(${JSON.stringify(helperStillRunning)} ? "hlp1\\trunning\\n" : "");
 if (args[0] === "ps" && args.includes("status=running")) out((st.caddy ? "caddy\\n" : "") + (st.running ? "workerd\\n" : ""));
-if (args[0] === "ps" && args.includes("label=com.docker.compose.service=caddy")) out(st.created ? "cdy1\\n" : "");
-if (args[0] === "ps") out(!st.created ? "" : args.includes("--format") ? ${JSON.stringify(`confab-workerd-1\t${fixture.fakeRepoRoot}\n`)} : "wkr1\\n");
-if (args[0] === "compose" && args.includes("create")) { st.created = true; save(); out(""); }
+if (args[0] === "ps" && args.includes("label=com.docker.compose.service=caddy")) out(st.caddyExists ? "cdy1\\n" : "");
+if (args[0] === "ps" && args.includes("label=com.docker.compose.service=workerd")) out(st.created ? "wkr1\\n" : "");
+if (args[0] === "ps" && args.includes("--format")) out(st.created ? ${JSON.stringify(`confab-workerd-1\t${fixture.fakeRepoRoot}\n`)} : "");
+if (args[0] === "ps") out((st.caddyExists ? "cdy1\\n" : "") + (st.created ? "wkr1\\n" : ""));
+if (args[0] === "compose" && args.includes("create")) { st.created = true; st.network = true; save(); out(""); }
 if (args[0] === "compose" && args.includes("down")) {
   if (!fs.existsSync(${JSON.stringify(fixture.envTarget)})) { process.stderr.write("couldn't find env file\\n"); process.exit(1); }
-  st.created = false; st.running = false; save(); out("");
+  st.created = false; st.running = false; st.caddyExists = false; st.caddy = false; st.caddyRemoved = true; save(); out("");
 }
 if (args[0] === "inspect" && args[1] === "cdy1") {
   out(JSON.stringify([{ Id: "cdy1", State: st.caddy ? { Status: "running", Running: true, ExitCode: 0 } : { Status: "exited", Running: false, ExitCode: 1 } }]));
@@ -1589,17 +1603,21 @@ if (args[0] === "inspect") {
 if (args[0] === "compose" && args.includes("config")) out(fs.readFileSync(${JSON.stringify(renderedPath)}, "utf8"));
 if (args[0] === "compose" && args.includes("stop")) { st.running = false; save(); out(""); }
 if ((args[0] === "compose" && args.includes("start")) || args[0] === "start") { st.running = true; save(); out(""); }
+if (args[0] === "compose" && args.includes("--no-deps") && args.includes("caddy")) { st.caddy = true; st.caddyExists = true; save(); out(""); }
 if (args[0] === "compose" && args.includes("up")) {
   st.ups += 1; save();
-  if (st.ups === 1) { process.stderr.write("injected up failure\\n"); process.exit(1); }
+  if (st.ups === 1 && !${JSON.stringify(helperFails)}) { process.stderr.write("injected up failure\\n"); process.exit(1); }
   st.running = true; st.caddy = !${JSON.stringify(caddyStaysDown)}; save(); out("");
 }
 if (args[0] === "run") {
   // The ownership helper reports the owner it set; the last argument names it.
   if (args.includes("CHOWN")) out(args[args.length - 1] + "\\n");
   const script = args[args.length - 1];
+  if (script.includes("restore-data-ok")) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${JSON.stringify(helperSleepMs)});
+  if (script.includes("restore-data-ok") && ${JSON.stringify(swapRefuses)}) out("restore-data-refused-safety-copy\\n", 3);
   if (script.includes("restore-data-ok")) out(${JSON.stringify(helperFails)} ? "" : "restore-data-ok\\n", ${JSON.stringify(helperFails)} ? 1 : 0);
   if (script.includes("rollback-data-ok")) out("rollback-data-ok\\n");
+  if (script.includes("safety-copy-absent")) out(${JSON.stringify(safetyCopy)} ? "safety-copy-present\\n" : "safety-copy-absent\\n");
   out("");
 }
 process.stderr.write("unexpected: " + JSON.stringify(args) + "\\n");
@@ -1611,6 +1629,7 @@ process.exit(1);
       PATH: `${binDir}:${process.env.PATH ?? ""}`,
       calls: () => (fs.existsSync(calls) ? read() : []),
       containerExists: () => JSON.parse(fs.readFileSync(state, "utf8")).created as boolean,
+      caddy: () => JSON.parse(fs.readFileSync(state, "utf8")) as { caddy: boolean; caddyRemoved: boolean },
     };
   }
 
@@ -1620,6 +1639,66 @@ process.exit(1);
     fs.writeFileSync(fixture.envTarget, LIVE_ENV, { mode: 0o640 });
     return fixture;
   }
+
+  it("refuses before writing or stopping anything while an interrupted restore's safety copy is in /data", () => {
+    const fixture = stackFixture();
+    const before = fs.readFileSync(fixture.envTarget, "utf8");
+    const docker = installStackDocker(fixture, { helperFails: false, editEnvOnInspect: false, safetyCopy: true });
+    const res = runRestore(fixture, { PATH: docker.PATH });
+    expect(res.status).toBe(1);
+    expect(res.output).toMatch(/An interrupted restore left \.confab-restore-old in the data volume confab_data/);
+    expect(res.output).toMatch(/--discard-safety-copy/);
+    expect(res.output).toMatch(/--roll-back-to-safety-copy/);
+    expect(res.output).toMatch(/no live state was changed/);
+    expect(docker.calls().some((args) => args.includes("stop") || args.includes("up") || (args[0] === "run" && args[args.length - 1]!.includes("restore-data-ok")))).toBe(false);
+    expect(fs.readFileSync(fixture.envTarget, "utf8")).toBe(before);
+    expect(fs.existsSync(path.join(fixture.backupDir, ".backup.lock"))).toBe(false);
+  });
+
+  it("refuses before writing or stopping anything while an earlier restore's data helper still runs", () => {
+    const fixture = stackFixture();
+    const before = fs.readFileSync(fixture.envTarget, "utf8");
+    const docker = installStackDocker(fixture, { helperFails: false, editEnvOnInspect: false, helperStillRunning: true });
+    const res = runRestore(fixture, { PATH: docker.PATH });
+    expect(res.status).toBe(1);
+    expect(res.output).toMatch(/A data helper container \(hlp1\) from an earlier restore is still running against \/data/);
+    expect(docker.calls().some((args) => args.includes("stop") || args.includes("up") || (args[0] === "run" && args[args.length - 1]!.includes("safety-copy-absent")))).toBe(false);
+    expect(fs.readFileSync(fixture.envTarget, "utf8")).toBe(before);
+  });
+
+  it("treats a safety copy found by the swap itself as a refusal: it never rolls /data back to it", () => {
+    const fixture = stackFixture();
+    fs.rmSync(fixture.envTarget);
+    const docker = installStackDocker(fixture, { helperFails: false, editEnvOnInspect: false, fresh: true, swapRefuses: true });
+    const res = runRestore(fixture, { PATH: docker.PATH });
+    expect(res.status).toBe(1);
+    expect(res.output).toMatch(/An interrupted restore left \.confab-restore-old in the data volume/);
+    expect(res.output).toMatch(/Restore failed before replacing \/data/);
+    expect(docker.calls().some((args) => args[0] === "run" && args[args.length - 1]!.includes("rollback-data-ok"))).toBe(false);
+    expect(fs.existsSync(fixture.envTarget)).toBe(false);
+  });
+
+  it("says at once that a Ctrl-C was noted while a long data swap runs", async () => {
+    const fixture = stackFixture();
+    const docker = installStackDocker(fixture, { helperFails: false, editEnvOnInspect: false, helperSleepMs: 4_000 });
+    const child = spawn(process.execPath, [RESTORE_SCRIPT, "--snapshot", fixture.snapshotId], {
+      cwd: REPO_ROOT,
+      env: { ...process.env, PATH: docker.PATH, CONFAB_REPO_ROOT: fixture.fakeRepoRoot, CONFAB_BACKUP_DIR: fixture.backupDir, CONFAB_COMPOSE_FILE: fixture.composeTarget, CONFAB_ENV_FILE: fixture.envTarget },
+      stdio: ["ignore", "pipe", "pipe"],
+      detached: true,
+    });
+    let output = "";
+    child.stdout!.on("data", (chunk) => (output += chunk));
+    child.stderr!.on("data", (chunk) => (output += chunk));
+    const exited = new Promise((resolve) => child.on("close", resolve));
+    await ops.poll(() => (docker.calls().some((args) => args[0] === "run" && args[args.length - 1]!.includes("restore-data-ok")) ? true : undefined), "the data swap to start", 20_000, 20);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const sent = Date.now();
+    process.kill(-child.pid!, "SIGINT");
+    await ops.poll(() => (output.includes("stop requested: finishing the current step") ? true : undefined), "the notice", 5_000, 20);
+    expect(Date.now() - sent).toBeLessThan(1_500);
+    await exited;
+  });
 
   it("is refused before the restore stops or writes anything", () => {
     const fixture = stackFixture();
@@ -1638,8 +1717,11 @@ process.exit(1);
     const docker = installStackDocker(fixture, { helperFails: true, editEnvOnInspect: true });
     const res = runRestore(fixture, { PATH: docker.PATH });
     expect(res.status).not.toBe(0);
-    expect(res.output).toMatch(/The previous stack is running again with the previous configuration/);
-    expect(res.output).not.toMatch(/Could not bring the previous stack back/);
+    // A failed swap may be half done, so it is rolled back like any failure after the swap began.
+    expect(res.output).toMatch(/Restore failed after it began replacing \/data/);
+    expect(docker.calls().some((args) => args[0] === "run" && args[args.length - 1]!.includes("rollback-data-ok"))).toBe(true);
+    expect(res.output).toMatch(/the previous stack is running again/);
+    expect(res.output).not.toMatch(/Rollback could not bring the previous stack back/);
   });
 
   it("cannot keep the previous stack down when the restored stack fails to start", () => {
@@ -1662,13 +1744,27 @@ process.exit(1);
     expect(res.output).not.toMatch(/running again/);
   });
 
-  it("on a new host, removes the restored containers while Compose can still read the env file it created, then deletes it", () => {
+  it("on a host with no workerd but a Caddy, removes only what the restore created and starts that Caddy again", () => {
+    const fixture = buildSnapshotFixture();
+    fs.writeFileSync(fixture.composeTarget, REAL_COMPOSE_YAML);
+    fs.writeFileSync(fixture.envTarget, LIVE_ENV, { mode: 0o640 });
+    const docker = installStackDocker(fixture, { helperFails: false, editEnvOnInspect: false, fresh: true, caddyBefore: true });
+    const res = runRestore(fixture, { PATH: docker.PATH });
+    expect(res.status).not.toBe(0);
+    expect(res.output).toMatch(/No previous workerd container existed/);
+    expect(res.output).toMatch(/removed the 1 container, 1 network the restore created; caddy, which ran before, is running again/);
+    expect(docker.calls().some((args) => args.includes("down"))).toBe(false);
+    expect(docker.caddy()).toMatchObject({ caddy: true, caddyRemoved: false });
+    expect(docker.containerExists()).toBe(false);
+  });
+
+  it("on a new host, removes the restored containers, then deletes the env file it created", () => {
     const fixture = buildSnapshotFixture();
     fs.writeFileSync(fixture.composeTarget, REAL_COMPOSE_YAML);
     const docker = installStackDocker(fixture, { helperFails: false, editEnvOnInspect: false, fresh: true });
     const res = runRestore(fixture, { PATH: docker.PATH });
     expect(res.status).not.toBe(0);
-    expect(res.output).toMatch(/Restore failed after replacing \/data/);
+    expect(res.output).toMatch(/Restore failed after it began replacing \/data/);
     expect(res.output).toMatch(/No previous workerd container existed/);
     expect(res.output).not.toMatch(/Could not remove/);
     expect(docker.containerExists()).toBe(false);

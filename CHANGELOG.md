@@ -52,23 +52,41 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   needs only that destination's settings (another destination's typo does not stop it), and stops
   cleanly on SIGINT, SIGTERM, SIGHUP, and SIGQUIT. Weekly ids are never in a destination, and say
   so. See `docs/deployment.md`, "Restore from a destination".
-  - A manifest string holding a control, bidi, or other hidden character is refused, and the
-    identifiers a restore prints or passes to Docker must have the form the backup writes. Every
-    line the restore, the drill, and `--list` print is made printable.
+  - A manifest string holding a control character (C0, DEL, C1, a line or paragraph separator, or
+    an unpaired surrogate) is refused, and the identifiers a restore prints or passes to Docker
+    must have the form the backup writes. Paths, branch names, and package.json values are kept as
+    the backup found them, so a ZWNJ in an env file path or an emoji in a branch name still
+    restores. Every line the restore, the drill, and `--list` print writes control, bidi, and
+    invisible characters as `\u` escapes.
   - Under sudo, restic cannot give restored files their recorded owner and reports each one. A
     download whose only errors are those is accepted, so a root restore or drill no longer fails with
     `download_failed`. Listing and downloading take no repository lock.
   - A download that writes more than the manifest declares (plus two allocation units a file and
     16,384 more, the unit measured in the staging directory so ext4 bigalloc clusters count) is
     stopped and refused.
+  - Every data helper has a real timeout (a named container, killed and removed on timeout); a swap
+    that fails or times out is followed by the data rollback, never reported as success. A
+    Ctrl-C during the live part is answered with one line at once.
+  - A failed restore on a host with no `workerd` removes only the containers, networks and volumes
+    it created, and starts again a Caddy that ran before. Leftover data helpers are removed only
+    when they hold this install's data.
 - `pnpm backup:verify -- --destination <ID>`, the restore drill: downloads the newest snapshot in a
   destination, runs it through the restore's checks without changing anything live, and records
   its outcome under `drills` in `status.json`: when it ran, whether it passed, the failure code,
   and when it last passed. `lastVerifiedAt` stays the nightly read-back's. `confab-backup-verify.timer`
   runs it weekly on Sundays at 05:00. The backup always wins: a backup or restore that needs the lock
   asks a running drill to give way and waits up to 5 minutes; the drill stops, records nothing, and
-  exits 75, which the unit does not count as a failure. See `docs/deployment.md`, "Restore drill",
-  for what it does and does not prove.
+  exits 75, which the unit does not count as a failure. It gives way during the restic image pull
+  too, and a stop signal ends its checksum pass after the current file. A drill killed with
+  SIGKILL (or a power loss) no longer stops the nightly: the lock records the holder's boot id and
+  process start time, and the next backup, restore or drill takes over a drill's lock once the
+  drill is proven gone. See `docs/deployment.md`, "Restore drill", for what it does and does not
+  prove.
+- After an interrupted restore, `node scripts/restore.mjs --discard-safety-copy` keeps the current
+  `/data` and deletes the safety copy it left, and `--roll-back-to-safety-copy` puts the safety copy
+  back. Until the operator chooses, a restore refuses before changing anything and a backup refuses
+  to commit; nothing chooses automatically. A backup never includes `.confab-restore-old` or
+  `.confab-restore-done`, and a restore skips them in an older snapshot.
 - `pnpm test:backup-remote`, a Docker-backed test of the destinations against a pinned S3 test
   server and a local path, with a CI job. `pnpm test:backup-restore` also restores from a
   destination on a host with no stack, and refuses hostile and damaged snapshots. It now runs in CI
@@ -88,8 +106,8 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   including whoever created the Channel, that removals are not announced, and that a removed Member
   comes back only if a member adds them again.
 - `confab-backup.service` now allows 4 hours (`TimeoutStartSec=4h`, was 2h) and sets
-  `TimeoutStopSec=2min`. `TimeoutStartSec` must cover 83 minutes (at the default copy timeout,
-  grace period, and health wait) plus every destination's budget; `docs/deployment.md`,
+  `TimeoutStopSec=2min`. `TimeoutStartSec` must cover 88 minutes (at the default copy timeout,
+  grace period, health wait, and the wait for a restore drill to give way) plus every destination's budget; `docs/deployment.md`,
   "Scheduling", has the formula. A run under systemd warns, naming the numbers, when it does not.
 - The backup warns, naming the numbers, when `TimeoutStopSec` is shorter than the longest exit path
   (a stop that lands while `workerd` is stopping: its grace period, the restart, the health wait,

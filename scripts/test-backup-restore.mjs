@@ -1774,7 +1774,7 @@ async function runFreshHostRollbackPhase() {
   assert(failure.status !== 0, `fresh-host restore with a failing health URL unexpectedly exited 0:\n${truncate(output)}`);
   for (const expected of [
     `Restored configuration env -> ${envFile} (mode 0640, owner ${OPERATOR_ENV_OWNER.uid}:65532`,
-    "Restore failed after replacing /data",
+    "Restore failed after it began replacing /data",
     `Removed newly created configuration file ${envFile} during rollback.`,
     "No previous workerd container existed",
   ]) {
@@ -2152,6 +2152,31 @@ async function runDrillGivesWayPhase() {
   await assertWorkerdHealthyAfterBackup("after the drill gave way");
   note(`backup during a drill's download: the drill gave way (exit 75) and the backup succeeded in ${Math.round((Date.now() - started) / 1000)}s`);
 
+  // Review 5, M2: a drill killed with SIGKILL leaves its lock and staging; the next backup takes the
+  // lock over at once and removes the staging.
+  const killMarker = path.join(tmpDir, "drill-killed-download-started");
+  const killed = spawn(process.execPath, [path.join(PROJECT_ROOT, "scripts", "backup-verify.mjs"), "--destination", "NAS"], {
+    cwd: PROJECT_ROOT,
+    env: { ...process.env, ...scriptEnv({ ...nasEnv, PATH: `${slowRestoreShim(killMarker)}:${process.env.PATH ?? ""}` }) },
+    stdio: "ignore",
+    detached: true,
+  });
+  const killedExited = new Promise((resolve) => killed.on("close", resolve));
+  await ops.poll(() => (fs.existsSync(killMarker) ? true : undefined), "the killed drill's download to start", 120_000, 100);
+  process.kill(-killed.pid, "SIGKILL");
+  await killedExited;
+  assert(JSON.parse(fs.readFileSync(path.join(backupDir, ".backup.lock"), "utf8")).purpose === "restore drill NAS", "the killed drill left no lock");
+  assert(fs.readdirSync(backupDir).some((entry) => entry.startsWith(".staging-remote-")), "the killed drill left no staging directory");
+  const takeoverStarted = Date.now();
+  const takeover = runBackupForDate(BACKUP_DATES[BACKUP_DATES.length - 1], nasEnv);
+  const takeoverOutput = combinedOutput(takeover);
+  assert(takeover.status === 0, `the backup after a drill killed with SIGKILL failed:\n${truncate(takeoverOutput)}`);
+  assert(/Took over the lock of a restore drill that is no longer running/.test(takeoverOutput), `the backup did not say it took the lock over:\n${truncate(takeoverOutput)}`);
+  assert(!/asked to give way/.test(takeoverOutput), "the backup waited for a drill that was not running");
+  assertNothingLeftBehind("after the backup took over a killed drill's lock");
+  await assertWorkerdHealthyAfterBackup("after the backup took over a killed drill's lock");
+  note(`backup after a drill killed with SIGKILL: took the lock over and removed the staging, ${Math.round((Date.now() - takeoverStarted) / 1000)}s`);
+
   // A drill that starts while a backup holds the lock gives way at once, without waiting.
   const sleeper = spawn(process.execPath, ["--input-type=module", "-e", `
     const ops = await import(${JSON.stringify(path.join(PROJECT_ROOT, "scripts", "lib", "ops.mjs"))});
@@ -2175,7 +2200,7 @@ async function runDrillGivesWayPhase() {
   assert(JSON.stringify(JSON.parse(fs.readFileSync(statusPath, "utf8")).drills) === drillsBefore, "a drill that gave way at once recorded something");
   assertNothingLeftBehind("after a drill gave way at once");
   checkSummaries.push(
-    "the backup always wins: a nightly started during a drill's download asked the drill to give way and succeeded; the drill exited 75 and recorded nothing; a drill started while a backup held the lock exited 75 at once; no lock, staging, yield request or restic container left",
+    "the backup always wins: a nightly started during a drill's download asked the drill to give way and succeeded; the drill exited 75 and recorded nothing; after a drill killed with SIGKILL the next backup took its lock over at once and removed its staging; a drill started while a backup held the lock exited 75 at once; no lock, staging, yield request or restic container left",
   );
 }
 
@@ -2444,14 +2469,199 @@ async function runLiveSignalPhase() {
   );
 }
 
+/** Waits until no Compose call for the project and no data helper is running: what a killed restore's own-session children do. */
+async function waitForRestoreChildren(label) {
+  await ops.poll(() => {
+    const compose = spawnSync("pgrep", ["-f", `compose.*${projectName}`], { encoding: "utf8" }).stdout.trim();
+    const helpers = runDocker(["ps", "-q", "--filter", `label=${DATA_HELPER_LABEL}`]).stdout.trim();
+    return compose === "" && helpers === "" ? true : undefined;
+  }, `${label}: the killed restore's docker calls to finish`, 120_000, 250);
+}
+
+const LIVE_WRITE_MARKER = "zz-written-after-recovery";
+
 /**
- * On a fresh host: a restore that fails before the data swap removes the container, network and volume
- * its compose create made, and the env file it wrote; a SIGINT to the group during compose create does
+ * Review 5, M1: a restore killed with SIGKILL during compose up leaves its safety copy. The lock it left
+ * names the units and scripts; once it is removed by hand, a backup refuses and commits nothing. The
+ * operator brings chat back and users write. A later restore that would fail for another reason refuses
+ * before anything live changes, and what was written is still there (the previous round rolled back to
+ * the data from before the first restore and lost it). Then each explicit way forward does what it says:
+ * --discard-safety-copy keeps /data, --roll-back-to-safety-copy puts the safety copy back.
+ */
+async function runInterruptedRestorePhase() {
+  const label = "restore killed during compose up";
+  await waitForPublicHealth(30_000);
+  dataHelper(`set -eu; echo old > /data/${PRE_RESTORE_MARKER}; chown 65532:65532 /data/${PRE_RESTORE_MARKER}`);
+  const marker = path.join(tmpDir, "interrupted-up");
+  const child = spawn(process.execPath, [path.join(PROJECT_ROOT, "scripts", "restore.mjs"), "--snapshot", RESTORE_SNAPSHOT_ID], {
+    cwd: PROJECT_ROOT,
+    env: { ...process.env, ...scriptEnv({ PATH: `${liveStepShim("up", marker)}:${process.env.PATH ?? ""}` }) },
+    stdio: ["ignore", "pipe", "pipe"],
+    detached: true,
+  });
+  let output = "";
+  child.stdout.on("data", (chunk) => (output += chunk));
+  child.stderr.on("data", (chunk) => (output += chunk));
+  const exited = new Promise((resolve) => child.on("close", (code, signal) => resolve({ code, signal })));
+  await ops.poll(() => (fs.existsSync(marker) ? true : undefined), `${label}: compose up to start`, 240_000, 50);
+  process.kill(child.pid, "SIGKILL");
+  const exit = await exited;
+  assert(exit.signal === "SIGKILL", `${label}: the restore was not killed (${JSON.stringify(exit)}):\n${truncate(output)}`);
+  await waitForRestoreChildren(label);
+  assert(dataHelper("ls -A /data").split(/\s+/).includes(RESTORE_SAFETY_DIR_NAME), `${label}: no safety copy was left`);
+
+  // The killed restore's lock: refused, with both units and all three scripts named.
+  const locked = runBackupForDate("2026-12-21");
+  const lockedOutput = combinedOutput(locked);
+  assert(locked.status !== 0, `${label}: a backup ran over the killed restore's lock`);
+  for (const name of ["confab-backup.service", "confab-backup-verify.service", "scripts/backup.mjs", "scripts/restore.mjs", "scripts/backup-verify.mjs"]) {
+    assert(lockedOutput.includes(name), `${label}: the lock-held message does not name ${name}:\n${truncate(lockedOutput)}`);
+  }
+  fs.rmSync(path.join(backupDir, ".backup.lock"));
+
+  // Review 5, follow-up 3: a backup refuses while the safety copy exists and commits nothing.
+  const refusedBackup = runBackupForDate("2026-12-21");
+  const refusedOutput = combinedOutput(refusedBackup);
+  assert(refusedBackup.status !== 0, `${label}: a backup succeeded with the safety copy in /data:\n${truncate(refusedOutput)}`);
+  assert(refusedOutput.includes(`An interrupted restore left ${RESTORE_SAFETY_DIR_NAME}`) && refusedOutput.includes("--discard-safety-copy"), `${label}: the backup did not say why:\n${truncate(refusedOutput)}`);
+  assert(!fs.existsSync(snapshotDir("nightly", "nightly-2026-12-21")), `${label}: the refused backup committed a snapshot`);
+  assertNothingLeftBehind(`${label}: the refused backup`);
+
+  // The operator brings chat back; users write.
+  const up = compose(["up", "-d"], { allowFailure: true });
+  assert(up.status === 0, `${label}: docker compose up -d failed: ${up.stderr}`);
+  await waitForPublicHealth(60_000);
+  dataHelper(`set -eu; echo live > /data/${LIVE_WRITE_MARKER}; chown 65532:65532 /data/${LIVE_WRITE_MARKER}`);
+
+  // A restore that would fail later (health never passes) refuses first, and changes nothing.
+  const refused = runNodeScript("restore.mjs", ["--snapshot", RESTORE_SNAPSHOT_ID], {
+    CONFAB_HEALTH_URL: `http://${LOCAL_HOST}/api/health-unavailable`,
+    CONFAB_HEALTH_TIMEOUT_SECONDS: "4",
+  });
+  const refusedRestore = combinedOutput(refused);
+  assert(refused.status === 1, `${label}: the second restore exited ${refused.status}:\n${truncate(refusedRestore)}`);
+  assert(/An interrupted restore left \.confab-restore-old/.test(refusedRestore) && /no live state was changed/.test(refusedRestore), `${label}: the second restore did not refuse:\n${truncate(refusedRestore)}`);
+  let entries = dataHelper("ls -A /data").split(/\s+/);
+  assert(entries.includes(LIVE_WRITE_MARKER) && entries.includes(RESTORE_SAFETY_DIR_NAME), `${label}: the refusal changed /data (${entries.join(" ")})`);
+  await waitForPublicHealth(10_000);
+  assertNothingLeftBehind(`${label}: the refused restore`);
+
+  // Keep the current data.
+  const discarded = runNodeScript("restore.mjs", ["--discard-safety-copy"]);
+  assert(discarded.status === 0, `--discard-safety-copy exited ${discarded.status}:\n${truncate(combinedOutput(discarded))}`);
+  entries = dataHelper("ls -A /data").split(/\s+/);
+  assert(entries.includes(LIVE_WRITE_MARKER) && !entries.includes(RESTORE_SAFETY_DIR_NAME) && !entries.includes(PRE_RESTORE_MARKER), `--discard-safety-copy: /data is ${entries.join(" ")}`);
+  await waitForPublicHealth(10_000);
+  assertNothingLeftBehind("--discard-safety-copy");
+
+  // Go back to the safety copy: a copy of /data with the pre-restore marker stands in for one.
+  dataHelper(
+    `set -eu; mkdir /data/.s; for e in /data/*; do cp -a "$e" /data/.s/; done; echo old > /data/.s/${PRE_RESTORE_MARKER}; ` +
+      `mv /data/.s /data/${RESTORE_SAFETY_DIR_NAME}; echo new > /data/zz-only-in-current; chown -R 65532:65532 /data`,
+  );
+  const rolledBack = runNodeScript("restore.mjs", ["--roll-back-to-safety-copy"]);
+  const rolledBackOutput = combinedOutput(rolledBack);
+  assert(rolledBack.status === 0, `--roll-back-to-safety-copy exited ${rolledBack.status}:\n${truncate(rolledBackOutput)}`);
+  assert(rolledBackOutput.includes("returned HTTP 200"), `--roll-back-to-safety-copy did not wait for health:\n${truncate(rolledBackOutput)}`);
+  entries = dataHelper("ls -A /data").split(/\s+/);
+  assert(entries.includes(PRE_RESTORE_MARKER) && !entries.includes("zz-only-in-current") && !entries.includes(RESTORE_SAFETY_DIR_NAME), `--roll-back-to-safety-copy: /data is ${entries.join(" ")}`);
+  await waitForPublicHealth(10_000);
+  assertNothingLeftBehind("--roll-back-to-safety-copy");
+  dataHelper(`rm -f /data/${PRE_RESTORE_MARKER} /data/${LIVE_WRITE_MARKER}`);
+  checkSummaries.push(
+    "a restore killed with SIGKILL during compose up: its lock is refused naming both units and all three scripts; a backup refuses while its safety copy exists and commits nothing; after chat came back and data was written, a failing restore refused before any live change and the write survived; --discard-safety-copy kept /data, --roll-back-to-safety-copy put the safety copy back and waited for health",
+  );
+  note(`${label}: lock refused, backup refused, second restore refused with the live write intact, both ways forward did what they say`);
+}
+
+/**
+ * Review 5, follow-up 3: an older snapshot that holds .confab-restore-old and .confab-restore-done (a backup
+ * from before backups refused them) restores without them, and says so.
+ */
+async function runSnapshotWithSafetyCopyPhase() {
+  const dir = snapshotDir("nightly", RESTORE_SNAPSHOT_ID);
+  const original = path.join(tmpDir, "snapshot-before-leftovers");
+  fs.cpSync(dir, original, { recursive: true, preserveTimestamps: true });
+  try {
+    const manifestPath = path.join(dir, "manifest.json");
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+    for (const [relative, content] of [[`${RESTORE_SAFETY_DIR_NAME}/r2/stale-object`, "stale"], [`${RESTORE_DONE_DIR_NAME}/garbage`, "garbage"]]) {
+      const absolute = path.join(dir, "data", relative);
+      fs.mkdirSync(path.dirname(absolute), { recursive: true });
+      fs.writeFileSync(absolute, content);
+      manifest.data.files.push({ path: relative, size: content.length, sha256: ops.sha256Text(content) });
+      manifest.data.totalBytes += content.length;
+    }
+    manifest.data.fileCount = manifest.data.files.length;
+    manifest.data.topLevel = [...manifest.data.topLevel, RESTORE_SAFETY_DIR_NAME, RESTORE_DONE_DIR_NAME].sort();
+    fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+    const result = runNodeScript("restore.mjs", ["--snapshot", RESTORE_SNAPSHOT_ID]);
+    const output = combinedOutput(result);
+    assert(result.status === 0, `restoring a snapshot that holds a safety copy failed:\n${truncate(output)}`);
+    assert(/holds 2 file\(s\) under \.confab-restore-old or \.confab-restore-done.*They are not restored/.test(output), `the restore did not say it skipped them:\n${truncate(output)}`);
+    const entries = dataHelper("ls -A /data").split(/\s+/);
+    assert(!entries.includes(RESTORE_SAFETY_DIR_NAME) && !entries.includes(RESTORE_DONE_DIR_NAME), `/data holds ${entries.join(" ")}`);
+    await waitForPublicHealth(10_000);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.renameSync(original, dir);
+  }
+  checkSummaries.push("a snapshot holding .confab-restore-old and .confab-restore-done restored without them and said so");
+}
+
+/**
+ * Review 5, follow-ups 2, 5 and 10: a data helper's timeout is real (a shell ignoring SIGTERM is stopped
+ * and its container removed), and leftover helpers are removed only when they hold this install's data.
+ */
+async function runDataHelperBoundsPhase() {
+  const dataMount = ops.containerDataMount(workerdContainer().info);
+  const started = Date.now();
+  const result = ops.runDataHelper({ dataMount, helperImage: CADDY_IMAGE, script: "trap '' TERM; sleep 60", timeoutMs: 2_000 });
+  const elapsed = Date.now() - started;
+  assert(result.timedOut === true, `the helper did not time out: ${JSON.stringify({ status: result.status, stderr: result.stderr })}`);
+  assert(elapsed < 12_000, `a 2 s helper timeout returned after ${elapsed}ms`);
+  assert(dataHelperContainers() === "", `the timed-out helper is still there: ${dataHelperContainers()}`);
+
+  const ours = runDocker(["create", "--label", `${DATA_HELPER_LABEL}=volume:${dataMount.name}`, CADDY_IMAGE, "true"]).stdout.trim();
+  const theirs = runDocker(["create", "--label", `${DATA_HELPER_LABEL}=volume:another-install_data`, CADDY_IMAGE, "true"]).stdout.trim();
+  try {
+    const removed = ops.clearLeftoverDataHelpers(dataMount);
+    assert(removed === 1, `clearLeftoverDataHelpers removed ${removed} helper(s), not 1`);
+    const left = runDocker(["ps", "-a", "-q", "--no-trunc", "--filter", `label=${DATA_HELPER_LABEL}`]).stdout.trim().split(/\s+/);
+    assert(!left.includes(ours) && left.includes(theirs), `after clearLeftoverDataHelpers: ${left.join(" ")} (ours ${ours}, theirs ${theirs})`);
+  } finally {
+    runDocker(["rm", "-f", ours, theirs], { allowFailure: true });
+  }
+  // The swap itself refuses a safety copy (a host whose volume outlived its container is not checked earlier).
+  const scratch = `${projectName}_safety-scratch`;
+  runDocker(["volume", "create", scratch]);
+  try {
+    const scratchMount = { type: "volume", name: scratch };
+    ops.runDataHelper({ dataMount: scratchMount, helperImage: CADDY_IMAGE, script: `mkdir -p /data/${RESTORE_SAFETY_DIR_NAME} && echo current > /data/current` });
+    let refusal = null;
+    try {
+      ops.restoreDataTransaction({ dataMount: scratchMount, helperImage: CADDY_IMAGE, snapshotDir: snapshotDir("nightly", RESTORE_SNAPSHOT_ID) });
+    } catch (error) {
+      refusal = error;
+    }
+    assert(refusal instanceof ops.SafetyCopyPresentError, `the swap did not refuse a safety copy: ${ops.formatError(refusal)}`);
+    const left = ops.runDataHelper({ dataMount: scratchMount, helperImage: CADDY_IMAGE, script: "ls -A /data" }).stdout.trim().split(/\s+/).sort();
+    assert(JSON.stringify(left) === JSON.stringify([RESTORE_SAFETY_DIR_NAME, "current"].sort()), `the refused swap changed the volume: ${left.join(" ")}`);
+  } finally {
+    runDocker(["volume", "rm", "-f", scratch], { allowFailure: true });
+  }
+  checkSummaries.push(`a data helper ignoring SIGTERM with a 2 s timeout returned in ${elapsed}ms and its container was removed; leftover helpers of another install were kept; the swap refuses a safety copy without changing the volume`);
+  note(`data helper timeout: ${elapsed}ms for 2 s; another install's leftover helper kept`);
+}
+
+/**
+ * On a fresh host: a restore whose data swap fails rolls the data back and removes the container,
+ * network and volume its compose create made, and the env file it wrote; a SIGINT to the group during compose create does
  * not stop the restore halfway.
  */
-async function runFreshHostBeforeSwapPhase() {
+async function runFreshHostSwapFailsPhase() {
   compose(["down", "-v", "--remove-orphans", "--timeout", "30"], { timeoutMs: 120_000 });
-  await assertNoProjectResources("before the fresh-host restore that fails before the data swap");
+  await assertNoProjectResources("before the fresh-host restore whose data swap fails");
   fs.rmSync(envFile);
   const binDir = path.join(tmpDir, "fail-helper-bin");
   fs.mkdirSync(binDir, { recursive: true });
@@ -2465,12 +2675,14 @@ async function runFreshHostBeforeSwapPhase() {
   const failure = runNodeScript("restore.mjs", ["--snapshot", RESTORE_SNAPSHOT_ID], { PATH: `${binDir}:${process.env.PATH ?? ""}` });
   const output = combinedOutput(failure);
   assert(failure.status === 1, `a fresh-host restore whose data swap fails exited ${failure.status}:\n${truncate(output)}`);
-  assert(output.includes("Restore failed before replacing /data"), `the restore did not fail before the swap:\n${truncate(output)}`);
-  assert(output.includes("Removed the containers, network and volumes the restore created"), `the restore did not say it removed what it created:\n${truncate(output)}`);
-  await assertNoProjectResources("after a fresh-host restore that failed before the data swap");
-  assert(!fs.existsSync(envFile), "the fresh-host restore that failed before the data swap left the env file it wrote");
+  // A swap that fails is followed by the data rollback: the helper may have been stopped halfway.
+  assert(output.includes("Restore failed after it began replacing /data"), `the failed swap was not rolled back:\n${truncate(output)}`);
+  assert(output.includes("Rolled the data directory back to its pre-restore contents"), `the data was not rolled back:\n${truncate(output)}`);
+  assert(/removed the 1 container, 1 network, 1 volume the restore created/.test(output), `the restore did not say it removed what it created:\n${truncate(output)}`);
+  await assertNoProjectResources("after a fresh-host restore whose data swap failed");
+  assert(!fs.existsSync(envFile), "the fresh-host restore whose data swap failed left the env file it wrote");
   assert(dataHelperContainers() === "", `a data helper container is left: ${dataHelperContainers()}`);
-  assertNothingLeftBehind("a fresh-host restore that failed before the data swap");
+  assertNothingLeftBehind("a fresh-host restore whose data swap failed");
   note("fresh host, data swap fails: no container, network, volume, env file or helper left");
 
   const marker = path.join(tmpDir, "live-create-SIGINT-fresh");
@@ -2730,9 +2942,14 @@ async function run() {
   step("Sending SIGINT and SIGTERM to the restore's process group inside its live transaction");
   await runLiveSignalPhase();
 
+  step("A restore killed with SIGKILL, its safety copy, and the data helper's limits");
+  await runInterruptedRestorePhase();
+  await runSnapshotWithSafetyCopyPhase();
+  await runDataHelperBoundsPhase();
+
   step("Verifying a failed restore on a fresh host deletes the env file it created");
   await runFreshHostRollbackPhase();
-  await runFreshHostBeforeSwapPhase();
+  await runFreshHostSwapFailsPhase();
 
   step("Restoring from a local-path destination on a host with no stack and no local snapshots");
   await runRemoteRestorePhase();
