@@ -91,11 +91,19 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   the clean-up can be recovered without losing data, and every step can run again. A command that
   could lose data refuses and changes nothing; both refuse a safety copy left by an older version,
   which recorded no phase (`docs/deployment.md` says what to do by hand). A roll-back goes on when
-  `workerd` does not stop cleanly, and starts it again if it was running. Neither command stops
-  halfway on a signal. Until the operator chooses, a restore refuses before changing anything, and
-  the nightly backup still commits and uploads a snapshot of `/data` without the restore's
-  directories but exits non-zero with the new failure code `safety_copy_pending`; when `/data` is
-  incomplete, it commits nothing. A restore skips those directories in an older snapshot.
+  `workerd` does not stop cleanly, and starts it again if it was running; if only that start
+  fails, the error says the data is back, and running the command again starts `workerd`. Neither
+  command stops halfway on a signal. Until the operator chooses, a restore refuses before changing
+  anything, and the nightly backup still commits and uploads a snapshot of `/data` without the
+  restore's directories but exits non-zero with the new failure code `safety_copy_pending`; when
+  `/data` is incomplete, it commits nothing, and it never advises starting a stopped `workerd` on
+  it. A restore skips those directories in an older snapshot.
+- A restore checks, before it changes anything, that the snapshot fits beside the current data
+  (which stays until the restore is verified) in the file system that holds `/data`, and refuses
+  with both figures when it does not. A copy that still runs out of space is rolled back: the
+  rollback deletes the incomplete copy of the snapshot first, so it needs no free space, then puts
+  the previous data back and starts chat on it. A rollback that cannot finish never starts chat:
+  it says what `/data` holds and what to run.
 - `pnpm test:backup-remote`, a Docker-backed test of the destinations against a pinned S3 test
   server and a local path, with a CI job. `pnpm test:backup-restore` also restores from a
   destination on a host with no stack, and refuses hostile and damaged snapshots. It now runs in CI
@@ -137,6 +145,16 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 - An installed `confab-backup.service` keeps its old timeouts until you install the new unit file
   again (`sudo install -m 0644 deploy/systemd/confab-backup.service /etc/systemd/system/`, then
   `sudo systemctl daemon-reload`). Do this before you add backup destinations.
+- A restore by 0.2.0-beta.2 or earlier that was interrupted left `/data/.confab-restore-old` with
+  no `/data/.confab-restore-phase` next to it. To check, look at the data volume:
+  `docker run --rm --network none --mount type=volume,source=confab_data,target=/data,readonly,volume-nocopy --entrypoint ls caddy:2.11.9 -la /data`.
+  After the upgrade, a restore refuses while that directory exists, and so do
+  `--discard-safety-copy` and `--roll-back-to-safety-copy`, because this version cannot tell how
+  much of the data each side holds. The nightly backup still commits and uploads `/data` without
+  that directory, then exits non-zero with `safety_copy_pending` every night until it is resolved.
+  Copy the volume aside, then follow "A safety copy this version cannot read" in
+  `docs/deployment.md`, which checks `/data` against the snapshot's manifest before anything is
+  deleted.
 
 ### Fixed
 
@@ -146,8 +164,9 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   session of their own. A signal while the restore changes live state lets it finish (or roll
   back), then it exits 128 plus the signal number and says which happened. A rollback says the
   stack is back only once every service that ran before is running and the health check passes.
-  A restore interrupted by SIGKILL is rolled back first by the next restore instead of blocking it.
-  A failed restore on a new host removes the containers, network, and volumes it created.
+  A restore interrupted by SIGKILL leaves its safety copy for the operator: the next restore
+  refuses before changing anything and names the command that resolves it. A failed restore on a
+  new host removes the containers, network, and volumes it created.
 
 ## [0.2.0-beta.2] - 2026-12-20
 

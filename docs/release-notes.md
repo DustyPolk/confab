@@ -40,6 +40,18 @@ WebSocket event stream, with one SQLite-backed Workspace Durable Object for all 
 workerd's local R2 binding for Attachment bytes, fronted by Caddy for TLS, compression, JSON access
 logs, and active health checks.
 
+## Upgrade notes for the next release
+
+- A restore by 0.2.0-beta.2 or earlier that was interrupted left `/data/.confab-restore-old` in the
+  data volume with no `/data/.confab-restore-phase` next to it (`ls -la /data` in a helper
+  container shows it; [the command](deployment.md#interrupted-or-partial-restore)). This version
+  cannot tell how much of the data each side holds, so a restore, `--discard-safety-copy` and
+  `--roll-back-to-safety-copy` all refuse while it exists. The nightly backup still commits and
+  uploads `/data` without it, then exits non-zero with `safety_copy_pending` every night until it
+  is resolved. Copy the volume aside, then follow
+  [A safety copy this version cannot read](deployment.md#a-safety-copy-this-version-cannot-read),
+  which checks `/data` against the snapshot's manifest before anything is deleted.
+
 ## Upgrade notes for 0.2.0-beta.2
 
 - An install whose `compose.yaml` says `name: team-chat` (a Team Chat build, such as the commit
