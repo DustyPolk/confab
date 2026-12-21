@@ -2735,8 +2735,14 @@ docker run --rm --network none --user 0:0 \
 node scripts/restore.mjs --roll-back-to-safety-copy --discard-writes-to-incomplete-data
 ```
 
-The roll-back then puts the data from before the restore back and starts nothing (`workerd` was
-stopped). Configuration may still be the snapshot's, and `docker compose up -d` may have made the
+The roll-back then puts the data from before the restore back. It starts nothing unless a restore's
+own roll-back left the record `.restore-left-chat-stopped` in the backup directory. That happens
+when the restore's roll-back could not put the data back and left chat stopped; the record is still
+there if you then started `workerd` by hand. With the record, the roll-back also brings the stack up
+again from the configuration in place, as `docker compose up -d --force-recreate --remove-orphans`
+does, and waits for health. That configuration is the previous one, unless the restore said it could
+not put it back: then put it back before you run the roll-back. Without the record, `workerd` stays
+stopped. Its configuration may still be the snapshot's, and `docker compose up -d` may have made the
 `workerd` container from it: put your previous configuration files back if they differ, then start
 chat with `docker compose up -d --force-recreate`. What chat wrote on the incomplete data is in the
 tar file and in `$KEEP/written-on-incomplete-data`; nothing merges it back.
