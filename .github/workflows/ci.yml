@@ -92,3 +92,20 @@ jobs:
 
       - name: Backups and restores against the production stack
         run: node scripts/test-backup-restore.mjs
+
+  # The online snapshot in Docker: snapshots taken while a writer sends
+  # Messages, uploads and deletes Attachments, and changes an Avatar, each
+  # restored into a fresh stack and checked; the guards that make it fall back.
+  # Separate from backup-restore so neither run grows past its time limit.
+  backup-online:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26.12.1
+
+      - name: Online backups against the production stack
+        run: node scripts/test-backup-online.mjs

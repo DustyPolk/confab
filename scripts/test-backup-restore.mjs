@@ -228,6 +228,8 @@ function scriptEnv(extra = {}) {
     CONFAB_BACKUP_DIR: backupDir,
     CONFAB_HEALTH_URL: HEALTH_URL,
     CONFAB_HEALTH_TIMEOUT_SECONDS: "30",
+    // This suite is about the stop-and-copy snapshot; the online one has its own (scripts/test-backup-online.mjs).
+    CONFAB_BACKUP_MODE: "quiesced",
     ...extra,
   };
 }

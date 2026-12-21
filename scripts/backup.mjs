@@ -298,6 +298,8 @@ async function runBackup({ config, plan, promotionWeekday, context, signal, onli
   let nightlyStaging = null;
   let weeklyStaging = null;
   let restartConfirmed = false;
+  // Set before the stop is asked for, because a stop that fails may still have taken workerd down. The online snapshot never sets it.
+  let stopAttempted = false;
   let failure = null;
   let maintenanceWindowMs = 0;
   let stopInfo = { exitCode: 0, durationMs: 0, graceSeconds };
@@ -352,6 +354,7 @@ async function runBackup({ config, plan, promotionWeekday, context, signal, onli
       // ---- Quiesce, copy the whole data directory, and restart ---------------
       const maintenanceStartedAt = Date.now();
       if (workerdWasRunning) {
+        stopAttempted = true;
         try {
           stopInfo = ops.stopContainerGracefully({
             containerId: workerdContainer.id,
@@ -569,7 +572,7 @@ async function runBackup({ config, plan, promotionWeekday, context, signal, onli
     // brought it back: a failed or interrupted stop, a signal after the stop,
     // or a throw between stop and restart. A stop cut short may still be
     // shutting workerd down, so settleAndStartWorkerd waits for that first.
-    if (workerdWasRunning && !restartConfirmed) {
+    if (stopAttempted && !restartConfirmed) {
       try {
         await ops.settleAndStartWorkerd({
           projectName,
