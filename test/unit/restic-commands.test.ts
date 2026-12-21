@@ -7,6 +7,7 @@ import {
   compareSnapshotListing,
   expectedSnapshotFiles,
   failureCodeForRestic,
+  MANIFEST_DUMP_LIMIT_BYTES,
   resticCommands,
   resticTime,
   type ResticRunResult,
@@ -34,7 +35,7 @@ function destination(extra: Record<string, string> = {}, base?: Record<string, s
 const only = destination;
 const nas = () => destination({}, { CONFAB_DESTINATIONS: "NAS", CONFAB_DEST_NAS_REPOSITORY: "/mnt/nas/r", CONFAB_DEST_NAS_PASSWORD_FILE: "/etc/pw" });
 
-function read<T>(command: { reader: () => { line(text: string): void; value(): T | null } }, lines: string[]): T | null {
+function read<T>(command: { reader: () => { line(text: string): void | boolean; value(): T | null } }, lines: string[]): T | null {
   const reader = command.reader();
   for (const line of lines) {
     reader.line(line);
@@ -228,13 +229,14 @@ describe("restic results", () => {
       JSON.stringify({ struct_type: "node", type: "dir", path: "/snapshot", size: 0 }),
       JSON.stringify({ struct_type: "node", type: "file", path: "/snapshot/manifest.json", size: 12 }),
       JSON.stringify({ struct_type: "node", type: "file", path: "/snapshot/x", size: "1" }),
-    ])).toEqual([{ path: "/snapshot/manifest.json", size: 12 }]);
+    ])).toEqual({ files: [{ path: "/snapshot/manifest.json", size: 12 }], special: 0, truncated: false });
     expect(read(list, [JSON.stringify({ struct_type: "node", type: "dir", path: "/snapshot", size: 0 })])).toBeNull();
 
     const snapshots = resticCommands.snapshots(only());
-    expect(read(snapshots, [JSON.stringify([{ tags: ["confab", 7] }, { hostname: "x" }])])).toEqual([
-      { tags: ["confab"], hostname: null },
-      { tags: [], hostname: "x" },
+    const id = "a".repeat(64);
+    expect(read(snapshots, [JSON.stringify([{ id, time: "2026-12-13T03:00:07.123456789Z", tags: ["confab", 7] }, { hostname: "x", id: "../x", time: "yesterday" }])])).toEqual([
+      { id, time: "2026-12-13T03:00:07.123456789Z", tags: ["confab"], hostname: null },
+      { id: null, time: null, tags: [], hostname: "x" },
     ]);
     expect(read(snapshots, ["{}"])).toBeNull();
     expect(read(resticCommands.probe(only()), [])).toBe(true);
@@ -247,11 +249,83 @@ describe("restic results", () => {
     };
     const expected = expectedSnapshotFiles(manifest, 99);
     const listed = expected.map((file) => ({ path: `/snapshot/${file.path}`, size: file.size }));
-    expect(compareSnapshotListing(expected, listed)).toEqual({ ok: true, problems: [] });
+    expect(compareSnapshotListing(expected, { files: listed, special: 0, truncated: false })).toEqual({ ok: true, problems: [] });
     const bad = [...listed.slice(1), { path: "/snapshot/evil", size: 1 }, { ...listed[1]!, size: 0 }];
-    const compared = compareSnapshotListing(expected, bad);
+    const compared = compareSnapshotListing(expected, { files: bad, special: 0, truncated: false });
     expect(compared.ok).toBe(false);
     expect(compared.problems).toEqual(["1 file(s) missing", "1 unexpected file(s)", "1 file(s) with a different size", "1 duplicate path(s)"]);
     expect(compared.problems.join(" ")).not.toContain("evil");
+  });
+});
+
+describe("commands that read a snapshot back", () => {
+  it("filters on both tags with one comma-separated --tag, never two --tag options", () => {
+    const { args, stage } = resticCommands.catalog(only(), { snapshotId: "nightly-2026-12-13" });
+    expect(stage).toBe("fetch");
+    expect(args.slice(args.indexOf("snapshots"))).toEqual(["snapshots", "--tag", "confab,confab-id:nightly-2026-12-13"]);
+    expect(resticCommands.catalog(only()).args.slice(-3)).toEqual(["snapshots", "--tag", "confab"]);
+  });
+
+  it("refuses an id that is not a snapshot id, so it cannot carry an option", () => {
+    expect(() => resticCommands.catalog(only(), { snapshotId: "nightly-2026-12-13,x" })).toThrow();
+    expect(() => resticCommands.catalog(only(), { snapshotId: "latest" })).toThrow();
+    expect(() => resticCommands.dumpManifest(only(), { resticSnapshot: "latest" })).toThrow();
+    expect(() => resticCommands.restore(only(), { resticSnapshot: "abcd1234 --target /" })).toThrow();
+  });
+
+  it("dumps only the manifest, and restores into the one fixed target", () => {
+    const sid = "0257e7cc07aa";
+    expect(resticCommands.dumpManifest(only(), { resticSnapshot: sid }).args.slice(-3)).toEqual(["dump", sid, "/snapshot/manifest.json"]);
+    expect(resticCommands.restore(only(), { resticSnapshot: sid }).args.slice(-4)).toEqual(["restore", sid, "--target", "/restore"]);
+    for (const command of [resticCommands.dumpManifest(only(), { resticSnapshot: sid }), resticCommands.restore(only(), { resticSnapshot: sid }), resticCommands.catalog(only())]) {
+      expect(command.stage).toBe("fetch");
+    }
+  });
+
+  it("reads a manifest up to the size limit and asks for the run to stop past it", () => {
+    const dump = resticCommands.dumpManifest(only(), { resticSnapshot: "0257e7cc07aa" });
+    expect(read(dump, ["{", '  "id": "nightly-2026-12-13"', "}"])).toBe('{\n  "id": "nightly-2026-12-13"\n}');
+    expect(read(dump, [])).toBeNull();
+    const reader = dump.reader();
+    const chunk = "x".repeat(1024 * 1024 - 2);
+    expect(reader.line(chunk)).toBe(true);
+    expect(reader.line("yy")).toBe(false);
+    expect(reader.value()).toBeNull();
+    expect(reader.line("more")).toBe(false);
+    expect(MANIFEST_DUMP_LIMIT_BYTES).toBe(1024 * 1024);
+  });
+
+  it("counts links and devices in a listing, and flags a listing cut at its limit", () => {
+    const list = resticCommands.list(only(), { resticSnapshot: "0257e7cc07aa", maxEntries: 2 });
+    const node = (type: string, name: string) => JSON.stringify({ struct_type: "node", type, path: `/snapshot/${name}`, size: 1 });
+    expect(read(list, [node("file", "a"), node("symlink", "b"), node("dev", "c"), node("dir", "d")])).toEqual({ files: [{ path: "/snapshot/a", size: 1 }], special: 2, truncated: false });
+    expect(read(list, [node("file", "a"), node("file", "b"), node("file", "c")])).toEqual({
+      files: [{ path: "/snapshot/a", size: 1 }, { path: "/snapshot/b", size: 1 }],
+      special: 0,
+      truncated: true,
+    });
+    const expected = [{ path: "a", size: 1 }];
+    expect(compareSnapshotListing(expected, { files: [{ path: "/snapshot/a", size: 1 }], special: 1, truncated: false }).problems).toEqual(["1 entr(ies) that are links or devices"]);
+    expect(compareSnapshotListing(expected, { files: [{ path: "/snapshot/a", size: 1 }], special: 0, truncated: true }).problems).toEqual(["more files than the manifest lists"]);
+  });
+
+  it("maps a failed download to download_failed, whatever stopped it", () => {
+    const result = (overrides: Partial<ResticRunResult>): ResticRunResult => ({ exitCode: 1, stoppedBy: null, failureHint: null, ...overrides });
+    expect(failureCodeForRestic(result({}), "fetch")).toBe("download_failed");
+    expect(failureCodeForRestic(result({ exitCode: null, stoppedBy: "output_limit" }), "fetch")).toBe("download_failed");
+    expect(failureCodeForRestic(result({ exitCode: null, stoppedBy: "timeout" }), "fetch")).toBe("budget_exceeded");
+    expect(failureCodeForRestic(result({ exitCode: 12 }), "fetch")).toBe("wrong_password");
+  });
+
+  it("mounts the restore target writable at /restore, and nothing else writable but the cache", () => {
+    const destination = only();
+    const args = buildDockerRunArgs(destination, {
+      image: IMAGE, name: "confab-restic-test", uid: 1000, gid: 1000, resticArgs: [],
+      cacheDir: "/var/backups/confab/.restic-cache/OFFSITE", restoreDir: "/var/backups/confab/.staging-remote-x",
+    });
+    expect(args).toContain("type=bind,source=/var/backups/confab/.staging-remote-x,target=/restore");
+    expect(args).not.toContain("type=bind,source=/var/backups/confab/.staging-remote-x,target=/restore,readonly");
+    expect(args).toContain("--read-only");
+    expect(buildDockerRunArgs(destination, { image: IMAGE, name: "n", uid: 1, gid: 1, resticArgs: [], cacheDir: "/c" }).join(" ")).not.toContain("/restore");
   });
 });

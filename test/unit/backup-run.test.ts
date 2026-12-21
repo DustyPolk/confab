@@ -109,6 +109,38 @@ describe("runRestic process handling", () => {
     expect(removed).toHaveLength(1);
   });
 
+  it("stops a run whose reader answers false, and reports it as stopped by the output limit", async () => {
+    const seen: string[] = [];
+    const { result, removed, elapsedMs } = await run(
+      `process.on("SIGTERM", () => process.exit(130)); setInterval(() => process.stdout.write("line\\n"), 10);`,
+      { onLine: (line) => (seen.push(line), seen.length < 3) },
+    );
+    expect(result).toMatchObject({ exitCode: 130, stoppedBy: "output_limit" });
+    expect(seen.length).toBeGreaterThanOrEqual(3);
+    expect(removed).toHaveLength(1);
+    expect(elapsedMs).toBeLessThan(5_000);
+  });
+
+  it("passes a partial line over the per-command limit on instead of holding it", async () => {
+    const script = `process.stdout.write("x".repeat(600)); setTimeout(() => process.stdout.write("x".repeat(600)), 30); setTimeout(() => process.stdout.write("\\n"), 90);`;
+    const cut = await run(script, { maxLineBytes: 1000 });
+    expect(cut.lines).toEqual(["x".repeat(1200), ""]);
+    const whole = await run(script);
+    expect(whole.lines).toEqual(["x".repeat(1200)]);
+  });
+
+  it("mounts the restore directory only when the run asks for it", async () => {
+    const argv: string[][] = [];
+    const record = ((_command: string, args: readonly string[], options: object) => {
+      argv.push([...args]);
+      return spawn(process.execPath, ["-e", "0"], options);
+    }) as unknown as typeof spawn;
+    await run("0", { spawnProcess: record, restoreDir: "/var/backups/confab/.staging-remote-x" });
+    await run("0", { spawnProcess: record });
+    expect(argv[0]).toContain("type=bind,source=/var/backups/confab/.staging-remote-x,target=/restore");
+    expect(argv[1]!.join(" ")).not.toContain("target=/restore");
+  });
+
   it("removes the container and kills the client when SIGTERM is not enough", async () => {
     const { result, removed, elapsedMs } = await run(`process.on("SIGTERM", () => {}); setInterval(() => {}, 1000);`, { timeoutMs: 100 });
     expect(result).toMatchObject({ exitCode: null, stoppedBy: "timeout" });

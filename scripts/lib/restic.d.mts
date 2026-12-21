@@ -19,10 +19,12 @@ export interface ResticRunOptions {
   image: string;
   cacheDir: string;
   snapshotDir?: string | null;
+  restoreDir?: string | null;
+  maxLineBytes?: number;
   credentials: Record<string, string> | null;
   timeoutMs: number;
   signal?: AbortSignal | null;
-  onLine: (line: string) => void;
+  onLine: (line: string) => unknown;
 }
 export type ResticRunner = (options: ResticRunOptions) => Promise<ResticRunResult>;
 export function runRestic(
@@ -37,7 +39,7 @@ export interface ResticSession {
   destination: Destination;
   run<T>(
     command: ResticCommand<T>,
-    options: { mount?: boolean; timeoutMs: number; signal?: AbortSignal | null },
+    options: { mount?: boolean; mountRestore?: boolean; timeoutMs: number; signal?: AbortSignal | null },
   ): Promise<{ result: ResticRunResult; value: T | null }>;
 }
 export function openResticSession(options: {
@@ -46,15 +48,30 @@ export function openResticSession(options: {
   backupDir: string;
   credentials: Record<string, string> | null;
   snapshotDir?: string | null;
+  restoreDir?: string | null;
   run?: ResticRunner;
 }): ResticSession;
 
-export type StepResult<T> = { ok: true; value: T } | { ok: false; failureCode: FailureCode; exitCode: number | null };
+export type StepResult<T> =
+  | { ok: true; value: T }
+  | { ok: false; failureCode: FailureCode; exitCode: number | null; stoppedBy: ResticRunResult["stoppedBy"] };
 export function runStep<T>(
   session: ResticSession,
   command: ResticCommand<T>,
-  options: { mount?: boolean; timeoutMs: number; signal?: AbortSignal | null },
+  options: { mount?: boolean; mountRestore?: boolean; timeoutMs: number; signal?: AbortSignal | null },
 ): Promise<StepResult<T>>;
+
+/** Runs one step of a destination's work inside what is left of its budget; see makeStepRunner in restic.mjs. */
+export type StepRunner = <T>(
+  command: ResticCommand<T>,
+  options?: { mount?: boolean; mountRestore?: boolean; limitMs?: number },
+) => Promise<StepResult<T>> | StepResult<never>;
+export function makeStepRunner(options: {
+  session: ResticSession;
+  signal?: AbortSignal | null;
+  budgetMs: number;
+  now?: () => number;
+}): StepRunner;
 
 export interface UploadManifest {
   id: string;
