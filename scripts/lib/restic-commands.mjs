@@ -6,7 +6,7 @@
 // Output from restic and from a remote repository is untrusted. Readers keep
 // only the closed fields below; failure text is matched against fixed
 // patterns to choose a FailureCode and is never printed.
-import { COMPOSE_PROJECT_NAME_PATTERN } from "./backup.mjs";
+import { COMPOSE_PROJECT_NAME_PATTERN, hasHiddenCharacters } from "./backup.mjs";
 import { CREDENTIAL_KEYS, isMountablePath } from "./destination-config.mjs";
 
 const SNAPSHOT_MOUNT = "/snapshot";
@@ -88,7 +88,13 @@ function exitCodeReader() {
 }
 
 /** What restic says when it cannot give a restored file its recorded owner: root without CAP_CHOWN. */
-const OWNERSHIP_ERROR_PATTERN = /^lchown \/restore\/[^\n]*: operation not permitted$/;
+const OWNERSHIP_ERROR_PATTERN = /^lchown (\/restore\/.+): operation not permitted$/s;
+
+/** One of those errors, naming a path a manifest could hold: one line, no control or invisible character. */
+function isOwnershipError(text) {
+  const match = OWNERSHIP_ERROR_PATTERN.exec(text);
+  return match !== null && !hasHiddenCharacters(match[1]);
+}
 
 /**
  * `restore --json`: the summary on stdout, and on stderr each error and the
@@ -114,7 +120,7 @@ function restoreReader() {
       const message = jsonLine(text);
       if (message === undefined) {
         otherErrors += text.trim() === "" ? 0 : 1;
-      } else if (message?.message_type === "error" && message.during === "restore" && OWNERSHIP_ERROR_PATTERN.test(String(message.error?.message))) {
+      } else if (message?.message_type === "error" && message.during === "restore" && isOwnershipError(String(message.error?.message))) {
         ownershipErrors += 1;
       } else if (message?.message_type === "exit_error") {
         const count = /^Fatal: There were (\d+) errors$/.exec(String(message.message));

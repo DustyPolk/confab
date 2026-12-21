@@ -29,8 +29,8 @@ import { compareSnapshotListing, expectedSnapshotFiles, resticCommands } from ".
 import { PROBE_TIMEOUT_MS, makeStepRunner } from "./restic.mjs";
 
 const STAGING_REMOTE_PREFIX = ".staging-remote-";
-/** How far past the checked size the download may write: directories and filesystem overhead. */
-const DOWNLOAD_MARGIN_BYTES = 64 * 1024 * 1024;
+/** How far past the checked size the download may write, in allocation units: directories and filesystem overhead. */
+const DOWNLOAD_MARGIN_UNITS = 16384;
 /** How often the download's disk use is measured. */
 const DOWNLOAD_WATCH_MS = 2000;
 
@@ -55,6 +55,24 @@ export function diskUsage(target) {
     }
   }
   return total;
+}
+
+/**
+ * The disk space a new one-byte file takes in `dir`: the filesystem's real
+ * allocation unit. statfs reports the block size, but ext4 with bigalloc
+ * allocates whole clusters and XFS with an extent size hint whole extents.
+ */
+export function probeAllocationUnit(dir) {
+  const file = path.join(dir, ".allocation-probe");
+  const fd = fs.openSync(file, "wx");
+  try {
+    fs.writeSync(fd, "x");
+    fs.fsyncSync(fd);
+    return fs.fstatSync(fd).blocks * 512;
+  } finally {
+    fs.closeSync(fd);
+    fs.rmSync(file);
+  }
 }
 
 /**
@@ -157,6 +175,7 @@ export async function withFetchedSnapshot(
     probeTimeoutMs = PROBE_TIMEOUT_MS,
     now = Date.now,
     measure = diskUsage,
+    allocationUnit = probeAllocationUnit,
     watchMs = DOWNLOAD_WATCH_MS,
   },
   body,
@@ -236,9 +255,9 @@ export async function withFetchedSnapshot(
       return refuse("listing_mismatch", `The snapshot in ${destination.id} does not match its manifest (${compared.problems.join(", ")}); nothing was downloaded.`);
     }
 
-    // Every file takes whole blocks (and may need an indirect one): a Workspace of many small Attachments uses far more disk than its byte total.
-    const blockSize = Number(statfs(backupDir).bsize) || 4096;
-    const limit = needed + expected.length * 2 * blockSize + DOWNLOAD_MARGIN_BYTES;
+    // Every file takes whole allocation units (and may need one more for its extents or directory): a Workspace of many small Attachments uses far more disk than its byte total.
+    const unit = Math.max(Number(statfs(backupDir).bsize) || 4096, allocationUnit(staging));
+    const limit = needed + (expected.length * 2 + DOWNLOAD_MARGIN_UNITS) * unit;
     const { result: download, tooLarge } = await downloadWithin({
       run: (tooBig) => {
         tooBig.addEventListener("abort", () => downloadStop.abort(tooBig.reason), { once: true });
@@ -252,7 +271,7 @@ export async function withFetchedSnapshot(
     if (tooLarge) {
       return refuse(
         "staging_invalid",
-        `The download grew past ${limit} bytes on disk (the manifest's total plus 10%, two blocks a file, and 64 MiB), so it was stopped and removed; ` +
+        `The download grew past ${limit} bytes on disk (the manifest's total plus 10%, two ${unit}-byte allocation units a file, and ${DOWNLOAD_MARGIN_UNITS} more), so it was stopped and removed; ` +
           "the repository holds more data than the snapshot's manifest and listing declare.",
       );
     }

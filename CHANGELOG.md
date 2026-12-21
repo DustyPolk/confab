@@ -58,8 +58,9 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   - Under sudo, restic cannot give restored files their recorded owner and reports each one. A
     download whose only errors are those is accepted, so a root restore or drill no longer fails with
     `download_failed`. Listing and downloading take no repository lock.
-  - A download that writes more than the manifest declares (plus two filesystem blocks a file and
-    64 MiB) is stopped and refused.
+  - A download that writes more than the manifest declares (plus two allocation units a file and
+    16,384 more, the unit measured in the staging directory so ext4 bigalloc clusters count) is
+    stopped and refused.
 - `pnpm backup:verify -- --destination <ID>`, the restore drill: downloads the newest snapshot in a
   destination, runs it through the restore's checks without changing anything live, and records
   its outcome under `drills` in `status.json`: when it ran, whether it passed, the failure code,

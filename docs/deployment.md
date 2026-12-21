@@ -2274,8 +2274,12 @@ What the script does, in order, under the backup lock (so a backup cannot start 
    matter, because the restore sets `/data`'s owner itself. Every read passes `--no-lock`, so a
    listing or a download takes no repository lock. The steps above trust the manifest's sizes and
    the repository's own listing, so the download is also measured every 2 seconds while it runs. If
-   its disk use passes the checked total plus two filesystem blocks a file and 64 MiB, it is stopped
-   and refused (`staging_invalid`).
+   its disk use passes the checked total plus two allocation units a file and 16,384 more, it is
+   stopped and refused (`staging_invalid`). The allocation unit is the larger of the filesystem's
+   block size and the disk space a new one-byte file takes in the staging directory, which the
+   restore measures before the download. With 4 KiB blocks that is 8 KiB a file and 64 MiB. On ext4
+   with 64 KiB bigalloc clusters it is 128 KiB a file and 1 GiB, so a Workspace of many small
+   Attachments still fits.
 7. Checks the staging directory's exact layout (`snapshot/` holding `manifest.json`, `data/`, and
    `config/`, and nothing else), then runs the **same restore** as `--snapshot` on it: manifest,
    every file's size and SHA-256, the Worker layout, the configuration targets and modes, the

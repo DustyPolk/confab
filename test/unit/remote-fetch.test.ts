@@ -5,11 +5,11 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { parseDestinations, type Destination } from "../../scripts/lib/destination-config.mjs";
-import { diskUsage, removeStaleRemoteStaging, removeTree, withFetchedSnapshot } from "../../scripts/lib/remote-fetch.mjs";
+import { diskUsage, probeAllocationUnit, removeStaleRemoteStaging, removeTree, withFetchedSnapshot } from "../../scripts/lib/remote-fetch.mjs";
 import type { ResticCommand, ResticRunResult } from "../../scripts/lib/restic-commands.mjs";
 import { expectedSnapshotFiles } from "../../scripts/lib/restic-commands.mjs";
 import type { ResticSession } from "../../scripts/lib/restic.mjs";
-import { sampleManifest } from "./support/sample-manifest";
+import { SHA_B, sampleManifest, type Json } from "./support/sample-manifest";
 
 const IMAGE = `restic/restic:0.20.0@sha256:${"a".repeat(64)}`;
 const ID = "nightly-2026-12-13";
@@ -38,10 +38,10 @@ function subcommand(args: readonly string[]): string {
   return args[index] ?? "";
 }
 
-const goodListing = (extra: object[] = []) =>
-  [...expectedSnapshotFiles(manifest as never, manifestBytes).map((file: { path: string; size: number }) => ({ type: "file", path: `/snapshot/${file.path}`, size: file.size })), ...extra].map((node) =>
-    JSON.stringify({ struct_type: "node", ...node }),
-  );
+const filesOf = (fixture: Json): { path: string; size: number }[] => expectedSnapshotFiles(fixture as never, Buffer.byteLength(JSON.stringify(fixture, null, 2)) + 1);
+const listingOf = (fixture: Json, extra: object[] = []) =>
+  [...filesOf(fixture).map((file) => ({ type: "file", path: `/snapshot/${file.path}`, size: file.size })), ...extra].map((node) => JSON.stringify({ struct_type: "node", ...node }));
+const goodListing = (extra: object[] = []) => listingOf(manifest, extra);
 const goodCatalog = () => [JSON.stringify([{ id: RESTIC_ID, time: "2026-12-13T08:00:05Z", hostname: "confab", tags: ["confab", `confab-id:${ID}`] }])];
 
 type Reply = {
@@ -66,15 +66,16 @@ function writeGoodTree(restoreDir: string, text = manifestText) {
   fs.writeFileSync(path.join(root, "manifest.json"), `${text}\n`);
 }
 
-function harness(replies: Record<string, Reply> = {}, { free = 10 ** 12, signal = null as AbortSignal | null, clock = { now: 1_000_000 } } = {}) {
+function harness(replies: Record<string, Reply> = {}, { free = 10 ** 12, signal = null as AbortSignal | null, clock = { now: 1_000_000 }, fixture = manifest } = {}) {
   const calls: { verb: string; args: readonly string[]; mountRestore: boolean }[] = [];
   let restoreDir = "";
+  const text = JSON.stringify(fixture, null, 2);
   const defaults: Record<string, Reply> = {
     cat: {},
     snapshots: { lines: goodCatalog() },
-    dump: { lines: manifestText.split("\n") },
-    ls: { lines: goodListing() },
-    restore: { effect: (dir) => writeGoodTree(dir), lines: [RESTORE_SUMMARY] },
+    dump: { lines: text.split("\n") },
+    ls: { lines: listingOf(fixture) },
+    restore: { effect: (dir) => writeGoodTree(dir, text), lines: [RESTORE_SUMMARY] },
   };
   const openSession = (dir: string): ResticSession => {
     restoreDir = dir;
@@ -351,13 +352,13 @@ describe("withFetchedSnapshot", () => {
 
   describe("a restore run as root with every capability dropped", () => {
     // What restic 0.20.0 printed restoring a uid-1000 snapshot as --user 0:0 --cap-drop ALL.
-    const ownership = (item: string) =>
-      JSON.stringify({ message_type: "error", error: { message: `lchown /restore${item}: operation not permitted` }, during: "restore", item });
+    const restoreError = (message: string, item = "/snapshot/x") => JSON.stringify({ message_type: "error", error: { message }, during: "restore", item });
+    const ownership = (item: string) => restoreError(`lchown /restore${item}: operation not permitted`, item);
     const count = (n: number) => JSON.stringify({ message_type: "exit_error", code: 1, message: `Fatal: There were ${n} errors` });
     const restoreReply = (errorLines: string[]) => ({ exitCode: 1, errorLines, effect: (dir: string) => writeGoodTree(dir), lines: [RESTORE_SUMMARY] });
 
     it("is a download when every error restic reports is a file it could not chown", async () => {
-      const h = harness({ restore: restoreReply([ownership("/snapshot/manifest.json"), ownership("/snapshot/data"), ownership("/snapshot"), count(3)]) });
+      const h = harness({ restore: restoreReply([ownership("/snapshot/manifest.json"), ownership("/snapshot/data"), ownership("/snapshot"), ownership("/snapshot/data/r2/objects/résumé 1.pdf"), count(4)]) });
       expect(await withFetchedSnapshot(h.options(backupDir), async () => "ok")).toEqual({ ok: true, value: "ok" });
     });
 
@@ -368,6 +369,14 @@ describe("withFetchedSnapshot", () => {
       ["a line that is not restic's JSON", [ownership("/snapshot"), "panic: runtime error", count(1)]],
       ["an ownership error outside the restore mount", [JSON.stringify({ message_type: "error", error: { message: "lchown /etc/passwd: operation not permitted" }, during: "restore", item: "/etc/passwd" }), count(1)]],
       ["no ownership error at all", [count(0)]],
+      ["a newline inside the path", [ownership("/snapshot/a\nb"), count(1)]],
+      ["an ownership error and another error on the next line of one message", [restoreError("lchown /restore/snapshot/a: operation not permitted\nwrite /restore/snapshot/b: operation not permitted"), count(1)]],
+      ["a control character in the path", [ownership("/snapshot/a\u001b[31mb"), count(1)]],
+      ["chmod instead of lchown", [restoreError("chmod /restore/snapshot/x: operation not permitted"), count(1)]],
+      ["open instead of lchown", [restoreError("open /restore/snapshot/x: operation not permitted"), count(1)]],
+      ["lchown failing for another reason", [restoreError("lchown /restore/snapshot/x: no such file or directory"), count(1)]],
+      ["restic's ownership error as plain text", ["lchown /restore/snapshot/x: operation not permitted", count(1)]],
+      ["restic's ownership error as a JSON string", [JSON.stringify("lchown /restore/snapshot/x: operation not permitted"), count(1)]],
     ])("is download_failed with %s", async (_name, lines) => {
       const h = harness({ restore: restoreReply(lines as string[]) });
       expect(await withFetchedSnapshot(h.options(backupDir), async () => "ok")).toMatchObject({ ok: false, code: "download_failed" });
@@ -396,6 +405,50 @@ describe("withFetchedSnapshot", () => {
       const result = await withFetchedSnapshot({ ...h.options(backupDir), measure: () => (measured += 1) * 10 ** 15, watchMs: 60_000 }, async () => "ok");
       expect(result).toMatchObject({ ok: false, code: "staging_invalid" });
       expect(stagingLeft()).toEqual([]);
+    });
+
+    // statfs's block size and the probe's allocation unit: ZFS reports its recordsize as the block size; ext4 with 64 KiB bigalloc clusters reports 4 KiB blocks.
+    it.each([
+      ["ZFS", 131072, 512],
+      ["ext4 with bigalloc", 4096, 65536],
+    ])("on %s, allows two allocation units a file and 16384 more past the checked total, and not one byte more", async (_fs, bsize, probed) => {
+      const files = filesOf(manifest);
+      const needed = Math.ceil(files.reduce((sum, file) => sum + file.size, 0) * 1.1);
+      const limit = needed + (files.length * 2 + 16384) * Math.max(bsize, probed);
+      for (const [used, ok] of [[limit, true], [limit + 1, false]] as const) {
+        const h = harness();
+        const options = { ...h.options(backupDir), statfs: () => ({ bavail: 10 ** 15, bsize }), allocationUnit: () => probed, measure: () => used, watchMs: 60_000 };
+        expect(await withFetchedSnapshot(options, async () => "ok"), `${used} bytes`).toMatchObject(ok ? { ok: true } : { ok: false, code: "staging_invalid" });
+      }
+    });
+
+    it("passes a genuine Workspace of many small Attachments on 64 KiB clusters, and still stops one far past its declared size", async () => {
+      const cluster = 65536;
+      const many = sampleManifest();
+      const attachments = Array.from({ length: 5000 }, (_, i) => ({ path: `r2/objects/${i % 100}/attachment-${i}`, size: 1024, sha256: SHA_B }));
+      many.data.files = [...many.data.files, ...attachments];
+      many.data.fileCount = many.data.files.length;
+      many.data.totalBytes = many.data.files.reduce((sum: number, file: { size: number }) => sum + file.size, 0);
+      const files = filesOf(many).map((file) => `snapshot/${file.path}`);
+      const directories = new Set(files.flatMap((file) => file.split("/").slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join("/"))));
+      const genuine = (files.length + directories.size + 1) * cluster;
+      for (const [used, ok] of [[genuine, true], [genuine + 2 * 1024 ** 3, false]] as const) {
+        const h = harness({}, { fixture: many });
+        const options = { ...h.options(backupDir), statfs: () => ({ bavail: 10 ** 15, bsize: 4096 }), allocationUnit: () => cluster, measure: () => used, watchMs: 60_000 };
+        expect(await withFetchedSnapshot(options, async () => "ok"), `${used} bytes`).toMatchObject(ok ? { ok: true } : { ok: false, code: "staging_invalid" });
+      }
+    });
+
+    it("probes the allocation unit with a one-byte file it removes again", () => {
+      const reference = path.join(backupDir, "reference");
+      const fd = fs.openSync(reference, "w");
+      fs.writeSync(fd, "x");
+      fs.fsyncSync(fd);
+      const expected = fs.fstatSync(fd).blocks * 512;
+      fs.closeSync(fd);
+      expect(expected).toBeGreaterThan(0);
+      expect(probeAllocationUnit(backupDir)).toBe(expected);
+      expect(fs.readdirSync(backupDir)).toEqual(["reference"]);
     });
 
     it("measures the disk blocks a tree uses", () => {

@@ -4,6 +4,8 @@ import type { ResticSession } from "./restic.mjs";
 export function removeTree(target: string): void;
 /** The disk blocks a tree uses, in bytes. */
 export function diskUsage(target: string): number;
+/** The disk space a new one-byte file takes in `dir`, in bytes: the filesystem's real allocation unit. */
+export function probeAllocationUnit(dir: string): number;
 export function removeStaleRemoteStaging(options: { backupDir: string; logger: { info(message: string): void } }): void;
 
 export type FetchResult<T> = { ok: true; value: T } | { ok: false; code: string; message: string };
@@ -22,6 +24,8 @@ export function withFetchedSnapshot<T>(
     now?: () => number;
     /** How the download's disk use is measured, and how often (tests replace both). */
     measure?: (dir: string) => number;
+    /** The staging directory's allocation unit in bytes; the limit counts the larger of it and statfs's block size. */
+    allocationUnit?: (dir: string) => number;
     watchMs?: number;
   },
   body: (fetched: { snapshotDir: string; info: { kind: "nightly"; id: string }; manifest: unknown; resticSnapshot: string }) => Promise<T>,
