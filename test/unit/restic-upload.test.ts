@@ -51,10 +51,14 @@ function subcommand(args: readonly string[]): string {
   return args[index] ?? "";
 }
 
-type Reply = Partial<ResticRunResult> & { lines?: string[] };
+type Reply = Partial<ResticRunResult> & { lines?: string[]; takesMs?: number; hang?: boolean };
 
-/** A runner that answers each subcommand from `replies` and records what it was asked. */
-function fakeRunner(replies: Record<string, Reply> = {}) {
+/**
+ * A runner that answers each subcommand from `replies` and records what it
+ * was asked. `takesMs` advances the fake clock; `hang` waits until the run's
+ * signal aborts, as a stuck repository would.
+ */
+function fakeRunner(replies: Record<string, Reply> = {}, clock = { now: 0 }) {
   const calls: { command: string; args: readonly string[]; timeoutMs: number; mounted: boolean }[] = [];
   const defaults: Record<string, string[]> = {
     backup: [JSON.stringify({ message_type: "summary", snapshot_id: SNAPSHOT_ID, data_added_packed: 660 })],
@@ -64,10 +68,15 @@ function fakeRunner(replies: Record<string, Reply> = {}) {
     const command = subcommand(options.resticArgs);
     calls.push({ command, args: options.resticArgs, timeoutMs: options.timeoutMs, mounted: options.snapshotDir !== null });
     const reply = replies[command] ?? {};
+    if (reply.hang === true) {
+      await new Promise((resolve) => options.signal?.addEventListener("abort", resolve, { once: true }));
+      return { exitCode: 130, stoppedBy: "signal", failureHint: null };
+    }
+    clock.now += reply.takesMs ?? 1000;
     for (const line of reply.lines ?? defaults[command] ?? []) {
       options.onLine(line);
     }
-    return { exitCode: reply.exitCode ?? 0, timedOut: reply.timedOut ?? false, failureHint: reply.failureHint ?? null };
+    return { exitCode: reply.exitCode ?? 0, stoppedBy: reply.stoppedBy ?? null, failureHint: reply.failureHint ?? null };
   };
   return { run, calls };
 }
@@ -87,8 +96,9 @@ const logger = {
   error: (message: string) => logLines.push(message),
 };
 
-async function upload(dest: Destination, replies: Record<string, Reply> = {}, { weekday = 1 } = {}) {
-  const fake = fakeRunner(replies);
+async function upload(dest: Destination, replies: Record<string, Reply> = {}, { weekday = 1, signal = null as AbortSignal | null } = {}) {
+  const clock = { now: 1_000_000 };
+  const fake = fakeRunner(replies, clock);
   const session = openResticSession({ destination: dest, image: IMAGE, backupDir, credentials: null, snapshotDir: "/var/backups/confab/nightly/nightly-2026-12-13", run: fake.run });
   const attempt = await uploadToDestination({
     session,
@@ -97,9 +107,10 @@ async function upload(dest: Destination, replies: Record<string, Reply> = {}, { 
     projectName: "confab",
     mode: "quiesced",
     weekday,
-    timeoutMs: 600_000,
+    signal,
     probeTimeoutMs: 45_000,
     logger,
+    now: () => clock.now,
   });
   return { attempt, calls: fake.calls };
 }
@@ -129,8 +140,8 @@ describe("uploadToDestination", () => {
   });
 
   it.each([
-    ["a probe cut off at its timeout", { cat: { exitCode: null, timedOut: true } }, "repository_unreachable", ["cat"]],
-    ["refused keys while probing", { cat: { exitCode: null, timedOut: true, failureHint: "auth" as const } }, "auth_failed", ["cat"]],
+    ["a probe cut off at its timeout", { cat: { exitCode: 130, stoppedBy: "timeout" as const } }, "repository_unreachable", ["cat"]],
+    ["refused keys while probing", { cat: { exitCode: 130, stoppedBy: "timeout" as const, failureHint: "auth" as const } }, "auth_failed", ["cat"]],
     ["a wrong password", { cat: { exitCode: 12 } }, "wrong_password", ["cat"]],
     ["a failed backup", { backup: { exitCode: 1, lines: [] } }, "upload_failed", ["cat", "backup"]],
     ["a backup with no summary", { backup: { lines: [] } }, "upload_failed", ["cat", "backup"]],
@@ -143,6 +154,55 @@ describe("uploadToDestination", () => {
     const { attempt, calls } = await upload(destination(), replies as Record<string, Reply>);
     expect(attempt).toMatchObject({ outcome: "failed", failureCode });
     expect(calls.map((call) => call.command)).toEqual(commands);
+  });
+
+  it("gives each step what is left of one budget, the probe at most its own limit", async () => {
+    const { attempt, calls } = await upload(destination({ CONFAB_DEST_OFFSITE_BUDGET_MINUTES: "10" }), {
+      cat: { takesMs: 5_000 },
+      backup: { takesMs: 300_000 },
+      ls: { takesMs: 60_000 },
+      check: { takesMs: 120_000 },
+    });
+    expect(attempt.outcome).toBe("ok");
+    expect(calls.map((call) => [call.command, call.timeoutMs])).toEqual([
+      ["cat", 45_000],
+      ["backup", 600_000 - 5_000],
+      ["ls", 600_000 - 305_000],
+      ["check", 600_000 - 365_000],
+      ["forget", 600_000 - 485_000],
+    ]);
+  });
+
+  it("fails with budget_exceeded when a step uses up the budget, and runs nothing after it", async () => {
+    const { attempt, calls } = await upload(destination({ CONFAB_DEST_OFFSITE_BUDGET_MINUTES: "1" }), {
+      backup: { takesMs: 55_000, exitCode: 130, stoppedBy: "timeout", lines: [] },
+    });
+    expect(attempt).toMatchObject({ outcome: "failed", failureCode: "budget_exceeded" });
+    expect(calls.map((call) => call.command)).toEqual(["cat", "backup"]);
+  });
+
+  it("does not start a step once the budget is spent", async () => {
+    const { attempt, calls } = await upload(destination({ CONFAB_DEST_OFFSITE_BUDGET_MINUTES: "1" }), { backup: { takesMs: 59_000 } });
+    expect(attempt).toMatchObject({ outcome: "failed", failureCode: "budget_exceeded" });
+    expect(calls.map((call) => call.command)).toEqual(["cat", "backup"]);
+  });
+
+  it("stops the running step when the run's signal aborts, records interrupted, and starts nothing else", async () => {
+    const controller = new AbortController();
+    const pending = upload(destination(), { backup: { hang: true } }, { signal: controller.signal });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    controller.abort("SIGTERM");
+    const { attempt, calls } = await pending;
+    expect(attempt).toMatchObject({ outcome: "failed", failureCode: "interrupted" });
+    expect(calls.map((call) => call.command)).toEqual(["cat", "backup"]);
+  });
+
+  it("starts nothing when the signal aborted before the attempt", async () => {
+    const controller = new AbortController();
+    controller.abort("SIGINT");
+    const { attempt, calls } = await upload(destination(), {}, { signal: controller.signal });
+    expect(attempt).toMatchObject({ outcome: "failed", failureCode: "interrupted" });
+    expect(calls).toEqual([]);
   });
 
   it("keeps the read-back time when only retention failed", async () => {

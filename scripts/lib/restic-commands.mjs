@@ -272,14 +272,18 @@ export function classifyFailureText(text) {
 
 /**
  * Maps one failed restic run to a FailureCode. `result` is what the shell
- * reports (`exitCode`, `timedOut`, `failureHint`); `stage` is the command's.
+ * reports (`exitCode`, `stoppedBy`, `failureHint`); `stage` is the command's.
  *
  * Measured with restic 0.20.0: exit 10 repository missing, 11 locked,
  * 12 wrong password; an unreachable host, bad keys, or a missing bucket do not
  * fail but retry for 15 minutes, so the shell cuts them off at a timeout and
- * the hint comes from the retry text.
+ * the hint comes from the retry text. Only the probe has its own short
+ * timeout; any other step that times out has used up the destination's budget.
  */
 export function failureCodeForRestic(result, stage) {
+  if (result.stoppedBy === "signal") {
+    return "interrupted";
+  }
   if (result.exitCode === RESTIC_EXIT.wrongPassword) {
     return "wrong_password";
   }
@@ -294,6 +298,9 @@ export function failureCodeForRestic(result, stage) {
   }
   if (result.failureHint === "network") {
     return "repository_unreachable";
+  }
+  if (result.stoppedBy === "timeout" && stage !== "probe") {
+    return "budget_exceeded";
   }
   switch (stage) {
     case "probe":

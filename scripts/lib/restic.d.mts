@@ -21,14 +21,24 @@ export interface ResticRunOptions {
   snapshotDir?: string | null;
   credentials: Record<string, string> | null;
   timeoutMs: number;
+  signal?: AbortSignal | null;
   onLine: (line: string) => void;
 }
 export type ResticRunner = (options: ResticRunOptions) => Promise<ResticRunResult>;
-export function runRestic(options: ResticRunOptions & { spawnProcess?: typeof spawn }): Promise<ResticRunResult>;
+export function runRestic(
+  options: ResticRunOptions & {
+    spawnProcess?: typeof spawn;
+    removeContainerNamed?: (name: string) => void;
+    stopGraceMs?: number;
+  },
+): Promise<ResticRunResult>;
 
 export interface ResticSession {
   destination: Destination;
-  run<T>(command: ResticCommand<T>, options: { mount?: boolean; timeoutMs: number }): Promise<{ result: ResticRunResult; value: T | null }>;
+  run<T>(
+    command: ResticCommand<T>,
+    options: { mount?: boolean; timeoutMs: number; signal?: AbortSignal | null },
+  ): Promise<{ result: ResticRunResult; value: T | null }>;
 }
 export function openResticSession(options: {
   destination: Destination;
@@ -43,7 +53,7 @@ export type StepResult<T> = { ok: true; value: T } | { ok: false; failureCode: F
 export function runStep<T>(
   session: ResticSession,
   command: ResticCommand<T>,
-  options: { mount?: boolean; timeoutMs: number },
+  options: { mount?: boolean; timeoutMs: number; signal?: AbortSignal | null },
 ): Promise<StepResult<T>>;
 
 export interface UploadManifest {
@@ -60,7 +70,14 @@ export function uploadToDestination(options: {
   projectName: string;
   mode: "quiesced" | "online";
   weekday: number;
-  timeoutMs: number;
+  signal?: AbortSignal | null;
   probeTimeoutMs?: number;
-  logger: { info(message: string): void; warn(message: string): void; error(message: string): void };
+  logger: Logger;
+  now?: () => number;
 }): Promise<DestinationAttempt>;
+
+export interface Logger {
+  info(message: string): void;
+  warn(message: string): void;
+  error(message: string): void;
+}

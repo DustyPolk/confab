@@ -16,6 +16,8 @@ export interface Destination {
   keep: { daily: number; weekly: number; monthly: number };
   pruneWeekday: number;
   verifyPercent: number;
+  /** The wall-clock time one upload attempt may take, every step included. */
+  budgetMs: number;
 }
 
 export interface DestinationSettings {

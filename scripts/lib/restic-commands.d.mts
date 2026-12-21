@@ -61,7 +61,8 @@ export function buildDockerRunArgs(
 /** What the shell reports about one restic run. stdout and stderr text never leave the shell. */
 export interface ResticRunResult {
   exitCode: number | null;
-  timedOut: boolean;
+  /** Why the shell stopped the run: its time limit, or the run's abort signal. */
+  stoppedBy: "timeout" | "signal" | null;
   failureHint: "auth" | "network" | null;
 }
 

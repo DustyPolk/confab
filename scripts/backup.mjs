@@ -16,13 +16,19 @@
 //      promotes Sunday backups to an independent weekly snapshot, and prunes
 //      to 7 nightly + 4 weekly snapshots. Failures never prune or delete prior
 //      good snapshots.
-//   6. With CONFAB_DESTINATIONS set, uploads the committed snapshot, encrypted
-//      by restic, to each destination, verifies it, and applies that
+//   6. With CONFAB_DESTINATIONS set, then uploads the committed snapshot,
+//      encrypted by restic, to each destination, verifies it, and applies that
 //      destination's retention (docs/deployment.md, "Backup destinations").
-//      A destination failure never uncommits the local snapshot and never
-//      stops the other destinations; the run exits non-zero.
-//   7. Writes <CONFAB_BACKUP_DIR>/status.json and, when configured, pings
-//      CONFAB_BACKUP_PING_URL.
+//      Each destination has one time budget. A destination failure never
+//      uncommits the local snapshot and never stops the other destinations;
+//      the run exits non-zero.
+//   7. Writes <CONFAB_BACKUP_DIR>/status.json under the lock and, when
+//      configured, pings CONFAB_BACKUP_PING_URL.
+//
+// SIGINT or SIGTERM stops the run at its next step: workerd is restarted if
+// this run stopped it, a running restic container is removed, status.json
+// records the interruption, the lock is released, and the exit status is 128
+// plus the signal number.
 //
 // Usage:
 //   node scripts/backup.mjs [--date YYYY-MM-DD]
@@ -39,7 +45,7 @@
 //   CONFAB_HEALTH_CA        Optional CA bundle for an internal-CA health URL
 //   CONFAB_HEALTH_TIMEOUT_SECONDS  (default 60)
 //   CONFAB_DESTINATIONS, CONFAB_DEST_<ID>_*, CONFAB_RESTIC_IMAGE,
-//   CONFAB_DESTINATION_TIMEOUT_SECONDS, CONFAB_BACKUP_PING_URL  (env/backup.env.example)
+//   CONFAB_BACKUP_PING_URL  (env/backup.env.example)
 //
 // Requirements: Node.js 26 LTS (no pnpm install needed; scripts use only Node
 // built-ins) plus host Docker and `docker compose` access.
@@ -60,84 +66,24 @@ import {
   weekdayName,
 } from "./lib/backup.mjs";
 import { validateSnapshotForRestore } from "./lib/compose.mjs";
-import { BackupFailure, STATUS_FILE_NAME, buildStatus, parseStatus, pingUrlFor } from "./lib/backup-status.mjs";
-import { parseDestinations, parsePingUrl } from "./lib/destination-config.mjs";
+import { BackupFailure } from "./lib/backup-status.mjs";
+import {
+  loadDestinationSettings,
+  previouslyConfiguredIds,
+  recordStatus,
+  sendPing,
+  signalExitCode,
+  uploadAndRecord,
+  withBackupLock,
+} from "./lib/backup-run.mjs";
+import { parsePingUrl } from "./lib/destination-config.mjs";
 import * as ops from "./lib/ops.mjs";
-import { loadSecrets, openResticSession, uploadToDestination } from "./lib/restic.mjs";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(SCRIPT_DIR, "..");
 const logger = ops.createLogger("backup");
 const TOOL_NAME = "confab-backup";
 const TOOL_VERSION = "1";
-const DEFAULT_DESTINATION_TIMEOUT_SECONDS = 3600;
-const PING_TIMEOUT_MS = 10_000;
-
-/** Parses the destination settings and checks their secret files; throws one BackupFailure listing every problem. */
-function loadDestinations({ config, dataMount }) {
-  const parsed = parseDestinations(process.env, {
-    forbiddenRoots: [config.backupDir, config.repoRoot, dataMount.hostPath],
-    defaultResticImage: ops.PINNED_IMAGES.restic,
-  });
-  const ping = parsePingUrl(process.env.CONFAB_BACKUP_PING_URL);
-  const problems = [...(parsed.ok ? [] : parsed.problems), ...(ping.ok ? [] : [ping.problem])];
-  const timeoutRaw = process.env.CONFAB_DESTINATION_TIMEOUT_SECONDS;
-  const timeoutSeconds = timeoutRaw === undefined || timeoutRaw.trim() === "" ? DEFAULT_DESTINATION_TIMEOUT_SECONDS : Number(timeoutRaw.trim());
-  if (!Number.isInteger(timeoutSeconds) || timeoutSeconds < 60) {
-    problems.push("CONFAB_DESTINATION_TIMEOUT_SECONDS must be a whole number of at least 60");
-  }
-  const secrets = new Map();
-  if (problems.length === 0) {
-    for (const destination of parsed.settings.destinations) {
-      const loaded = loadSecrets(destination);
-      problems.push(...loaded.problems);
-      secrets.set(destination.id, loaded.credentials);
-    }
-  }
-  if (problems.length > 0) {
-    throw new BackupFailure("config_invalid", `Backup destination settings are invalid; nothing was stopped or copied:\n- ${problems.join("\n- ")}`);
-  }
-  return {
-    destinations: parsed.settings.destinations,
-    secrets,
-    image: parsed.settings.resticImage,
-    pingUrl: ping.url,
-    timeoutMs: timeoutSeconds * 1000,
-  };
-}
-
-function readPreviousStatus(backupDir) {
-  try {
-    return parseStatus(fs.readFileSync(path.join(backupDir, STATUS_FILE_NAME), "utf8"));
-  } catch {
-    return null;
-  }
-}
-
-/** Writes status.json and sends the optional ping. Neither can fail the backup. */
-async function reportRun({ backupDir, configuredIds, pingUrl, local, attempts }) {
-  const now = new Date().toISOString();
-  try {
-    const status = buildStatus({
-      previous: readPreviousStatus(backupDir),
-      now,
-      local,
-      attempts,
-      configuredIds,
-    });
-    ops.writeJsonFile(path.join(backupDir, STATUS_FILE_NAME), status, 0o600);
-  } catch (error) {
-    logger.warn(`Could not write ${STATUS_FILE_NAME}: ${ops.formatError(error)}`);
-  }
-  if (pingUrl !== null && pingUrl !== undefined) {
-    const outcome = local.outcome === "ok" && attempts.every((attempt) => attempt.outcome === "ok") ? "ok" : "failed";
-    try {
-      await ops.fetchUrl(pingUrlFor(pingUrl, outcome), { timeoutMs: PING_TIMEOUT_MS });
-    } catch {
-      logger.warn("The ping URL could not be reached; the URL is a secret and is not shown.");
-    }
-  }
-}
 
 const HELP = `Quiesced host-side backup for Confab.
 
@@ -162,7 +108,6 @@ Environment:
   CONFAB_HEALTH_TIMEOUT_SECONDS     Health wait after restart (default 60)
   CONFAB_DESTINATIONS               Backup destination IDs to upload to (default none)
   CONFAB_DEST_<ID>_*                Each destination's settings (see env/backup.env.example)
-  CONFAB_DESTINATION_TIMEOUT_SECONDS  Time allowed per restic step (default 3600)
   CONFAB_BACKUP_PING_URL            Optional URL pinged on success, <URL>/fail on failure
 
 The backup stops the workerd service briefly, copies the whole /data directory
@@ -259,11 +204,15 @@ function preflight({ config }) {
 
 /**
  * Takes the local snapshot: stop workerd, copy /data, restart, write the
- * manifest, commit the nightly, and promote it to a weekly on the promotion
- * weekday. The caller holds the lock. Returns the committed snapshot or throws
- * a BackupFailure.
+ * manifest, commit the nightly, promote it to a weekly on the promotion
+ * weekday, and prune local snapshots to the retention counts. The caller holds
+ * the lock. Returns the committed snapshot or throws a BackupFailure.
+ *
+ * When `signal` aborts while this runs, `onInterrupted` gets the signal name
+ * after workerd is restarted and partial staging is removed; it records the
+ * run, releases the lock, and ends the process.
  */
-async function runBackup({ config, plan, promotionWeekday, context, lock }) {
+async function runBackup({ config, plan, promotionWeekday, context, signal, onInterrupted }) {
   const { rendered, projectName, workerLayout, workerdContainer, configEntries, imageMetadata, volumesInfo, deployment } = context;
   const workerdWasRunning = workerdContainer.state.running;
   const graceSeconds = ops.graceSecondsFromRendered(rendered);
@@ -271,11 +220,41 @@ async function runBackup({ config, plan, promotionWeekday, context, lock }) {
   let weeklyStaging = null;
   let restartConfirmed = false;
   let failure = null;
-  let signalHandler = null;
   let maintenanceWindowMs = 0;
   let stopInfo = { exitCode: 0, durationMs: 0, graceSeconds };
   let committed = null;
   let stage = "stop";
+
+  if (signal.aborted) {
+    throw new BackupFailure("interrupted", `Stopped by ${signal.reason} before the backup began; nothing was stopped or copied.`);
+  }
+  const emergency = () => {
+    logger.warn(`Stopping on ${signal.reason}; restarting workerd if this run stopped it and removing partial staging.`);
+    try {
+      if (workerdWasRunning && !restartConfirmed) {
+        ops.startWorkerdContainer({
+          projectName,
+          containerId: workerdContainer.id,
+          config,
+          logger,
+        });
+        restartConfirmed = true;
+      }
+    } catch (error) {
+      logger.error(`Could not restart workerd after ${signal.reason}: ${ops.formatError(error)}`);
+    }
+    for (const staging of [nightlyStaging, weeklyStaging]) {
+      try {
+        if (staging !== null && fs.existsSync(staging)) {
+          fs.rmSync(staging, { recursive: true, force: true });
+        }
+      } catch {
+        // Emergency cleanup is best-effort.
+      }
+    }
+    onInterrupted(signal.reason);
+  };
+  signal.addEventListener("abort", emergency, { once: true });
 
   try {
     ops.cleanupStaleArtifacts({ backupDir: config.backupDir, logger });
@@ -287,40 +266,6 @@ async function runBackup({ config, plan, promotionWeekday, context, lock }) {
       entries: configEntries,
       rendered,
     });
-
-    // If the operator interrupts the backup while workerd is stopped, restart
-    // it, remove partial staging, release the lock, and exit non-zero.
-    if (workerdWasRunning) {
-      signalHandler = (signal) => {
-        logger.warn(`Received ${signal} during backup; restarting workerd and cleaning up.`);
-        try {
-          if (!restartConfirmed) {
-            ops.startWorkerdContainer({
-              projectName,
-              containerId: workerdContainer.id,
-              config,
-              logger,
-            });
-            restartConfirmed = true;
-          }
-        } catch (error) {
-          logger.error(`Could not restart workerd after ${signal}: ${ops.formatError(error)}`);
-        }
-        for (const staging of [nightlyStaging, weeklyStaging]) {
-          try {
-            if (staging !== null && fs.existsSync(staging)) {
-              fs.rmSync(staging, { recursive: true, force: true });
-            }
-          } catch {
-            // Emergency cleanup is best-effort.
-          }
-        }
-        lock.release();
-        process.exit(130);
-      };
-      process.once("SIGINT", signalHandler);
-      process.once("SIGTERM", signalHandler);
-    }
 
     // ---- Quiesce, copy the whole data directory, and restart ---------------
     const maintenanceStartedAt = Date.now();
@@ -471,7 +416,7 @@ async function runBackup({ config, plan, promotionWeekday, context, lock }) {
       logger,
     });
     nightlyStaging = null;
-    committed = { nightlyFinal, manifest, weeklyId: null, maintenanceWindowMs };
+    committed = { dir: nightlyFinal, manifest, mode: "quiesced", weeklyId: null, maintenanceWindowMs };
     logger.info(
       `Committed nightly snapshot ${plan.nightlyId} at ${nightlyFinal} ` +
         `(${manifest.data.fileCount} data files, ${manifest.data.totalBytes} bytes; ` +
@@ -507,13 +452,13 @@ async function runBackup({ config, plan, promotionWeekday, context, lock }) {
           `(${cloneStats.linked} hard-linked, ${cloneStats.copied} copied files)`,
       );
     }
+
+    // ---- Local retention, before any upload: the new snapshots are protected
+    pruneLocal({ config, plan, snapshot: committed });
   } catch (error) {
     failure = error;
   } finally {
-    if (signalHandler !== null) {
-      process.off("SIGINT", signalHandler);
-      process.off("SIGTERM", signalHandler);
-    }
+    signal.removeEventListener("abort", emergency);
     // Restart workerd in every path if this run stopped it and has not yet
     // brought it back (for example a throw between stop and restart).
     if (workerdWasRunning && !restartConfirmed) {
@@ -560,41 +505,6 @@ async function runBackup({ config, plan, promotionWeekday, context, lock }) {
   return committed;
 }
 
-/** Uploads the committed snapshot to each destination in order. A destination's failure never stops the next. */
-async function uploadAll({ settings, config, snapshot, projectName, weekday }) {
-  const manifestSize = fs.statSync(path.join(snapshot.nightlyFinal, MANIFEST_FILE_NAME)).size;
-  const attempts = [];
-  for (const destination of settings.destinations) {
-    let session;
-    try {
-      session = openResticSession({
-        destination,
-        image: settings.image,
-        backupDir: config.backupDir,
-        credentials: settings.secrets.get(destination.id) ?? null,
-        snapshotDir: snapshot.nightlyFinal,
-      });
-    } catch {
-      logger.error(`Destination ${destination.id}: its restic cache directory could not be prepared; failed with unknown.`);
-      attempts.push({ id: destination.id, outcome: "failed", failureCode: "unknown", snapshotId: snapshot.manifest.id, durationMs: 0, verifiedAt: null });
-      continue;
-    }
-    attempts.push(
-      await uploadToDestination({
-        session,
-        manifest: snapshot.manifest,
-        manifestSize,
-        projectName,
-        mode: "quiesced",
-        weekday,
-        timeoutMs: settings.timeoutMs,
-        logger,
-      }),
-    );
-  }
-  return attempts;
-}
-
 /** Prunes local snapshots to the retention counts; the run's own snapshots are protected. */
 function pruneLocal({ config, plan, snapshot }) {
   const discovery = ops.discoverSnapshots({ backupDir: config.backupDir, logger });
@@ -622,70 +532,87 @@ function pruneLocal({ config, plan, snapshot }) {
   );
 }
 
-async function backupRun({ config, plan, promotionWeekday }) {
+/**
+ * One backup run: preflight, then under the lock the destination settings,
+ * the local snapshot, the uploads, and status.json. Throws on any failure;
+ * returns the signal that stopped the run, or null.
+ */
+async function backupRun({ config, plan, promotionWeekday, settingsProblems }) {
   logger.info(
     `Starting quiesced backup ${plan.nightlyId} (backup date ${plan.date}, ${weekdayName(plan.weekday)})` +
       `${plan.promoted ? `; weekly promotion ${plan.weeklyId}` : ""}`,
   );
   const context = preflight({ config });
-
   ops.ensureDirectory(config.backupDir, 0o700);
   ops.tightenBackupDirPermissions(config.backupDir, logger);
-  let settings;
-  try {
-    settings = loadDestinations({ config, dataMount: context.dataMount });
-  } catch (error) {
-    // The settings are unusable, so keep whatever the last status said about each destination.
-    await reportRun({
-      backupDir: config.backupDir,
-      configuredIds: Object.keys(readPreviousStatus(config.backupDir)?.destinations ?? {}),
-      pingUrl: null,
-      local: { outcome: "failed", failureCode: "config_invalid", durationMs: null },
-      attempts: [],
-    });
-    throw error;
-  }
-  const lock = ops.acquireLock({
-    backupDir: config.backupDir,
-    purpose: `backup ${plan.nightlyId}`,
-    logger,
-  });
 
-  const runStartedAt = Date.now();
-  let snapshot = null;
-  let attempts = [];
-  let failure = null;
-  try {
-    snapshot = await runBackup({ config, plan, promotionWeekday, context, lock });
-    attempts = await uploadAll({ settings, config, snapshot, projectName: context.projectName, weekday: plan.weekday });
-    pruneLocal({ config, plan, snapshot });
-  } catch (error) {
-    failure = error instanceof BackupFailure ? error : new BackupFailure("commit_failed", ops.formatError(error), { cause: error });
-  } finally {
-    lock.release();
-  }
+  const { value: attempts, interruptedBy } = await withBackupLock(
+    { backupDir: config.backupDir, purpose: `backup ${plan.nightlyId}`, logger },
+    async ({ lock, signal }) => {
+      const startedAt = Date.now();
+      const loaded = loadDestinationSettings({ config, dataMount: context.dataMount });
+      const problems = [...settingsProblems, ...(loaded.ok ? [] : loaded.problems)];
+      if (problems.length > 0) {
+        // The settings are unusable, so keep whatever the last status said about each destination.
+        recordStatus({
+          lock,
+          backupDir: config.backupDir,
+          configuredIds: previouslyConfiguredIds(config.backupDir),
+          local: { outcome: "failed", failureCode: "config_invalid", durationMs: null },
+          attempts: [],
+          logger,
+        });
+        throw new BackupFailure("config_invalid", `Backup destination settings are invalid; nothing was stopped or copied:\n- ${problems.join("\n- ")}`);
+      }
+      const { settings } = loaded;
+      const configuredIds = settings.destinations.map((destination) => destination.id);
+      const recordLocalFailure = (failureCode) =>
+        recordStatus({ lock, backupDir: config.backupDir, configuredIds, local: { outcome: "failed", failureCode, durationMs: Date.now() - startedAt }, attempts: [], logger });
 
-  const local =
-    failure === null
-      ? {
+      let snapshot;
+      try {
+        snapshot = await runBackup({
+          config,
+          plan,
+          promotionWeekday,
+          context,
+          signal,
+          onInterrupted: (signalName) => {
+            recordLocalFailure("interrupted");
+            lock.release();
+            logger.error(`Stopped by ${signalName}; no snapshot was committed by this run. The lock is released.`);
+            process.exit(signalExitCode(signalName));
+          },
+        });
+      } catch (error) {
+        const failure = error instanceof BackupFailure ? error : new BackupFailure("commit_failed", ops.formatError(error), { cause: error });
+        recordLocalFailure(failure.failureCode);
+        throw failure;
+      }
+      return uploadAndRecord({
+        lock,
+        signal,
+        settings,
+        backupDir: config.backupDir,
+        snapshot,
+        local: {
           outcome: "ok",
           snapshotId: plan.nightlyId,
           bytes: snapshot.manifest.data.totalBytes,
-          durationMs: Date.now() - runStartedAt,
-          mode: "quiesced",
+          durationMs: Date.now() - startedAt,
+          mode: snapshot.mode,
           outageMs: snapshot.maintenanceWindowMs,
-        }
-      : { outcome: "failed", failureCode: failure.failureCode, durationMs: Date.now() - runStartedAt };
-  await reportRun({
-    backupDir: config.backupDir,
-    configuredIds: settings.destinations.map((destination) => destination.id),
-    pingUrl: settings.pingUrl,
-    local,
-    attempts,
-  });
+        },
+        projectName: context.projectName,
+        weekday: plan.weekday,
+        logger,
+      });
+    },
+  );
 
-  if (failure !== null) {
-    throw failure;
+  if (interruptedBy !== null) {
+    logger.error(`Stopped by ${interruptedBy} during the uploads; the local snapshot ${plan.nightlyId} is committed and status.json records the run. The lock is released.`);
+    return interruptedBy;
   }
   const failedDestinations = attempts.filter((attempt) => attempt.outcome === "failed");
   if (failedDestinations.length > 0) {
@@ -694,6 +621,7 @@ async function backupRun({ config, plan, promotionWeekday }) {
         `${failedDestinations.map((attempt) => `${attempt.id} (${attempt.failureCode})`).join(", ")}.`,
     );
   }
+  return null;
 }
 
 async function main() {
@@ -711,7 +639,21 @@ async function main() {
     backupDate: config.backupDateOverride ?? undefined,
     promotionWeekday,
   });
-  await backupRun({ config, plan, promotionWeekday });
+  // Parsed first, so every failure from here on can still send the /fail ping.
+  const ping = parsePingUrl(process.env.CONFAB_BACKUP_PING_URL);
+  let outcome = "failed";
+  try {
+    const interruptedBy = await backupRun({ config, plan, promotionWeekday, settingsProblems: ping.ok ? [] : [ping.problem] });
+    if (interruptedBy !== null) {
+      process.exitCode = signalExitCode(interruptedBy);
+    } else {
+      outcome = "ok";
+    }
+  } finally {
+    if (ping.ok && ping.url !== null) {
+      await sendPing(ping.url, outcome, logger);
+    }
+  }
 }
 
 main().then(

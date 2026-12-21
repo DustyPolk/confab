@@ -4,7 +4,7 @@ export type FailureCode =
   | "config_invalid" | "stop_failed" | "copy_failed" | "online_impossible" | "online_budget_exceeded"
   | "reference_missing" | "commit_failed" | "repository_unreachable" | "auth_failed"
   | "wrong_password" | "repository_locked" | "upload_failed" | "verify_failed" | "retention_failed"
-  | "unknown";
+  | "budget_exceeded" | "interrupted" | "unknown";
 
 export const STATUS_FILE_NAME: string;
 export const FAILURE_HINTS: Readonly<Record<FailureCode, string>>;

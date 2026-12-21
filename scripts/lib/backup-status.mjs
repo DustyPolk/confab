@@ -21,6 +21,8 @@ const FAILURE_CODES = Object.freeze([
   "upload_failed",
   "verify_failed",
   "retention_failed",
+  "budget_exceeded",
+  "interrupted",
   "unknown",
 ]);
 
@@ -40,6 +42,8 @@ export const FAILURE_HINTS = Object.freeze({
   upload_failed: "the upload did not finish; the next run retries it",
   verify_failed: "the uploaded snapshot did not verify: run restic check --read-data and see docs/deployment.md",
   retention_failed: "the upload succeeded but old snapshots could not be pruned",
+  budget_exceeded: "the destination's time budget ran out: raise CONFAB_DEST_<ID>_BUDGET_MINUTES (and TimeoutStartSec) or check the link; the next run retries",
+  interrupted: "the run was stopped by a signal (systemctl stop, the unit's start timeout, or Ctrl-C); the next run retries",
   unknown: "see the journal",
 });
 

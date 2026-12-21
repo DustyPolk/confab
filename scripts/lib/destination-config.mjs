@@ -14,6 +14,7 @@ const MAX_DESTINATIONS = 8;
 export const DESTINATION_ID_PATTERN = /^[A-Z0-9]{1,16}$/;
 const DEFAULT_KEEP = Object.freeze({ daily: 7, weekly: 4, monthly: 6 });
 const DEFAULT_VERIFY_PERCENT = 5;
+const DEFAULT_BUDGET_MINUTES = 60;
 
 /** The whole credentials-file allowlist. Any other key stops the run. */
 export const CREDENTIAL_KEYS = Object.freeze([
@@ -64,6 +65,7 @@ const DESTINATION_SUFFIXES = Object.freeze([
   "KEEP_MONTHLY",
   "PRUNE_WEEKDAY",
   "VERIFY_PERCENT",
+  "BUDGET_MINUTES",
 ]);
 
 /**
@@ -265,6 +267,10 @@ export function parseDestinations(env, { forbiddenRoots = [], defaultResticImage
     if (verifyPercent === null) {
       problems.push(`${name("VERIFY_PERCENT")} must be a whole number from 0 to 100`);
     }
+    const budgetMinutes = parseCount(get("BUDGET_MINUTES"), DEFAULT_BUDGET_MINUTES, { min: 1, max: 1440 });
+    if (budgetMinutes === null) {
+      problems.push(`${name("BUDGET_MINUTES")} must be a whole number from 1 to 1440`);
+    }
 
     if (problems.length === before) {
       destinations.push({
@@ -276,6 +282,7 @@ export function parseDestinations(env, { forbiddenRoots = [], defaultResticImage
         keep,
         pruneWeekday,
         verifyPercent,
+        budgetMs: budgetMinutes * 60_000,
       });
     }
   }

@@ -154,7 +154,7 @@ describe("docker run line", () => {
 describe("restic results", () => {
   const result = (overrides: Partial<ResticRunResult>): ResticRunResult => ({
     exitCode: 1,
-    timedOut: false,
+    stoppedBy: null,
     failureHint: null,
     ...overrides,
   });
@@ -167,10 +167,10 @@ describe("restic results", () => {
   });
 
   it("maps a timed-out run by what restic said while retrying", () => {
-    expect(failureCodeForRestic(result({ exitCode: null, timedOut: true, failureHint: "auth" }), "probe")).toBe("auth_failed");
-    expect(failureCodeForRestic(result({ exitCode: null, timedOut: true, failureHint: "network" }), "probe")).toBe("repository_unreachable");
-    expect(failureCodeForRestic(result({ exitCode: null, timedOut: true }), "probe")).toBe("repository_unreachable");
-    expect(failureCodeForRestic(result({ exitCode: null, timedOut: true, failureHint: "network" }), "backup")).toBe("repository_unreachable");
+    expect(failureCodeForRestic(result({ exitCode: null, stoppedBy: "timeout", failureHint: "auth" }), "probe")).toBe("auth_failed");
+    expect(failureCodeForRestic(result({ exitCode: null, stoppedBy: "timeout", failureHint: "network" }), "probe")).toBe("repository_unreachable");
+    expect(failureCodeForRestic(result({ exitCode: null, stoppedBy: "timeout" }), "probe")).toBe("repository_unreachable");
+    expect(failureCodeForRestic(result({ exitCode: null, stoppedBy: "timeout", failureHint: "network" }), "backup")).toBe("repository_unreachable");
   });
 
   it("maps a failure after the probe by the step that ran", () => {
@@ -179,7 +179,16 @@ describe("restic results", () => {
     expect(failureCodeForRestic(result({ exitCode: 1 }), "verify")).toBe("verify_failed");
     expect(failureCodeForRestic(result({ exitCode: 1 }), "retention")).toBe("retention_failed");
     expect(failureCodeForRestic(result({ exitCode: 1 }), "setup")).toBe("unknown");
-    expect(failureCodeForRestic(result({ exitCode: null, timedOut: true }), "backup")).toBe("upload_failed");
+    expect(failureCodeForRestic(result({ exitCode: 1, failureHint: "auth" }), "backup")).toBe("auth_failed");
+  });
+
+  it("maps a step that used up the destination's budget, and a run a signal stopped", () => {
+    for (const stage of ["backup", "verify", "retention", "setup"] as const) {
+      expect(failureCodeForRestic(result({ exitCode: 130, stoppedBy: "timeout" }), stage)).toBe("budget_exceeded");
+      expect(failureCodeForRestic(result({ exitCode: 130, stoppedBy: "signal" }), stage)).toBe("interrupted");
+    }
+    expect(failureCodeForRestic(result({ exitCode: 130, stoppedBy: "signal", failureHint: "network" }), "probe")).toBe("interrupted");
+    expect(failureCodeForRestic(result({ exitCode: null, stoppedBy: "timeout", failureHint: "auth" }), "backup")).toBe("auth_failed");
   });
 
   it("reads the retry text restic prints for each failure into a hint, and never returns the text", () => {

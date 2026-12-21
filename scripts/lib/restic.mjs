@@ -118,6 +118,9 @@ function removeContainer(name) {
   ops.docker(["rm", "-f", name], { allowFailure: true, timeoutMs: 60_000 });
 }
 
+/** How long restic gets to cancel and drop its repository lock before its container is removed. */
+const STOP_GRACE_MS = 10_000;
+
 /**
  * Runs one restic command in its container. stdout goes to `onLine` a line at
  * a time; stderr and the head of stdout are read only for a failure hint.
@@ -125,7 +128,13 @@ function removeContainer(name) {
  * client's environment, and the container receives them by name (`-e KEY`), so
  * none is in an argument.
  *
- * @returns {Promise<{ exitCode: number | null, timedOut: boolean, failureHint: "auth" | "network" | null }>}
+ * At `timeoutMs`, or when `signal` aborts, the docker client gets SIGTERM,
+ * which it forwards to restic (docker run proxies signals by default);
+ * restic cancels and removes its repository lock. A container still there
+ * after `stopGraceMs`, or after any run the client did not finish, is
+ * removed by name (`docker rm -f`).
+ *
+ * @returns {Promise<{ exitCode: number | null, stoppedBy: "timeout" | "signal" | null, failureHint: "auth" | "network" | null }>}
  */
 export function runRestic({
   destination,
@@ -135,8 +144,11 @@ export function runRestic({
   snapshotDir = null,
   credentials,
   timeoutMs,
+  signal = null,
   onLine,
   spawnProcess = spawn,
+  removeContainerNamed = removeContainer,
+  stopGraceMs = STOP_GRACE_MS,
 }) {
   const name = `confab-restic-${crypto.randomBytes(6).toString("hex")}`;
   const args = buildDockerRunArgs(destination, {
@@ -156,7 +168,6 @@ export function runRestic({
         hint = classifyFailureText(text) ?? hint;
       }
     };
-    let timedOut = false;
     const child = spawnProcess("docker", args, {
       env: { ...process.env, ...(credentials ?? {}) },
       stdio: ["ignore", "pipe", "pipe"],
@@ -170,10 +181,28 @@ export function runRestic({
       onLine(line);
     });
     eachLine(child.stderr, classify);
-    const timer = setTimeout(() => {
-      timedOut = true;
+
+    let stoppedBy = null;
+    let graceTimer = null;
+    const stop = (reason) => {
+      if (stoppedBy !== null) {
+        return;
+      }
+      stoppedBy = reason;
       child.kill("SIGTERM");
-    }, timeoutMs);
+      graceTimer = setTimeout(() => {
+        removeContainerNamed(name);
+        child.kill("SIGKILL");
+      }, stopGraceMs);
+    };
+    const timer = setTimeout(() => stop("timeout"), timeoutMs);
+    const onAbort = () => stop("signal");
+    if (signal?.aborted) {
+      onAbort();
+    } else {
+      signal?.addEventListener("abort", onAbort, { once: true });
+    }
+
     let settled = false;
     const finish = (exitCode) => {
       if (settled) {
@@ -181,10 +210,13 @@ export function runRestic({
       }
       settled = true;
       clearTimeout(timer);
-      // A timeout stops the docker client; make sure the container is gone too.
-      removeContainer(name);
-      const failed = timedOut || exitCode !== RESTIC_EXIT.ok;
-      resolve({ exitCode, timedOut, failureHint: failed ? hint : null });
+      clearTimeout(graceTimer);
+      signal?.removeEventListener("abort", onAbort);
+      if (stoppedBy !== null || exitCode === null) {
+        removeContainerNamed(name);
+      }
+      const failed = stoppedBy !== null || exitCode !== RESTIC_EXIT.ok;
+      resolve({ exitCode, stoppedBy, failureHint: failed ? hint : null });
     };
     child.on("error", () => finish(null));
     child.on("close", (code) => finish(typeof code === "number" ? code : null));
@@ -199,7 +231,7 @@ export function openResticSession({ destination, image, backupDir, credentials, 
   const cacheDir = ensureCacheDir(backupDir, destination);
   return {
     destination,
-    run: (command, { mount = false, timeoutMs }) => {
+    run: (command, { mount = false, timeoutMs, signal = null }) => {
       const reader = command.reader();
       return run({
         destination,
@@ -209,6 +241,7 @@ export function openResticSession({ destination, image, backupDir, credentials, 
         snapshotDir: mount ? snapshotDir : null,
         credentials,
         timeoutMs,
+        signal,
         onLine: reader.line,
       }).then((result) => ({ result, value: reader.value() }));
     },
@@ -216,14 +249,14 @@ export function openResticSession({ destination, image, backupDir, credentials, 
 }
 
 /**
- * Runs one command and says whether it worked: exit 0, not cut off, and output
+ * Runs one command and says whether it worked: exit 0, not stopped, and output
  * that holds what the command must report.
  *
  * @returns {Promise<{ ok: true, value: unknown } | { ok: false, failureCode: string, exitCode: number | null }>}
  */
 export async function runStep(session, command, options) {
   const { result, value } = await session.run(command, options);
-  if (result.exitCode === RESTIC_EXIT.ok && !result.timedOut && value !== null) {
+  if (result.exitCode === RESTIC_EXIT.ok && result.stoppedBy === null && value !== null) {
     return { ok: true, value };
   }
   return { ok: false, failureCode: failureCodeForRestic(result, command.stage), exitCode: result.exitCode };
@@ -232,8 +265,11 @@ export async function runStep(session, command, options) {
 /**
  * Sends one committed snapshot to one destination and checks it: probe the
  * repository, back up, compare the uploaded listing with the manifest, read a
- * subset of the data back, then apply retention. Never throws for a restic or
- * repository failure; returns the attempt for status.json. Log lines hold
+ * subset of the data back, then apply retention. The whole attempt has one
+ * wall-clock budget, the destination's `budgetMs`: each step may use what is
+ * left of it, and the probe at most `probeTimeoutMs`. When `signal` aborts,
+ * the running step stops and no later step starts. Never throws for a restic
+ * or repository failure; returns the attempt for status.json. Log lines hold
  * fixed text, the destination ID, and validated numbers only.
  */
 export async function uploadToDestination({
@@ -243,15 +279,17 @@ export async function uploadToDestination({
   projectName,
   mode,
   weekday,
-  timeoutMs,
+  signal = null,
   probeTimeoutMs = PROBE_TIMEOUT_MS,
   logger,
+  now = Date.now,
 }) {
   const { destination } = session;
-  const started = Date.now();
+  const started = now();
+  const deadline = started + destination.budgetMs;
   let verifiedAt = null;
   const finish = (failureCode, uploaded = null) => {
-    const durationMs = Date.now() - started;
+    const durationMs = now() - started;
     if (failureCode === null) {
       logger.info(`Destination ${destination.id}: ${manifest.id} uploaded and verified in ${durationMs}ms.`);
       return { id: destination.id, outcome: "ok", snapshotId: manifest.id, durationMs, ...uploaded, verifiedAt };
@@ -262,13 +300,23 @@ export async function uploadToDestination({
     );
     return { id: destination.id, outcome: "failed", failureCode, snapshotId: manifest.id, durationMs, verifiedAt };
   };
+  /** Runs one step inside what is left of the budget; a step that cannot start fails without running. */
+  const step = (command, { mount = false, limitMs = Infinity } = {}) => {
+    if (signal?.aborted) {
+      return { ok: false, failureCode: "interrupted" };
+    }
+    const remaining = deadline - now();
+    if (remaining <= 0) {
+      return { ok: false, failureCode: "budget_exceeded" };
+    }
+    return runStep(session, command, { mount, timeoutMs: Math.min(remaining, limitMs), signal });
+  };
 
-  const probe = await runStep(session, resticCommands.probe(destination), { timeoutMs: probeTimeoutMs });
+  const probe = await step(resticCommands.probe(destination), { limitMs: probeTimeoutMs });
   if (!probe.ok) {
     return finish(probe.failureCode);
   }
-  const backup = await runStep(
-    session,
+  const backup = await step(
     resticCommands.backup(destination, {
       projectName,
       snapshotId: manifest.id,
@@ -276,14 +324,14 @@ export async function uploadToDestination({
       mode,
       createdAt: manifest.createdAt,
     }),
-    { mount: true, timeoutMs },
+    { mount: true },
   );
   if (!backup.ok) {
     return finish(backup.failureCode);
   }
   const uploaded = backup.value;
 
-  const listing = await runStep(session, resticCommands.list(destination, { resticSnapshot: uploaded.resticSnapshot }), { timeoutMs });
+  const listing = await step(resticCommands.list(destination, { resticSnapshot: uploaded.resticSnapshot }));
   if (!listing.ok) {
     return finish(listing.failureCode);
   }
@@ -293,14 +341,14 @@ export async function uploadToDestination({
     return finish("verify_failed");
   }
   if (destination.verifyPercent > 0) {
-    const check = await runStep(session, resticCommands.check(destination), { timeoutMs });
+    const check = await step(resticCommands.check(destination));
     if (!check.ok) {
       return finish(check.failureCode);
     }
   }
-  verifiedAt = new Date().toISOString();
+  verifiedAt = new Date(now()).toISOString();
 
-  const forget = await runStep(session, resticCommands.forget(destination, { projectName, weekday }), { timeoutMs });
+  const forget = await step(resticCommands.forget(destination, { projectName, weekday }));
   if (!forget.ok) {
     return finish(forget.failureCode);
   }

@@ -26,7 +26,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { STATUS_FILE_NAME, buildStatus } from "./lib/backup-status.mjs";
+import { loadDestinationSettings, signalExitCode, uploadAndRecord, withBackupLock } from "./lib/backup-run.mjs";
+import { STATUS_FILE_NAME, buildStatus, parseStatus } from "./lib/backup-status.mjs";
 import { parseDestinations } from "./lib/destination-config.mjs";
 import * as ops from "./lib/ops.mjs";
 import { buildDockerRunArgs, resticCommands, resticGlobalArgs } from "./lib/restic-commands.mjs";
@@ -39,7 +40,8 @@ const S3_PORT = 7070;
 const PROJECT = "confab-remote-test";
 const suffix = crypto.randomBytes(4).toString("hex");
 const GATEWAY = `confab-remote-test-s3-${suffix}`;
-const tmpDir = fs.mkdtempSync(path.join(tmpdir(), "confab-backup-remote-"));
+const DRIVER = process.argv[2] === "--upload-driver";
+const tmpDir = DRIVER ? "" : fs.mkdtempSync(path.join(tmpdir(), "confab-backup-remote-"));
 const backupDir = path.join(tmpDir, "backups");
 const logLines = [];
 const logger = {
@@ -175,11 +177,13 @@ function upload(destination, snapshot, { weekday = 1, probeTimeoutMs = 25_000 } 
     projectName: PROJECT,
     mode: "quiesced",
     weekday,
-    timeoutMs: 300_000,
     probeTimeoutMs,
     logger,
   });
 }
+
+/** A probe timeout long enough for restic to print its first retry line, which names the cause. */
+const SHORT_PROBE_MS = 8_000;
 
 async function resticSnapshotCount(destination) {
   const listed = await runStep(session(destination), resticCommands.snapshots(destination), { timeoutMs: 120_000 });
@@ -243,6 +247,72 @@ async function startGateway() {
   // restic retries a missing bucket for 15 minutes, so the bucket exists first, as the docs tell an operator.
   const bucket = dockerQuiet(["exec", GATEWAY, "mkdir", "/gw/confab-test"]);
   assert(bucket.status === 0, "could not create the test bucket");
+}
+
+/**
+ * Starts a second S3 test server and freezes it with `docker pause`: the
+ * kernel still accepts TCP connections to it, and nothing ever answers.
+ */
+async function startHungServer() {
+  const name = `confab-remote-test-hang-${suffix}`;
+  const started = dockerQuiet(["run", "-d", "--name", name, "--tmpfs", "/gw:rw,mode=1777,size=16m", "-e", `ROOT_ACCESS_KEY_ID=${secrets.accessKey}`, "-e", `ROOT_SECRET_ACCESS_KEY=${secrets.secretKey}`, S3_IMAGE, "--quiet", "posix", "/gw"]);
+  assert(started.status === 0, "could not start the server to hang");
+  startedContainers.push(name);
+  const ip = dockerQuiet(["inspect", "-f", "{{.NetworkSettings.Networks.bridge.IPAddress}}", name]).stdout.trim();
+  await ops.poll(async () => {
+    try {
+      await ops.fetchUrl(`http://${ip}:${S3_PORT}/`, { timeoutMs: 1000 });
+      return true;
+    } catch {
+      return false;
+    }
+  }, "the server to hang to answer once", 30_000, 500);
+  assert(dockerQuiet(["pause", name]).status === 0, "could not pause the server");
+  return ip;
+}
+
+function resticContainers() {
+  return dockerQuiet(["ps", "-aq", "--filter", "name=confab-restic-"]).stdout.trim().split("\n").filter(Boolean);
+}
+
+/** Runs this file as the upload driver in a child process, as a backup run would after its local snapshot. */
+function startUploadDriver(snapshot, env) {
+  const job = path.join(tmpDir, `driver-${crypto.randomBytes(4).toString("hex")}.json`);
+  fs.writeFileSync(job, JSON.stringify({ backupDir, dataVolume: path.join(tmpDir, "data-volume"), snapshotDir: snapshot.dir, env }), { mode: 0o600 });
+  const child = spawn(process.execPath, [fileURLToPath(import.meta.url), "--upload-driver", job], { stdio: ["ignore", "pipe", "pipe"] });
+  let output = "";
+  child.stdout.on("data", (chunk) => (output += chunk));
+  child.stderr.on("data", (chunk) => (output += chunk));
+  const exited = new Promise((resolve) => child.on("close", (code, signal) => resolve({ code, signal })));
+  return { child, exited, output: () => output };
+}
+
+/**
+ * The upload driver: the same lock, settings, uploads, and status write that
+ * scripts/backup.mjs runs once its local snapshot is committed.
+ */
+async function uploadDriver(jobFile) {
+  const job = JSON.parse(fs.readFileSync(jobFile, "utf8"));
+  const driverLogger = ops.createLogger("upload-driver");
+  const manifest = JSON.parse(fs.readFileSync(path.join(job.snapshotDir, "manifest.json"), "utf8"));
+  const { value: attempts, interruptedBy } = await withBackupLock({ backupDir: job.backupDir, purpose: "test upload", logger: driverLogger }, async ({ lock, signal }) => {
+    const loaded = loadDestinationSettings({ config: { backupDir: job.backupDir, repoRoot: PROJECT_ROOT }, dataMount: { hostPath: job.dataVolume }, env: job.env });
+    if (!loaded.ok) {
+      throw new Error(loaded.problems.join("; "));
+    }
+    return uploadAndRecord({
+      lock,
+      signal,
+      settings: loaded.settings,
+      backupDir: job.backupDir,
+      snapshot: { dir: job.snapshotDir, manifest, mode: "quiesced" },
+      local: { outcome: "ok", snapshotId: manifest.id, bytes: 1, durationMs: 1, mode: "quiesced", outageMs: 1 },
+      projectName: PROJECT,
+      weekday: 1,
+      logger: driverLogger,
+    });
+  });
+  process.exitCode = interruptedBy !== null ? signalExitCode(interruptedBy) : attempts.some((attempt) => attempt.outcome === "failed") ? 1 : 0;
 }
 
 async function main() {
@@ -350,14 +420,21 @@ async function main() {
 
   await step("refused bucket keys are auth_failed", async () => {
     const dest = destinations({ CONFAB_DEST_S3_CREDENTIALS_FILE: files.badCredentials }).get("S3");
-    const attempt = await upload(dest, snapshots[2], { probeTimeoutMs: 20_000 });
+    const attempt = await upload(dest, snapshots[2], { probeTimeoutMs: SHORT_PROBE_MS });
     assert(attempt.outcome === "failed" && attempt.failureCode === "auth_failed", `got ${attempt.failureCode}`);
   });
 
-  await step("a refused connection is repository_unreachable", async () => {
-    const dest = destinations({ CONFAB_DEST_S3_REPOSITORY: `s3:http://${gatewayIp}:9/confab-test/repo` }).get("S3");
-    const attempt = await upload(dest, snapshots[2], { probeTimeoutMs: 20_000 });
-    assert(attempt.outcome === "failed" && attempt.failureCode === "repository_unreachable", `got ${attempt.failureCode}`);
+  await step("a refused connection is repository_unreachable, leaves the local snapshots intact, and the next destination still runs", async () => {
+    const before = snapshots.map((snapshot) => ops.sha256File(path.join(snapshot.dir, "manifest.json")));
+    const refused = destinations({ CONFAB_DEST_S3_REPOSITORY: `s3:http://${gatewayIp}:9/confab-test/repo` }).get("S3");
+    const attempts = [await upload(refused, snapshots[2], { probeTimeoutMs: SHORT_PROBE_MS }), await upload(destinations().get("LOCAL"), fixture(4))];
+    assert(attempts[0].outcome === "failed" && attempts[0].failureCode === "repository_unreachable", `refused: ${attempts[0].failureCode}`);
+    assert(attempts[1].outcome === "ok", `the next destination: ${attempts[1].failureCode}`);
+    const after = snapshots.map((snapshot) => ops.sha256File(path.join(snapshot.dir, "manifest.json")));
+    assert(JSON.stringify(before) === JSON.stringify(after), "a local snapshot changed");
+    for (const snapshot of snapshots) {
+      assert(fs.existsSync(path.join(snapshot.dir, "data")), "a local snapshot lost its data");
+    }
   });
 
   await step("a missing local directory and an uninitialised location are repository_unreachable", async () => {
@@ -394,7 +471,15 @@ async function main() {
   });
 
   await step("a corrupted pack is found by the verify step on both destinations", async () => {
-    const dests = destinations();
+    // Repositories of its own, so no other step depends on this one's damage.
+    const corruptLocal = path.join(tmpDir, "repo-corrupt-local");
+    fs.mkdirSync(corruptLocal, { mode: 0o700 });
+    const dests = destinations({ CONFAB_DEST_S3_REPOSITORY: `s3:http://${gatewayIp}:${S3_PORT}/confab-test/corrupt`, CONFAB_DEST_LOCAL_REPOSITORY: corruptLocal });
+    for (const id of ["S3", "LOCAL"]) {
+      assert((await runStep(session(dests.get(id)), resticCommands.init(dests.get(id)), { timeoutMs: 120_000 })).ok, `could not create the ${id} repository to corrupt`);
+      const seeded = await upload(dests.get(id), snapshots[0]);
+      assert(seeded.outcome === "ok", `${id}: the first upload failed with ${seeded.failureCode}`);
+    }
     const followUp = fixture(3, { "r2/blobs/four": crypto.randomBytes(4096) });
     const flip = (file) => {
       fs.chmodSync(file, 0o600);
@@ -402,12 +487,12 @@ async function main() {
       fs.writeSync(handle, Buffer.from([0xff]), 0, 1, 40);
       fs.closeSync(handle);
     };
-    corruptLargestPack(() => listLocalPacks(localRepo), flip);
+    corruptLargestPack(() => listLocalPacks(corruptLocal), flip);
     const local = await upload(dests.get("LOCAL"), followUp);
     assert(local.outcome === "failed" && local.failureCode === "verify_failed", `local: ${local.failureCode}`);
     corruptLargestPack(
       () => {
-        const listed = dockerQuiet(["exec", GATEWAY, "find", "/gw/confab-test/repo/data", "-type", "f", "-exec", "stat", "-c", "%s %n", "{}", "+"]);
+        const listed = dockerQuiet(["exec", GATEWAY, "find", "/gw/confab-test/corrupt/data", "-type", "f", "-exec", "stat", "-c", "%s %n", "{}", "+"]);
         return listed.stdout.trim().split("\n").filter(Boolean).map((line) => ({ size: Number(line.split(" ")[0]), path: line.slice(line.indexOf(" ") + 1) }));
       },
       (file) => {
@@ -419,22 +504,50 @@ async function main() {
     assert(remote.outcome === "failed" && remote.failureCode === "verify_failed", `s3: ${remote.failureCode}`);
   });
 
-  await step("a destination failure leaves the local snapshot intact and the next destination running", async () => {
-    const before = snapshots.map((snapshot) => ops.sha256File(path.join(snapshot.dir, "manifest.json")));
-    const dests = destinations({ CONFAB_DEST_S3_REPOSITORY: `s3:http://${gatewayIp}:9/confab-test/repo` });
-    const attempts = [await upload(dests.get("S3"), snapshots[2], { probeTimeoutMs: 20_000 }), await upload(destinations().get("LOCAL"), fixture(4))];
-    assert(attempts[0].outcome === "failed" && attempts[0].failureCode === "repository_unreachable", `first: ${attempts[0].failureCode}`);
-    assert(attempts[1].failureCode === "verify_failed", `second still ran and failed on the corrupt pack: ${attempts[1].failureCode}`);
-    const after = snapshots.map((snapshot) => ops.sha256File(path.join(snapshot.dir, "manifest.json")));
-    assert(JSON.stringify(before) === JSON.stringify(after), "a local snapshot changed");
-    for (const snapshot of snapshots) {
-      assert(fs.existsSync(path.join(snapshot.dir, "data")), "a local snapshot lost its data");
-    }
+  await step("SIGTERM during an upload to a hung destination: prompt non-zero exit, no container, no lock, status recorded, next run succeeds", async () => {
+    const hangIp = await startHungServer();
+    const snapshot = fixture(5);
+    const manifestHash = ops.sha256File(path.join(snapshot.dir, "manifest.json"));
+    const hungEnv = destinationEnv({
+      CONFAB_DESTINATIONS: "LOCAL,HANG",
+      CONFAB_DEST_HANG_REPOSITORY: `s3:http://${hangIp}:${S3_PORT}/confab-test/repo`,
+      CONFAB_DEST_HANG_PASSWORD_FILE: files.password,
+      CONFAB_DEST_HANG_CREDENTIALS_FILE: files.credentials,
+    });
+    delete hungEnv.CONFAB_DEST_S3_REPOSITORY;
+    delete hungEnv.CONFAB_DEST_S3_PASSWORD_FILE;
+    delete hungEnv.CONFAB_DEST_S3_CREDENTIALS_FILE;
+    delete hungEnv.CONFAB_DEST_S3_VERIFY_PERCENT;
+
+    const driver = startUploadDriver(snapshot, hungEnv);
+    await ops.poll(() => (/Destination LOCAL: .* uploaded and verified/.test(driver.output()) ? true : undefined), "the LOCAL upload to finish", 120_000, 200);
+    await ops.poll(() => (resticContainers().length > 0 ? true : undefined), "the HANG destination's restic container to start", 30_000, 200);
+    await ops.sleep(1500);
+    const signalledAt = Date.now();
+    driver.child.kill("SIGTERM");
+    const exit = await driver.exited;
+    const exitMs = Date.now() - signalledAt;
+    assert(exit.code === signalExitCode("SIGTERM"), `the run exited ${exit.code} (signal ${exit.signal}), not ${signalExitCode("SIGTERM")}`);
+    assert(exitMs < 20_000, `the run took ${exitMs}ms to exit after SIGTERM`);
+    process.stdout.write(`     the run exited ${exit.code} ${exitMs}ms after SIGTERM\n`);
+    assert(resticContainers().length === 0, "a restic container is still there");
+    assert(!fs.existsSync(path.join(backupDir, ".backup.lock")), "the backup lock is still there");
+    const status = parseStatus(fs.readFileSync(path.join(backupDir, STATUS_FILE_NAME), "utf8"));
+    assert(status?.destinations.LOCAL?.lastOutcome === "ok", `status.json LOCAL: ${JSON.stringify(status?.destinations.LOCAL)}`);
+    assert(status?.destinations.HANG?.failureCode === "interrupted", `status.json HANG: ${JSON.stringify(status?.destinations.HANG)}`);
+    assert(ops.sha256File(path.join(snapshot.dir, "manifest.json")) === manifestHash && fs.existsSync(path.join(snapshot.dir, "data")), "the local snapshot changed");
+
+    const healthyEnv = { ...hungEnv, CONFAB_DEST_HANG_REPOSITORY: `s3:http://${gatewayIp}:${S3_PORT}/confab-test/repo` };
+    const next = startUploadDriver(snapshot, healthyEnv);
+    const nextExit = await next.exited;
+    assert(nextExit.code === 0, `the next run exited ${nextExit.code}`);
+    const nextStatus = parseStatus(fs.readFileSync(path.join(backupDir, STATUS_FILE_NAME), "utf8"));
+    assert(nextStatus?.destinations.HANG?.lastOutcome === "ok" && nextStatus.destinations.LOCAL?.lastOutcome === "ok", "the next run's status.json is not ok for both");
   });
 
   await step("a stopped S3 server is repository_unreachable", async () => {
     assert(dockerQuiet(["stop", "-t", "2", GATEWAY]).status === 0, "could not stop the S3 test server");
-    const attempt = await upload(destinations().get("S3"), snapshots[2], { probeTimeoutMs: 20_000 });
+    const attempt = await upload(destinations().get("S3"), snapshots[2], { probeTimeoutMs: SHORT_PROBE_MS });
     assert(attempt.outcome === "failed" && attempt.failureCode === "repository_unreachable", `got ${attempt.failureCode}`);
   });
 
@@ -460,6 +573,7 @@ async function main() {
 
 function cleanup() {
   for (const name of startedContainers) {
+    dockerQuiet(["unpause", name]);
     dockerQuiet(["rm", "-f", name]);
   }
   for (const [image, present] of imagesPresentBefore) {
@@ -470,17 +584,21 @@ function cleanup() {
   fs.rmSync(tmpDir, { recursive: true, force: true });
 }
 
-try {
-  await main();
-} catch (error) {
-  failures += 1;
-  process.stdout.write(`FAIL setup: ${ops.formatError(error)}\n`);
-} finally {
-  cleanup();
-}
-if (failures > 0) {
-  process.stdout.write(`${failures} step(s) failed.\n`);
-  process.exitCode = 1;
+if (DRIVER) {
+  await uploadDriver(process.argv[3]);
 } else {
-  process.stdout.write("All backup destination checks passed.\n");
+  try {
+    await main();
+  } catch (error) {
+    failures += 1;
+    process.stdout.write(`FAIL setup: ${ops.formatError(error)}\n`);
+  } finally {
+    cleanup();
+  }
+  if (failures > 0) {
+    process.stdout.write(`${failures} step(s) failed.\n`);
+    process.exitCode = 1;
+  } else {
+    process.stdout.write("All backup destination checks passed.\n");
+  }
 }

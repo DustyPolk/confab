@@ -2300,7 +2300,10 @@ export function acquireLock({ backupDir, purpose, logger }) {
       }
       throw new Error(
         `Another backup or restore operation appears to be running (lock ${lockPath}${existing ? `: ${existing}` : ""}). ` +
-          `Wait for it to finish, or remove the lock file if you are certain no operation is running.`,
+          "Wait for it to finish. A run that was killed (SIGKILL, a crash, or a power loss) leaves this file behind and every later run stops here. " +
+          "Before you remove it, check that no backup or restore is running: `systemctl status confab-backup.service` is not active, " +
+          `and \`ps -o pid,lstart,args -p <pid>\` with the pid above shows no node process running scripts/backup.mjs or scripts/restore.mjs. ` +
+          `Then run \`rm ${lockPath}\`.`,
       );
     }
     throw error;
@@ -2314,6 +2317,9 @@ export function acquireLock({ backupDir, purpose, logger }) {
   let released = false;
   return {
     path: lockPath,
+    get held() {
+      return !released;
+    },
     release() {
       if (released) {
         return;
