@@ -177,6 +177,7 @@ describe("running the helper container", () => {
     const removed: string[] = [];
     const pending = runHelperContainer({ args: [], name: "c2", timeoutMs: 10, spawnProcess, removeContainerNamed: (name: string) => void removed.push(name) });
     await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(removed).toEqual(["c2"]);
     child.emit("close", 137);
     expect(await pending).toMatchObject({ stoppedBy: "timeout" });
     expect(removed).toContain("c2");
@@ -188,6 +189,7 @@ describe("running the helper container", () => {
     const controller = new AbortController();
     const pending = runHelperContainer({ args: [], name: "c3", timeoutMs: 60_000, signal: controller.signal, spawnProcess, removeContainerNamed: (name: string) => void removed.push(name) });
     controller.abort();
+    expect(removed).toEqual(["c3"]);
     child.emit("close", 137);
     expect(await pending).toMatchObject({ stoppedBy: "signal" });
     expect(removed).toContain("c3");

@@ -89,6 +89,13 @@ export function fileSystemTypeOf(target, mountInfoText) {
   return best?.type ?? null;
 }
 
+/** Throws online_impossible unless `type` (from fileSystemTypeOf, or null) is a file system where WAL readers and the writer can share locks. */
+export function assertLockingFileSystem(type) {
+  if (type === null || !LOCKING_FILE_SYSTEMS.includes(type)) {
+    throw impossible(`The data directory is on the file system ${show(type ?? "unknown")}. WAL readers need POSIX locks and shared memory that work between processes of one host (${LOCKING_FILE_SYSTEMS.join(", ")} do), so a copy taken while workerd runs cannot be proven consistent here.`);
+  }
+}
+
 function readFileSystemType(target) {
   try {
     return fileSystemTypeOf(target, fs.readFileSync("/proc/self/mountinfo", "utf8"));
@@ -419,10 +426,7 @@ export function takeOnlineSnapshot({
 }) {
   const runStarted = clock.mono();
   if (requireLockingFileSystem) {
-    const type = readFileSystemType(path.join(dataDir, sqliteDir));
-    if (type === null || !LOCKING_FILE_SYSTEMS.includes(type)) {
-      throw impossible(`The data directory is on the file system ${show(type ?? "unknown")}. WAL readers need POSIX locks and shared memory that work between processes of one host (${LOCKING_FILE_SYSTEMS.join(", ")} do), so a copy taken while workerd runs cannot be proven consistent here.`);
-    }
+    assertLockingFileSystem(readFileSystemType(path.join(dataDir, sqliteDir)));
   }
   const databases = inspectDataDirectory({ dataDir, sqliteDir, r2Dir, reservedNames });
   const liveDirectory = path.join(dataDir, sqliteDir);

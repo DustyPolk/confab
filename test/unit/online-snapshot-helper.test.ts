@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
   OnlineFailure,
+  assertLockingFileSystem,
   fileSystemTypeOf,
   objectFileName,
   runChecks,
@@ -178,6 +179,14 @@ describe("a snapshot of databases a writer still holds open", () => {
     expect(failureOf(() => takeOnlineSnapshot(options())).code).toBe("online_impossible");
   });
 
+  it("refuses object metadata that names a blob outside r2/blobs", () => {
+    fixture.writer.exec("INSERT INTO attachments VALUES ('att1', 'k1', 1, '2026-06-01T00:00:00.000Z', NULL)");
+    fs.writeFileSync(path.join(fixture.data, R2_DIR, "objects", objectFileName(BUCKET, "k1")), JSON.stringify({ blobs: [["../../objects/x", 3]], key: `${BUCKET}/k1` }));
+    const failure = failureOf(() => takeOnlineSnapshot(options()));
+    expect(failure.code).toBe("online_impossible");
+    expect(failure.message).toMatch(/blob/);
+  });
+
   it("refuses a layout it does not recognise: objects on disk and none named as expected", () => {
     fixture.writer.exec("INSERT INTO attachments VALUES ('att1', 'k1', 1, '2026-06-01T00:00:00.000Z', NULL)");
     fs.writeFileSync(path.join(fixture.data, R2_DIR, "objects", "some-other-name"), "{}");
@@ -248,8 +257,16 @@ describe("what it refuses instead of skipping", () => {
   });
 
   it("refuses a file system where WAL locks are not shared memory on one host", () => {
-    const failure = failureOf(() => takeOnlineSnapshot(options({ requireLockingFileSystem: true, dataDir: path.join("/proc", "self", "fd", "..") })));
-    expect(failure.code).toBe("online_impossible");
+    for (const type of ["nfs4", "cifs", "fuse.sshfs", "9p", "virtiofs", "proc", null]) {
+      expect(failureOf(() => assertLockingFileSystem(type)).code).toBe("online_impossible");
+    }
+    for (const type of ["ext4", "xfs", "btrfs", "tmpfs", "overlay", "zfs", "f2fs"]) {
+      expect(() => assertLockingFileSystem(type)).not.toThrow();
+    }
+  });
+
+  it("takes the check on the real mount when asked to, so a test directory on a local disk passes it", () => {
+    expect(takeOnlineSnapshot(options({ requireLockingFileSystem: true })).ok).toBe(true);
   });
 });
 
@@ -322,6 +339,13 @@ describe("the grace and the budget", () => {
     expect(failure.code).toBe("online_budget_exceeded");
   });
 
+  it("fails when only the last step of the copy ran past the budget", () => {
+    const stepped = steppedClock(() => stepped.advance(4000));
+    const failure = failureOf(() => takeOnlineSnapshot(options({ clock: stepped.clock, budgetSeconds: 3 })));
+    expect(failure.code).toBe("online_budget_exceeded");
+    expect(failure.message).toMatch(/over the budget of 3 s/);
+  });
+
   it("does not block the writer while it reads", () => {
     fixture.writer.exec("INSERT INTO messages VALUES ('m1', 'x')");
     const writes: string[] = [];
@@ -371,6 +395,34 @@ describe("the checks on every snapshot", () => {
       expect(error).toBeInstanceOf(OnlineFailure);
       expect((error as OnlineFailure).code).toBe("online_check_failed");
     }
+  });
+
+  it("fails integrity_check on a table that disagrees with its index", () => {
+    const file = path.join(fixture.root, "disagrees.sqlite");
+    const database = new DatabaseSync(file);
+    database.exec("CREATE TABLE t (x TEXT); CREATE INDEX t_x ON t(x)");
+    const insert = database.prepare("INSERT INTO t VALUES (?)");
+    for (let row = 0; row < 2000; row += 1) {
+      insert.run(`row ${row} ${"x".repeat(60)}`);
+    }
+    database.close();
+    const bytes = fs.readFileSync(file);
+    // The first copy of this text is in the table's page, the second in the index's: change only the first.
+    const needle = Buffer.from("row 1500 xxxx");
+    const at = bytes.indexOf(needle);
+    expect(at).toBeGreaterThan(0);
+    bytes.write("row 1500 yyyy", at);
+    fs.writeFileSync(file, bytes);
+    const failure = (() => {
+      try {
+        runChecks(file);
+      } catch (error) {
+        return error as OnlineFailure;
+      }
+      throw new Error("expected a failure");
+    })();
+    expect(failure.code).toBe("online_check_failed");
+    expect(failure.message).toMatch(/integrity_check failed/);
   });
 
   it("passes a clean database", () => {

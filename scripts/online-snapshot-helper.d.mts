@@ -21,3 +21,4 @@ export function takeOnlineSnapshot(input: {
   clock?: { wall: () => Date; mono: () => number };
 }): any;
 export function runChecks(file: string): void;
+export function assertLockingFileSystem(type: string | null): void;
