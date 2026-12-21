@@ -125,9 +125,12 @@ describe("backup status route", () => {
   });
 
   it("answers any other method as an unknown route does, without the route table's 405 or Origin check", async () => {
+    const before = (await readReport(admin)).report;
     for (const method of ["GET", "HEAD", "PUT", "PATCH", "DELETE", "OPTIONS"]) {
-      await expectUnknownRoute(app, { method, headers: authorized() }, method);
+      // With the token and a status that a POST would store.
+      await expectUnknownRoute(app, { method, headers: authorized(), body: JSON.stringify(STATUS) }, method);
     }
+    expect((await readReport(admin)).report).toEqual(before);
     await expectUnknownRoute(app, { headers: { Origin: "https://attacker.example" }, body: "{}" }, "foreign origin, no token");
   });
 
