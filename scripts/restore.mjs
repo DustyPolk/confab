@@ -468,7 +468,10 @@ async function restoreSnapshot({ config, info, snapshotDir: snapshotDirOverride 
   };
 
   try {
-    // The checks above are synchronous, so a signal that arrived during them is only delivered once the loop turns.
+    // The checks above are synchronous, so a signal that arrived during them is only delivered once the loop
+    // has run its poll phase. One setImmediate can run before that phase when this code was reached from a
+    // poll-phase callback; the second cannot.
+    await new Promise((resolve) => setImmediate(resolve));
     await new Promise((resolve) => setImmediate(resolve));
     if (signal?.aborted) {
       throw new Error(`Stopped by ${signal.reason} before anything live was changed.`);
