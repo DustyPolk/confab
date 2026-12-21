@@ -24,7 +24,7 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 - `status.json` is now version 2. The scripts read a version 1 file and keep its history. A release
   before this one cannot read version 2 and starts a new history.
 - Backup status for Admins is off until you set it up (`docs/deployment.md`, "Backup status for
-  Admins"). The database migrates to schema 24.
+  Admins"). The database migrates to schema 25 (Migration 25 adds the `backup_status` table).
 
 ### Added
 
@@ -47,6 +47,12 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   its own time. `local.snapshotId` and `local.bytes` now always belong to `local.lastSuccessAt`;
   version 1 could put tonight's id beside an earlier night's time. **A monitor that reads
   `local.snapshotId` after a failed run must read `savedSnapshot`.**
+- Projects in Channels. Every Channel has a Projects tab where its members create Projects made of
+  Tasks, shown as a table or as a board with one column per status. A Task has a title, description,
+  status, priority, assignee, and due date. Changes appear live for the other members. Access
+  follows the Channel, so Projects in a private Channel are invisible to everyone outside it, Admins
+  included. DMs have no Projects. Migration 24 adds the `projects` and `tasks` tables. New settings:
+  `PROJECT_WRITE_RATE_LIMIT_MAX` (120) and `PROJECT_WRITE_RATE_LIMIT_WINDOW_SECONDS` (60).
 
 - Online backups. `scripts/backup.mjs` now takes the nightly snapshot while chat keeps running: a
   short-lived helper container with no network and no capabilities copies each Workspace database
@@ -180,6 +186,14 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 
 ### Changed
 
+- The web app has a new look. The far-left icon rail is gone, because every link in it was already in
+  the sidebar; the Account menu and theme button now sit at the bottom of the sidebar, and the top bar
+  shows only on phones. Search, Mentions, the Channel directory, and the Admin pages are flat lists
+  instead of bordered cards. The indigo palette is replaced by petrol and neutral grays, with brick for
+  unread Mentions, and initials Avatars use quieter colors. The sidebar now follows the light or dark
+  theme. Shortcut hints name the keys on the reader's keyboard (`Ctrl+K` on Windows and Linux). Text is
+  set in Instrument Sans (SIL Open Font License), which is bundled and served from the deployment, so
+  there is still no request to a third party.
 - A file's bytes now leave `r2/` 6 hours after the last reference to them is removed (a deleted
   Message, an expired or abandoned upload, a replaced or removed Avatar), not at once. Downloads
   stop at once. Every deletion goes through one queue in the database: a file that is referenced

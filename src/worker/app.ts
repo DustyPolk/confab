@@ -61,6 +61,16 @@ import {
 } from "./routes/messages";
 import { handlePasswordResetRequest } from "./routes/password-reset-request";
 import { BACKUP_STATUS_POST_PATH, handleAdminBackupStatus, handleBackupStatusPost } from "./routes/backup-status";
+import {
+  handleProjectCreate,
+  handleProjectDelete,
+  handleProjectGet,
+  handleProjectRename,
+  handleProjectsList,
+  handleTaskCreate,
+  handleTaskDelete,
+  handleTaskUpdate,
+} from "./routes/projects";
 import { handleHealth, handleRealtime } from "./routes/system";
 import {
   handleAdminEmailTest,
@@ -161,6 +171,16 @@ const API_ROUTES = defineRoutes<Env, ExecutionContext, AuthContext>((r) => [
   r.member("DELETE", "/api/messages/:messageId", handleMessageDelete),
   r.member("POST", "/api/messages/:messageId/reactions", handleMessageReactionAdd),
   r.member("DELETE", "/api/messages/:messageId/reactions/:emoji", handleMessageReactionRemove),
+
+  // Channel Projects & Tasks
+  r.member("GET", "/api/channels/:channelId/projects", handleProjectsList),
+  r.member("POST", "/api/channels/:channelId/projects", handleProjectCreate),
+  r.member("GET", "/api/projects/:projectId", handleProjectGet),
+  r.member("PATCH", "/api/projects/:projectId", handleProjectRename),
+  r.member("DELETE", "/api/projects/:projectId", handleProjectDelete),
+  r.member("POST", "/api/projects/:projectId/tasks", handleTaskCreate),
+  r.member("PATCH", "/api/tasks/:taskId", handleTaskUpdate),
+  r.member("DELETE", "/api/tasks/:taskId", handleTaskDelete),
 
   // Attachments
   r.member("POST", "/api/attachments", handleAttachmentUpload),

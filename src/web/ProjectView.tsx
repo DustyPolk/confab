@@ -1,0 +1,637 @@
+import { useRef, useState, type DragEvent, type ReactNode, type RefObject } from "react";
+
+import type { AuthSessionResponse, ChannelSummary, MemberDirectoryEntry } from "../shared/api";
+import {
+  PROJECT_NAME_MAX_LENGTH,
+  TASK_STATUSES,
+  TASK_STATUS_LABELS,
+  TASK_TITLE_MAX_LENGTH,
+  type Project,
+  type TaskStatus,
+  type UpdateTaskInput,
+} from "../shared/projects";
+import type { ProjectViewMode } from "../shared/routes";
+import { ApiRequestError } from "./api";
+import {
+  BoardIcon,
+  CalendarIcon,
+  ChevronLeftIcon,
+  PencilIcon,
+  PlusIcon,
+  PriorityIcon,
+  ProjectIcon,
+  SidePeekIcon,
+  StatusIcon,
+  TableIcon,
+  TitleIcon,
+  TrashIcon,
+  UsersIcon,
+} from "./Icons";
+import { isSamePlace, type ProjectState } from "./project-state";
+import { deleteProject } from "./projects-api";
+import { channelProjectsPath, handleSpaLinkClick } from "./router";
+import {
+  AssigneeField,
+  DueDateField,
+  DueDateLabel,
+  PersonLabel,
+  PriorityField,
+  PriorityTag,
+  StatusField,
+  StatusTag,
+} from "./TaskFieldControls";
+import { TaskPage } from "./TaskPage";
+import { useOpenProject, type ProjectScreenHandlers } from "./use-projects";
+
+export interface ProjectViewProps extends ProjectScreenHandlers {
+  channel: ChannelSummary;
+  session: AuthSessionResponse;
+  projectId: string;
+  view: ProjectViewMode;
+  members: readonly MemberDirectoryEntry[];
+  onNavigate: (path: string, options?: { replace?: boolean }) => void;
+}
+
+const VIEWS: ReadonlyArray<{ mode: ProjectViewMode; label: string; icon: ReactNode }> = [
+  { mode: "table", label: "Table", icon: <TableIcon size={16} /> },
+  { mode: "board", label: "Board", icon: <BoardIcon size={16} /> },
+];
+
+/** One open Project as a table or a board, with inline Task creation. */
+export function ProjectView({
+  channel,
+  session,
+  projectId,
+  view,
+  members,
+  onNavigate,
+  onSignedOut,
+  onAccessLost,
+}: ProjectViewProps): React.JSX.Element {
+  const open = useOpenProject(projectId, members, { onSignedOut, onAccessLost });
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [openTaskId, setOpenTaskId] = useState<string | null>(null);
+  const newTask = useRef<HTMLInputElement>(null);
+  const listPath = channelProjectsPath(channel.slug);
+
+  /** Runs a change outside a dialog. Resolves false, with the reason shown, when it fails. */
+  async function attempt(work: () => Promise<void>): Promise<boolean> {
+    setActionError(null);
+    try {
+      await work();
+      return true;
+    } catch (caught) {
+      if (caught instanceof ApiRequestError && caught.status === 401) {
+        onSignedOut();
+        return false;
+      }
+      setActionError(
+        caught instanceof ApiRequestError
+          ? (Object.values(caught.fields ?? {})[0] ?? caught.message)
+          : "Could not save that change. Please try again.",
+      );
+      return false;
+    }
+  }
+
+  const backLink = (
+    <a
+      className="project-back"
+      href={listPath}
+      onClick={(event) => handleSpaLinkClick(event, listPath, onNavigate)}
+    >
+      <ChevronLeftIcon size={14} />
+      <span>All projects</span>
+    </a>
+  );
+
+  const { state } = open;
+  if (state === null) {
+    return (
+      <section className="projects" aria-label="Project">
+        <div className="projects-inner">
+          {backLink}
+          {open.error !== null ? (
+            <div className="projects-state">
+              <div className="alert alert--error" role="alert">
+                {open.error}
+              </div>
+              <button type="button" className="button button--ghost" onClick={open.retry}>
+                Try again
+              </button>
+            </div>
+          ) : open.gone ? (
+            <div className="projects-state">
+              <p className="empty-title">This project is not available</p>
+              <p className="muted">It was deleted, or the link is wrong.</p>
+            </div>
+          ) : (
+            <p className="muted" role="status">
+              Loading project…
+            </p>
+          )}
+        </div>
+      </section>
+    );
+  }
+
+  const { project } = state;
+  const openTask = state.tasks.find((task) => task.id === openTaskId) ?? null;
+  const canDelete =
+    project.createdBy.id === session.user.id ||
+    (channel.visibility === "public" && session.membership.role === "admin") ||
+    (members.length > 0 && !members.some((member) => member.id === project.createdBy.id));
+  const viewProps: TaskViewProps = {
+    state,
+    members,
+    openTaskId,
+    newTask,
+    onEdit: (taskId, input) => {
+      void attempt(() => open.editTask(taskId, input));
+    },
+    onAdd: (title, status) => attempt(() => open.addTask({ title, status })),
+    onOpenTask: setOpenTaskId,
+  };
+
+  return (
+    <section
+      className="projects projects--open"
+      aria-labelledby="project-heading"
+      data-testid="project-view"
+    >
+      <div className="project-head">
+        {backLink}
+        <ProjectHeading
+          project={project}
+          canDelete={canDelete}
+          onRename={(name) => attempt(() => open.rename(name))}
+          onDelete={() =>
+            attempt(async () => {
+              await deleteProject(project.id);
+              onNavigate(listPath);
+            })
+          }
+        />
+        <div className="project-views" role="group" aria-label="View">
+          {VIEWS.map(({ mode, label, icon }) => (
+            <button
+              key={mode}
+              type="button"
+              className="project-view-option"
+              aria-pressed={view === mode}
+              onClick={() =>
+                onNavigate(channelProjectsPath(channel.slug, project.id, mode), { replace: true })
+              }
+            >
+              {icon}
+              {label}
+            </button>
+          ))}
+          <button
+            type="button"
+            className="button button--primary project-new"
+            onClick={() => newTask.current?.focus()}
+          >
+            New
+          </button>
+        </div>
+      </div>
+      {open.error !== null || actionError !== null ? (
+        <div className="alert alert--error project-alert" role="alert">
+          {actionError ?? open.error}
+        </div>
+      ) : null}
+
+      {view === "board" ? <TaskBoard {...viewProps} /> : <TaskTable {...viewProps} />}
+
+      {openTask !== null ? (
+        <TaskPage
+          key={openTask.id}
+          task={openTask}
+          members={members}
+          onEdit={(input) => attempt(() => open.editTask(openTask.id, input))}
+          onDelete={() => attempt(() => open.removeTask(openTask.id))}
+          onClose={() => setOpenTaskId(null)}
+        />
+      ) : null}
+    </section>
+  );
+}
+
+function ProjectHeading({
+  project,
+  canDelete,
+  onRename,
+  onDelete,
+}: {
+  project: Project;
+  canDelete: boolean;
+  onRename: (name: string) => Promise<boolean>;
+  onDelete: () => Promise<boolean>;
+}): React.JSX.Element {
+  const [draft, setDraft] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  async function run(work: () => Promise<boolean>, done: () => void): Promise<void> {
+    setBusy(true);
+    if (await work()) {
+      done();
+    }
+    setBusy(false);
+  }
+
+  if (draft !== null) {
+    return (
+      <form
+        className="project-heading"
+        onSubmit={(event) => {
+          event.preventDefault();
+          event.currentTarget.querySelector("input")?.blur();
+        }}
+      >
+        <ProjectIcon size={30} className="project-icon" />
+        <input
+          className="projects-title project-title-input"
+          aria-label="Project name"
+          autoFocus
+          disabled={busy}
+          value={draft}
+          maxLength={PROJECT_NAME_MAX_LENGTH}
+          onChange={(event) => setDraft(event.target.value)}
+          onBlur={() => {
+            const name = draft.trim();
+            if (name === "" || name === project.name) {
+              setDraft(null);
+            } else if (!busy) {
+              void run(() => onRename(name), () => setDraft(null));
+            }
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              setDraft(null);
+            }
+          }}
+        />
+      </form>
+    );
+  }
+  if (confirming) {
+    return (
+      <div className="project-heading" role="group" aria-label="Confirm project deletion">
+        <p className="project-confirm">
+          Delete “{project.name}”
+          {project.taskCount > 0
+            ? ` and its ${project.taskCount} ${project.taskCount === 1 ? "task" : "tasks"}`
+            : ""}
+          ? This cannot be undone.
+        </p>
+        <button
+          type="button"
+          className="button button--danger"
+          disabled={busy}
+          onClick={() => {
+            void run(onDelete, () => undefined);
+          }}
+        >
+          Delete project
+        </button>
+        <button
+          type="button"
+          className="button button--ghost"
+          disabled={busy}
+          onClick={() => setConfirming(false)}
+        >
+          Cancel
+        </button>
+      </div>
+    );
+  }
+  return (
+    <div className="project-heading">
+      <ProjectIcon size={30} className="project-icon" />
+      <h3
+        id="project-heading"
+        className="projects-title"
+        onClick={() => setDraft(project.name)}
+      >
+        {project.name}
+      </h3>
+      <button
+        type="button"
+        className="button--icon"
+        aria-label="Rename project"
+        title="Rename project"
+        onClick={() => setDraft(project.name)}
+      >
+        <PencilIcon size={15} />
+      </button>
+      {canDelete ? (
+        <button
+          type="button"
+          className="button--icon"
+          aria-label="Delete project"
+          title="Delete project"
+          onClick={() => setConfirming(true)}
+        >
+          <TrashIcon size={15} />
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+interface TaskViewProps {
+  state: ProjectState;
+  members: readonly MemberDirectoryEntry[];
+  openTaskId: string | null;
+  /** The field that the Project's "New" button puts the cursor in. */
+  newTask: RefObject<HTMLInputElement | null>;
+  onEdit: (taskId: string, input: UpdateTaskInput) => void;
+  onAdd: (title: string, status: TaskStatus) => Promise<boolean>;
+  onOpenTask: (taskId: string) => void;
+}
+
+/** A one-line form that keeps focus, so several Tasks can be typed in a row. */
+function AddTask({
+  status,
+  inputRef,
+  onAdd,
+}: {
+  status: TaskStatus;
+  inputRef?: RefObject<HTMLInputElement | null>;
+  onAdd: TaskViewProps["onAdd"];
+}): React.JSX.Element {
+  const [title, setTitle] = useState("");
+  const [busy, setBusy] = useState(false);
+  return (
+    <form
+      className="task-add"
+      onSubmit={(event) => {
+        event.preventDefault();
+        const submitted = title;
+        if (busy || submitted.trim().length === 0) {
+          return;
+        }
+        setBusy(true);
+        void onAdd(submitted, status).then((added) => {
+          if (added) {
+            setTitle((current) => (current === submitted ? "" : current));
+          }
+          setBusy(false);
+        });
+      }}
+    >
+      <PlusIcon size={16} />
+      <input
+        ref={inputRef}
+        aria-label={`Add a task to ${TASK_STATUS_LABELS[status]}`}
+        placeholder="New task"
+        value={title}
+        maxLength={TASK_TITLE_MAX_LENGTH}
+        autoComplete="off"
+        enterKeyHint="done"
+        onChange={(event) => setTitle(event.target.value)}
+      />
+    </form>
+  );
+}
+
+const TABLE_COLUMNS: ReadonlyArray<{ name: string; icon: ReactNode }> = [
+  { name: "Task name", icon: <TitleIcon size={16} /> },
+  { name: "Status", icon: <StatusIcon size={16} /> },
+  { name: "Assignee", icon: <UsersIcon size={16} /> },
+  { name: "Due", icon: <CalendarIcon size={16} /> },
+  { name: "Priority", icon: <PriorityIcon size={16} /> },
+];
+
+function TaskTable({
+  state,
+  members,
+  openTaskId,
+  newTask,
+  onEdit,
+  onAdd,
+  onOpenTask,
+}: TaskViewProps): React.JSX.Element {
+  const { taskCount, doneTaskCount } = state.project;
+  return (
+    <div className="task-table-scroll">
+      <table className="task-table">
+        <thead>
+          <tr>
+            {TABLE_COLUMNS.map(({ name, icon }) => (
+              <th key={name} scope="col">
+                <span className="column-name">
+                  {icon}
+                  {name}
+                </span>
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {state.tasks.map((task) => (
+            <tr
+              key={task.id}
+              data-testid="task-row"
+              data-open={task.id === openTaskId ? "" : undefined}
+            >
+              <th scope="row">
+                <button type="button" className="task-name" onClick={() => onOpenTask(task.id)}>
+                  <span className="task-name-text">{task.title}</span>
+                  <span className="task-name-open" aria-hidden="true">
+                    <SidePeekIcon size={13} />
+                    Open
+                  </span>
+                </button>
+              </th>
+              <td>
+                <StatusField
+                  label={`Status of ${task.title}`}
+                  value={task.status}
+                  onChange={(status) => onEdit(task.id, { status })}
+                />
+              </td>
+              <td>
+                <AssigneeField
+                  label={`Assignee of ${task.title}`}
+                  current={task.assignee}
+                  members={members}
+                  onChange={(assigneeId) => onEdit(task.id, { assigneeId })}
+                />
+              </td>
+              <td>
+                <DueDateField
+                  label={`Due date of ${task.title}`}
+                  task={task}
+                  onChange={(dueDate) => onEdit(task.id, { dueDate })}
+                />
+              </td>
+              <td>
+                <PriorityField
+                  label={`Priority of ${task.title}`}
+                  value={task.priority}
+                  onChange={(priority) => onEdit(task.id, { priority })}
+                />
+              </td>
+            </tr>
+          ))}
+        </tbody>
+        <tfoot>
+          <tr>
+            <td colSpan={TABLE_COLUMNS.length}>
+              <AddTask status="todo" inputRef={newTask} onAdd={onAdd} />
+            </td>
+          </tr>
+          {taskCount > 0 ? (
+            <tr className="task-table-totals">
+              <td>
+                Count <b>{taskCount}</b>
+              </td>
+              <td colSpan={TABLE_COLUMNS.length - 1}>
+                Complete{" "}
+                <b>
+                  {doneTaskCount}/{taskCount}
+                </b>
+              </td>
+            </tr>
+          ) : null}
+        </tfoot>
+      </table>
+    </div>
+  );
+}
+
+interface DropPlace {
+  status: TaskStatus;
+  beforeTaskId: string | null;
+}
+
+/**
+ * The board. Cards move by drag and drop; the status of an open Task is the
+ * way to move one by keyboard or touch.
+ */
+function TaskBoard({
+  state,
+  openTaskId,
+  newTask,
+  onEdit,
+  onAdd,
+  onOpenTask,
+}: TaskViewProps): React.JSX.Element {
+  const [draggedId, setDraggedId] = useState<string | null>(null);
+  const [place, setPlace] = useState<DropPlace | null>(null);
+
+  /** The place under the pointer: before the first card whose middle is below it. */
+  function placeAt(event: DragEvent<HTMLElement>, status: TaskStatus): DropPlace {
+    const cards = event.currentTarget.querySelectorAll<HTMLElement>("[data-task-id]");
+    for (const card of cards) {
+      const box = card.getBoundingClientRect();
+      if (event.clientY < box.top + box.height / 2) {
+        return { status, beforeTaskId: card.dataset.taskId ?? null };
+      }
+    }
+    return { status, beforeTaskId: null };
+  }
+
+  function endDrag(): void {
+    setDraggedId(null);
+    setPlace(null);
+  }
+
+  return (
+    <div className="task-board">
+      {TASK_STATUSES.map((status) => {
+        const tasks = state.tasks.filter((task) => task.status === status);
+        const target = place?.status === status ? place : null;
+        return (
+          <section
+            key={status}
+            className="task-column"
+            aria-label={TASK_STATUS_LABELS[status]}
+            data-status={status}
+            data-drop={target !== null ? "" : undefined}
+            onDragOver={(event) => {
+              if (draggedId === null) {
+                return;
+              }
+              event.preventDefault();
+              const next = placeAt(event, status);
+              if (target?.beforeTaskId !== next.beforeTaskId) {
+                setPlace(next);
+              }
+            }}
+            onDragLeave={(event) => {
+              if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                setPlace((current) => (current?.status === status ? null : current));
+              }
+            }}
+            onDrop={(event) => {
+              if (draggedId === null) {
+                return;
+              }
+              event.preventDefault();
+              const { beforeTaskId } = placeAt(event, status);
+              if (!isSamePlace(state.tasks, draggedId, status, beforeTaskId)) {
+                onEdit(draggedId, { status, beforeTaskId });
+              }
+              endDrag();
+            }}
+          >
+            <div className="task-lane">
+              <h4 className="task-column-head">
+                <StatusTag status={status} />
+                <span className="task-column-count">{tasks.length}</span>
+              </h4>
+              <ul className="task-cards">
+                {tasks.map((task) => (
+                  <li
+                    key={task.id}
+                    className="task-card"
+                    data-testid="task-card"
+                    data-task-id={task.id}
+                    data-open={task.id === openTaskId ? "" : undefined}
+                    data-dragging={draggedId === task.id ? "" : undefined}
+                    data-drop-before={target?.beforeTaskId === task.id ? "" : undefined}
+                    draggable
+                    onClick={() => onOpenTask(task.id)}
+                    onDragStart={(event) => {
+                      event.dataTransfer.effectAllowed = "move";
+                      event.dataTransfer.setData("text/plain", task.title);
+                      setDraggedId(task.id);
+                    }}
+                    onDragEnd={endDrag}
+                  >
+                    {/* Not a <button>: Firefox will not start a drag from inside one. */}
+                    <span
+                      className="task-card-title"
+                      role="button"
+                      tabIndex={0}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter" || event.key === " ") {
+                          event.preventDefault();
+                          onOpenTask(task.id);
+                        }
+                      }}
+                    >
+                      {task.title}
+                    </span>
+                    {task.assignee !== null ? <PersonLabel person={task.assignee} /> : null}
+                    <PriorityTag priority={task.priority} />
+                    <DueDateLabel task={task} />
+                  </li>
+                ))}
+              </ul>
+              <AddTask
+                status={status}
+                inputRef={status === "todo" ? newTask : undefined}
+                onAdd={onAdd}
+              />
+            </div>
+          </section>
+        );
+      })}
+    </div>
+  );
+}

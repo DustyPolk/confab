@@ -1647,6 +1647,42 @@ export const MIGRATIONS: readonly Migration[] = [
   },
   {
     version: 24,
+    name: "projects_and_tasks",
+    statements: [
+      // Projects belong to a Channel; a DM has none. Counts are derived from
+      // tasks. `version` grows with every change to the Project or its Tasks.
+      `CREATE TABLE projects (
+        id TEXT PRIMARY KEY,
+        conversation_id TEXT NOT NULL REFERENCES channels(conversation_id),
+        name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 100),
+        created_by TEXT NOT NULL REFERENCES users(id),
+        created_at TEXT NOT NULL,
+        version INTEGER NOT NULL CHECK (version >= 1)
+      )`,
+      `CREATE INDEX projects_conversation_idx ON projects(conversation_id, created_at, id)`,
+      // position orders Tasks within one status. It is fractional, so a move
+      // usually writes one row; the domain renumbers a column that runs out.
+      `CREATE TABLE tasks (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id),
+        title TEXT NOT NULL CHECK (length(title) BETWEEN 1 AND 200),
+        description TEXT NOT NULL DEFAULT '' CHECK (length(description) <= 2000),
+        status TEXT NOT NULL CHECK (status IN ('todo', 'in_progress', 'blocked', 'done')),
+        priority TEXT NOT NULL CHECK (priority IN ('none', 'low', 'medium', 'high')),
+        assignee_id TEXT REFERENCES users(id),
+        due_date TEXT CHECK (due_date IS NULL OR due_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
+        position REAL NOT NULL,
+        created_by TEXT NOT NULL REFERENCES users(id),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        completed_at TEXT CHECK ((status = 'done') = (completed_at IS NOT NULL)),
+        version INTEGER NOT NULL CHECK (version >= 1)
+      )`,
+      `CREATE INDEX tasks_project_status_position_idx ON tasks(project_id, status, position, id)`,
+    ],
+  },
+  {
+    version: 25,
     name: "backup_status",
     statements: [
       // The last status the host's backup script posted: one row, replaced by each post.

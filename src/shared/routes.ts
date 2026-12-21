@@ -31,12 +31,19 @@ export const REPLY_QUERY_PARAM = "reply";
 /** Query parameter carrying the Search query string on `/search`. */
 export const SEARCH_QUERY_PARAM = "q";
 
+/** Query parameter that picks how an open Project is shown (`?view=board`). */
+export const PROJECT_VIEW_QUERY_PARAM = "view";
+
 const CHANNEL_PATH_PATTERN = /^\/channels\/([^/]+)$/;
+const CHANNEL_PROJECTS_PATH_PATTERN = /^(\/channels\/[^/]+)\/projects(?:\/([A-Za-z0-9_-]+))?$/;
 const DM_CONVERSATION_PATH_PATTERN = /^\/dm\/([^/]+)$/;
 
 export type DirectMessageRoute =
   | { kind: "new" }
   | { kind: "conversation"; conversationId: string };
+
+/** How an open Project is shown. The table is the default. */
+export type ProjectViewMode = "table" | "board";
 
 export type AppRoute =
   | {
@@ -60,6 +67,7 @@ export type AppRoute =
       messageSequence: number | null;
       replyMessageId: string | null;
     }
+  | { kind: "channel_projects"; slug: string; projectId: string | null; view: ProjectViewMode }
   | { kind: "dm_new" }
   | {
       kind: "dm";
@@ -96,6 +104,20 @@ export function parseChannelPath(pathname: string): string | null {
     return null;
   }
   return CHANNEL_SLUG_PATTERN.test(decoded) ? decoded : null;
+}
+
+/** Builds the SPA path for a Channel's Projects, or for one of them. */
+export function channelProjectsPath(
+  slug: string,
+  projectId?: string,
+  view: ProjectViewMode = "table",
+): string {
+  const base = `${channelPath(slug)}/projects`;
+  if (projectId === undefined) {
+    return base;
+  }
+  const query = view === "table" ? "" : `?${PROJECT_VIEW_QUERY_PARAM}=${view}`;
+  return `${base}/${encodeURIComponent(projectId)}${query}`;
 }
 
 /** Builds the SPA path for one existing DM Conversation. */
@@ -334,6 +356,17 @@ export function parseAppRoute(pathname: string, search = ""): AppRoute {
           threadRootId: parseThreadRootQuery(search),
           messageSequence: parseMessageSequenceQuery(search),
           replyMessageId: parseReplyMessageQuery(search),
+        };
+      }
+      const projects = CHANNEL_PROJECTS_PATH_PATTERN.exec(pathname);
+      const projectsSlug = projects === null ? null : parseChannelPath(projects[1]!);
+      if (projectsSlug !== null) {
+        const view = new URLSearchParams(search).get(PROJECT_VIEW_QUERY_PARAM);
+        return {
+          kind: "channel_projects",
+          slug: projectsSlug,
+          projectId: projects?.[2] ?? null,
+          view: view === "board" ? "board" : "table",
         };
       }
       const dm = parseDirectMessagePath(pathname);

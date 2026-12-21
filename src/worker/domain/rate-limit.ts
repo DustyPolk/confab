@@ -123,6 +123,7 @@ const POLICY_BUCKET_PREFIX: Readonly<Record<RateLimitPolicyName, string>> = {
   search: "search:",
   channelTopic: "channel_topic:",
   pinToggle: "pin_toggle:",
+  projectWrite: "project_write:",
   backupStatus: "backup_status:",
 };
 
@@ -272,6 +273,11 @@ export function channelTopicRateLimitBucket(userId: string): string {
 /** Conversation Pin additions and removals are throttled per Member. */
 export function pinToggleRateLimitBucket(userId: string): string {
   return `${POLICY_BUCKET_PREFIX.pinToggle}${userId}`;
+}
+
+/** Project and Task mutations are throttled per Member. */
+export function projectWriteRateLimitBucket(userId: string): string {
+  return `${POLICY_BUCKET_PREFIX.projectWrite}${userId}`;
 }
 
 /** Backup status posts share one window: there is one reporter, the host's backup script. */

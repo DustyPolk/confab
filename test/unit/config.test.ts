@@ -592,6 +592,15 @@ describe("RATE_LIMIT_POLICIES and resolveRateLimit", () => {
       partition: "user",
       resetOnSuccess: false,
     },
+    {
+      policy: "projectWrite",
+      maxEnvVar: "PROJECT_WRITE_RATE_LIMIT_MAX",
+      windowEnvVar: "PROJECT_WRITE_RATE_LIMIT_WINDOW_SECONDS",
+      defaultMaxAttempts: 120,
+      defaultWindowSeconds: 60,
+      partition: "user",
+      resetOnSuccess: false,
+    },
   ];
 
   it("preserves every documented environment variable name, partition, resetOnSuccess flag, and deployment default", () => {

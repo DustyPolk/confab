@@ -16,6 +16,8 @@ import {
   leaveChannel,
 } from "./api";
 import { ChannelMembersPanel } from "./ChannelMembersPanel";
+import { ChannelProjects, type ProjectsRoute } from "./ChannelProjects";
+import { ChannelTabs } from "./ChannelTabs";
 import { ChannelTopicDialog } from "./ChannelTopicDialog";
 import { ConversationPinsPanel } from "./ConversationPinsPanel";
 import { ConversationTimeline } from "./ConversationTimeline";
@@ -36,6 +38,8 @@ import {
 interface ChannelPageProps {
   session: AuthSessionResponse;
   slug: string;
+  /** Set when the Channel's Projects are open in place of its Messages. */
+  projectsRoute?: ProjectsRoute | null;
   conversations: ConversationSummary[] | null;
   conversationsError: string | null;
   onRefreshConversations: () => Promise<ConversationSummary[] | null>;
@@ -49,7 +53,7 @@ interface ChannelPageProps {
   targetReplyMessageId?: string | null;
   onClearMessageAnchor?: () => void;
   onThreadRouteChange?: (rootMessageId: string | null) => void;
-  onNavigate: (path: string) => void;
+  onNavigate: (path: string, options?: { replace?: boolean }) => void;
   onSignedOut: () => void;
 }
 
@@ -72,6 +76,7 @@ function channelSubtitle(channel: ChannelSummary, workspaceName: string): string
 export function ChannelPage({
   session,
   slug,
+  projectsRoute = null,
   conversations,
   conversationsError,
   onRefreshConversations,
@@ -337,7 +342,7 @@ export function ChannelPage({
             <div className="conversation-header-copy">
               <h2 aria-label={`#${joinedChannel.slug}`}>{joinedChannel.slug}</h2>
               {joinedChannel.isGeneral ? (
-                <span className="status-badge status-badge--active">Default Channel</span>
+                <span className="visibility-badge visibility-badge--public">Default</span>
               ) : (
                 <span className={`visibility-badge visibility-badge--${joinedChannel.visibility}`}>
                   {joinedChannel.visibility === "public" ? "Public" : "Private"}
@@ -374,49 +379,53 @@ export function ChannelPage({
               onSignedOut={onSignedOut}
             />
 
-            <button
-              type="button"
-              className="channel-members-trigger conversation-pins-trigger"
-              data-testid="conversation-pins-toggle"
-              aria-expanded={pinsOpen}
-              aria-label={pins.pinCount > 0 ? `Pins (${pins.pinCount})` : "Pins"}
-              title="View pinned messages"
-              onClick={handleTogglePins}
-            >
-              <PinIcon size={14} />
-              <span>Pins</span>
-              {pins.pinCount > 0 ? (
-                <span className="pins-count-badge" data-testid="conversation-pins-count">
-                  {pins.pinCount}
-                </span>
-              ) : null}
-            </button>
+            {projectsRoute === null ? (
+              <>
+                <button
+                  type="button"
+                  className="channel-members-trigger conversation-pins-trigger"
+                  data-testid="conversation-pins-toggle"
+                  aria-expanded={pinsOpen}
+                  aria-label={pins.pinCount > 0 ? `Pins (${pins.pinCount})` : "Pins"}
+                  title="View pinned messages"
+                  onClick={handleTogglePins}
+                >
+                  <PinIcon size={14} />
+                  <span>Pins</span>
+                  {pins.pinCount > 0 ? (
+                    <span className="pins-count-badge" data-testid="conversation-pins-count">
+                      {pins.pinCount}
+                    </span>
+                  ) : null}
+                </button>
 
-            <button
-              type="button"
-              className="channel-members-trigger"
-              data-testid="channel-members-toggle"
-              aria-expanded={membersOpen}
-              aria-label={
-                memberPreview !== null
-                  ? `Members (${memberPreview.length})`
-                  : "Members"
-              }
-              title="View Channel Members"
-              onClick={handleToggleMembers}
-            >
-              {previewAvatars.length > 0 ? (
-                <span className="avatar-stack" aria-hidden="true">
-                  {previewAvatars.map((member) => {
-                    const resolved = resolveUser(member);
-                    return <UserAvatar key={resolved.id} avatar={resolved.avatar} />;
-                  })}
-                </span>
-              ) : (
-                <UsersIcon size={15} />
-              )}
-              <span>{memberPreview !== null ? memberPreview.length : "Members"}</span>
-            </button>
+                <button
+                  type="button"
+                  className="channel-members-trigger"
+                  data-testid="channel-members-toggle"
+                  aria-expanded={membersOpen}
+                  aria-label={
+                    memberPreview !== null
+                      ? `Members (${memberPreview.length})`
+                      : "Members"
+                  }
+                  title="View Channel Members"
+                  onClick={handleToggleMembers}
+                >
+                  {previewAvatars.length > 0 ? (
+                    <span className="avatar-stack" aria-hidden="true">
+                      {previewAvatars.map((member) => {
+                        const resolved = resolveUser(member);
+                        return <UserAvatar key={resolved.id} avatar={resolved.avatar} />;
+                      })}
+                    </span>
+                  ) : (
+                    <UsersIcon size={15} />
+                  )}
+                  <span>{memberPreview !== null ? memberPreview.length : "Members"}</span>
+                </button>
+              </>
+            ) : null}
 
             {!joinedChannel.isGeneral ? (
               <button
@@ -454,55 +463,73 @@ export function ChannelPage({
           </div>
         ) : null}
 
-        <ConversationTimeline
-          target={{ kind: "conversation", conversationId: joinedChannel.id }}
-          session={session}
-          canModeratePublicChannel={
-            joinedChannel.visibility === "public" && session.membership.role === "admin"
-          }
-          regionLabel={`#${joinedChannel.slug} Messages`}
-          placeholder={`Message #${joinedChannel.slug}`}
-          emptyDescription={`Messages posted in #${joinedChannel.slug} will appear here.`}
-          onSignedOut={onSignedOut}
-          onRefreshConversations={onRefreshConversations}
-          onAccessLost={handleAccessLost}
-          mentionScope={{ kind: "channel", channelId: joinedChannel.id }}
-          onConversationReadState={onConversationReadState}
-          initialThreadRootId={initialThreadRootId}
-          targetMessageSequence={targetMessageSequence}
-          targetReplyMessageId={targetReplyMessageId}
-          onClearMessageAnchor={onClearMessageAnchor}
-          onThreadRouteChange={handleThreadRouteChange}
-          conversationPath={baseChannelPath}
-          pinnedMessageIds={pins.pinnedMessageIds}
-          onPinMessage={pins.pinMessage}
-          onUnpinMessage={pins.unpinMessage}
-          rightPane={
-            membersOpen ? (
-              <ChannelMembersPanel
-                channel={joinedChannel}
-                session={session}
-                onSignedOut={onSignedOut}
-                onSelfRemoved={handleSelfRemoved}
-                onAccessLost={handleAccessLost}
-                onClose={() => setRightPaneMode("none")}
-                onMembersChange={setMemberPreview}
-              />
-            ) : pinsOpen ? (
-              <ConversationPinsPanel
-                conversationPath={baseChannelPath}
-                currentUserId={session.user.id}
-                pins={pins.pins}
-                loading={pins.loading}
-                error={pins.error}
-                onRetry={pins.retry}
-                onUnpin={pins.unpinMessage}
-                onNavigate={onNavigate}
-                onClose={() => setRightPaneMode("none")}
-              />
-            ) : null
-          }
+        <ChannelTabs
+          slug={joinedChannel.slug}
+          messagesPath={baseChannelPath}
+          active={projectsRoute === null ? "messages" : "projects"}
+          onNavigate={onNavigate}
         />
+
+        {projectsRoute !== null ? (
+          <ChannelProjects
+            channel={joinedChannel}
+            session={session}
+            route={projectsRoute}
+            onNavigate={onNavigate}
+            onSignedOut={onSignedOut}
+            onAccessLost={handleAccessLost}
+          />
+        ) : (
+          <ConversationTimeline
+            target={{ kind: "conversation", conversationId: joinedChannel.id }}
+            session={session}
+            canModeratePublicChannel={
+              joinedChannel.visibility === "public" && session.membership.role === "admin"
+            }
+            regionLabel={`#${joinedChannel.slug} Messages`}
+            placeholder={`Message #${joinedChannel.slug}`}
+            emptyDescription={`Messages posted in #${joinedChannel.slug} will appear here.`}
+            onSignedOut={onSignedOut}
+            onRefreshConversations={onRefreshConversations}
+            onAccessLost={handleAccessLost}
+            mentionScope={{ kind: "channel", channelId: joinedChannel.id }}
+            onConversationReadState={onConversationReadState}
+            initialThreadRootId={initialThreadRootId}
+            targetMessageSequence={targetMessageSequence}
+            targetReplyMessageId={targetReplyMessageId}
+            onClearMessageAnchor={onClearMessageAnchor}
+            onThreadRouteChange={handleThreadRouteChange}
+            conversationPath={baseChannelPath}
+            pinnedMessageIds={pins.pinnedMessageIds}
+            onPinMessage={pins.pinMessage}
+            onUnpinMessage={pins.unpinMessage}
+            rightPane={
+              membersOpen ? (
+                <ChannelMembersPanel
+                  channel={joinedChannel}
+                  session={session}
+                  onSignedOut={onSignedOut}
+                  onSelfRemoved={handleSelfRemoved}
+                  onAccessLost={handleAccessLost}
+                  onClose={() => setRightPaneMode("none")}
+                  onMembersChange={setMemberPreview}
+                />
+              ) : pinsOpen ? (
+                <ConversationPinsPanel
+                  conversationPath={baseChannelPath}
+                  currentUserId={session.user.id}
+                  pins={pins.pins}
+                  loading={pins.loading}
+                  error={pins.error}
+                  onRetry={pins.retry}
+                  onUnpin={pins.unpinMessage}
+                  onNavigate={onNavigate}
+                  onClose={() => setRightPaneMode("none")}
+                />
+              ) : null
+            }
+          />
+        )}
 
         {topicDialogOpen ? (
           <ChannelTopicDialog

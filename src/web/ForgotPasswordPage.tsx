@@ -101,7 +101,6 @@ export function ForgotPasswordPage({ onNavigate }: ForgotPasswordPageProps): Rea
         {sent ? (
           <>
             <header className="auth-card-header">
-              <p className="eyebrow">Password reset</p>
               <h1 ref={confirmationRef} tabIndex={-1}>
                 Check your email
               </h1>
@@ -132,7 +131,6 @@ export function ForgotPasswordPage({ onNavigate }: ForgotPasswordPageProps): Rea
         ) : (
           <>
             <header className="auth-card-header">
-              <p className="eyebrow">Password reset</p>
               <h1>Forgot your password?</h1>
               <p className="auth-intro">
                 Enter the email address you use for Confab. If it belongs to a Member, we will
@@ -203,8 +201,6 @@ export function ForgotPasswordPage({ onNavigate }: ForgotPasswordPageProps): Rea
           </>
         )}
       </main>
-
-      <p className="auth-footer">Confab</p>
     </div>
   );
 }

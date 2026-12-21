@@ -28,6 +28,7 @@ import type {
   ThreadReadState,
   ThreadSummary,
 } from "../shared/api";
+import type { ProjectUpdatedPayload, TaskUpdatedPayload } from "../shared/projects";
 import type { PinUpdatedPayload, RealtimeRevocationReason } from "../shared/realtime";
 
 export type SocketCloseEffect =
@@ -109,6 +110,14 @@ export type RealtimePublishEffect =
   | {
       readonly kind: "pin.updated";
       readonly payload: PinUpdatedPayload;
+    }
+  | {
+      readonly kind: "project.updated";
+      readonly payload: ProjectUpdatedPayload;
+    }
+  | {
+      readonly kind: "task.updated";
+      readonly payload: TaskUpdatedPayload;
     }
   | {
       readonly kind: "notification-preference.updated";

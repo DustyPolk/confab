@@ -1,0 +1,86 @@
+name: Backups
+
+# Slow Docker tests, so they run only when a pull request touches backup,
+# deployment, or stored-data code. The weekly run on main catches what the path
+# list misses.
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/backups.yml"
+      - "scripts/*backup*"
+      - "scripts/*restore*"
+      - "scripts/*snapshot*"
+      - "scripts/build.mjs"
+      - "scripts/lib/**"
+      - "docker/**"
+      - "compose*.yaml"
+      - "env/**"
+      - "wrangler.jsonc"
+      - "src/worker/config.ts"
+      - "src/worker/migrations.ts"
+      - "src/worker/storage/**"
+      - "src/worker/domain/attachments.ts"
+      - "src/worker/domain/avatars.ts"
+      - "src/worker/domain/local-r2.ts"
+      - "src/worker/domain/setup.ts"
+  schedule:
+    - cron: "17 9 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backups-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Real restic and a pinned S3 test server in Docker. The script uses only Node
+  # built-ins and the Docker CLI, so it needs no dependency install.
+  backup-remote:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26.12.1
+
+      - name: Backup destinations against a pinned S3 test server
+        run: node scripts/test-backup-remote.mjs
+
+  # The production stack on loopback in Docker: nightly backups and retention,
+  # restores with their rollbacks, hostile snapshots, restores from a local-path
+  # restic destination, the restore drill, and signals at each step. It builds
+  # confab:production from docker/production.Dockerfile and pulls the other
+  # pinned images, and uses only Node built-ins, the Docker CLI, and Compose.
+  backup-restore:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26.12.1
+
+      - name: Backups and restores against the production stack
+        run: node scripts/test-backup-restore.mjs
+
+  # The online snapshot in Docker: snapshots taken while a writer sends
+  # Messages, uploads and deletes Attachments, and changes an Avatar, each
+  # restored into a fresh stack and checked; the guards that make it fall back.
+  # Separate from backup-restore so neither run grows past its time limit.
+  backup-online:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26.12.1
+
+      - name: Online backups against the production stack
+        run: node scripts/test-backup-online.mjs

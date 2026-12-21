@@ -48,6 +48,7 @@ import {
 } from "./Icons";
 import { MentionSuggestions, useMentionAutocomplete } from "./MentionAutocomplete";
 import { useWebTransport } from "./realtime";
+import { formatShortcut } from "./shortcuts";
 import {
   useAttachmentDrafts,
   type AttachmentDraftController,
@@ -647,7 +648,7 @@ export function MessageStreamComposer({
             <button
               type="button"
               className="composer-tool-btn"
-              title="Bold (⌘B)"
+              title={`Bold (${formatShortcut(["mod"], "B")})`}
               aria-label="Bold"
               disabled={composerDisabled}
               onMouseDown={(event) => event.preventDefault()}
@@ -658,7 +659,7 @@ export function MessageStreamComposer({
             <button
               type="button"
               className="composer-tool-btn"
-              title="Italic (⌘I)"
+              title={`Italic (${formatShortcut(["mod"], "I")})`}
               aria-label="Italic"
               disabled={composerDisabled}
               onMouseDown={(event) => event.preventDefault()}
@@ -669,7 +670,7 @@ export function MessageStreamComposer({
             <button
               type="button"
               className="composer-tool-btn"
-              title="Strikethrough (⌘⇧X)"
+              title={`Strikethrough (${formatShortcut(["mod", "shift"], "X")})`}
               aria-label="Strikethrough"
               disabled={composerDisabled}
               onMouseDown={(event) => event.preventDefault()}
@@ -692,7 +693,7 @@ export function MessageStreamComposer({
             <button
               type="button"
               className="composer-tool-btn"
-              title="Blockquote (⌘⇧9)"
+              title={`Blockquote (${formatShortcut(["mod", "shift"], "9")})`}
               aria-label="Blockquote"
               disabled={composerDisabled}
               onMouseDown={(event) => event.preventDefault()}
@@ -704,7 +705,7 @@ export function MessageStreamComposer({
             <button
               type="button"
               className="composer-tool-btn"
-              title="Inline code (⌘E)"
+              title={`Inline code (${formatShortcut(["mod"], "E")})`}
               aria-label="Inline code"
               disabled={composerDisabled}
               onMouseDown={(event) => event.preventDefault()}

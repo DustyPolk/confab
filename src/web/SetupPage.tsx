@@ -190,7 +190,6 @@ export function SetupPage({ onAuthenticated, onSetupClosed }: SetupPageProps): R
 
       <main className="auth-card">
         <header className="auth-card-header">
-          <p className="eyebrow">First-run setup</p>
           <h1>Set up your Workspace</h1>
           <p className="auth-intro">
             Create the Workspace and its first Admin. Copy the one-time setup token from the
@@ -263,8 +262,6 @@ export function SetupPage({ onAuthenticated, onSetupClosed }: SetupPageProps): R
           </button>
         </form>
       </main>
-
-      <p className="auth-footer">Confab</p>
     </div>
   );
 }

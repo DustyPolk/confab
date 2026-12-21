@@ -32,6 +32,9 @@ A one-minute walkthrough. Select the preview for the full-quality video, or reco
 - **Pins and notifications:** up to 25 Pins per Conversation, per-Conversation notification
   preferences (`all`, `mentions`, `muted`), tab-title and favicon unread indicators, and optional
   desktop notifications and sound.
+- **Projects:** each Channel has a Projects tab with Projects made of Tasks, shown as a table or a
+  drag-and-drop board. Tasks have a status, priority, assignee, due date, and description, and
+  changes appear live for everyone in the Channel.
 - **Context menus:** right-click, ContextMenu key, Shift+F10, or long-press menus on Messages,
   links, Attachments, sidebar Channels and DMs, and Members, with the browser menu kept in the
   composer, over selected text, and with Shift held.
@@ -346,6 +349,7 @@ the logs name the setting, because sending nothing silently would be worse.
 | `SEARCH_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `60` | Full-text Message search queries per Member (`GET /api/search`). |
 | `CHANNEL_TOPIC_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `20` / `900` | Channel topic update attempts per Member (`PATCH /api/channels/:id/topic`). |
 | `PIN_TOGGLE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `60` | Conversation Pin add/remove attempts per Member (hard 25-Pin cap per Conversation). |
+| `PROJECT_WRITE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `120` / `60` | Project and Task create, change, and delete attempts per Member. |
 | `ATTACHMENT_PENDING_TTL_SECONDS` | No | `86400` | Unclaimed pending Attachment lifetime before alarm expiry. |
 | `ATTACHMENT_CLEANUP_SWEEP_SECONDS` | No | `60` | Workspace DO maintenance alarm cadence (Attachments, Avatars, sessions, rate limits). |
 | `ATTACHMENT_R2_DELETE_GRACE_SECONDS` | No | `21600` | Time a deleted file's bytes stay in `r2/` after its last reference is removed (6 hours; at most 604800, 7 days). Those bytes count toward the storage quota until deleted. Keep the default. |

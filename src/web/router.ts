@@ -23,6 +23,7 @@ export {
   buildConversationThreadPath,
   buildSearchPath,
   channelPath,
+  channelProjectsPath,
   dmConversationPath,
   parseAppRoute,
   parseChannelPath,
@@ -34,6 +35,7 @@ export {
   type AppRoute,
   type ConversationMessageLinkTarget,
   type DirectMessageRoute,
+  type ProjectViewMode,
 } from "../shared/routes";
 
 /**

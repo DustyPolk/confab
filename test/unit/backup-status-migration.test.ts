@@ -1,0 +1,46 @@
+import { DatabaseSync } from "node:sqlite";
+
+import { describe, expect, it } from "vitest";
+
+import { MIGRATIONS, planMigrations } from "../../src/worker/migrations";
+
+const NOW = "2026-12-20T12:00:00.000Z";
+
+describe("Migration 25: backup status", () => {
+  it("upgrades a schema 24 database, with its Projects and Tasks as they were", () => {
+    const db = new DatabaseSync(":memory:");
+    db.exec("PRAGMA foreign_keys = ON");
+    for (const { version, statements } of MIGRATIONS) {
+      if (version <= 24) {
+        statements.forEach((statement) => db.exec(statement));
+      }
+    }
+    db.exec(`
+      INSERT INTO workspace (singleton, id, name, created_at, updated_at) VALUES (1, 'wsp_test', 'Migration Workspace', '${NOW}', '${NOW}');
+      INSERT INTO users (id, email, handle, display_name, password_hash, created_at, updated_at) VALUES ('usr_ada', 'ada@example.test', 'ada', 'Ada', 'hash', '${NOW}', '${NOW}');
+      INSERT INTO conversations (id, kind, last_sequence, created_at) VALUES ('cnv_general', 'channel', 0, '${NOW}');
+      INSERT INTO channels (conversation_id, slug, visibility, is_general, created_at) VALUES ('cnv_general', 'general', 'public', 1, '${NOW}');
+      INSERT INTO projects (id, conversation_id, name, created_by, created_at, version) VALUES ('prj_1', 'cnv_general', 'Launch', 'usr_ada', '${NOW}', 3);
+      INSERT INTO tasks (id, project_id, title, description, status, priority, assignee_id, due_date, position, created_by, created_at, updated_at, completed_at, version) VALUES
+        ('tsk_1', 'prj_1', 'Write the notes', 'All of them', 'todo', 'high', 'usr_ada', '2026-12-31', 1024, 'usr_ada', '${NOW}', '${NOW}', NULL, 1),
+        ('tsk_2', 'prj_1', 'Ship', '', 'done', 'none', NULL, NULL, 1536.5, 'usr_ada', '${NOW}', '${NOW}', '${NOW}', 2);
+    `);
+    const read = () => ({
+      schema: db.prepare("SELECT type, name, sql FROM sqlite_master WHERE tbl_name <> 'backup_status' ORDER BY name").all(),
+      projects: db.prepare("SELECT * FROM projects").all(),
+      tasks: db.prepare("SELECT * FROM tasks ORDER BY id").all(),
+    });
+    const before = read();
+    expect(before.projects).toHaveLength(1);
+    expect(before.tasks).toHaveLength(2);
+
+    const pending = planMigrations(24);
+    expect(pending[0]).toMatchObject({ version: 25, name: "backup_status" });
+    pending[0]!.statements.forEach((statement) => db.exec(statement));
+
+    expect(read()).toEqual(before);
+    expect(db.prepare("SELECT COUNT(*) AS count FROM backup_status").get()).toEqual({ count: 0 });
+    expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+    expect(db.prepare("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
+  });
+});

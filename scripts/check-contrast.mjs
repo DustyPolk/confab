@@ -45,7 +45,12 @@ function ratio(a, b) {
 
 // [foreground, background, minimum ratio, themes]
 const both = ["light", "dark"];
+const tagColors = ["gray", "blue", "red", "green", "yellow"];
 const pairs = [
+  ...tagColors.flatMap((color) => [
+    [`--tag-${color}-text`, `--tag-${color}-bg`, 4.5, both],
+    ["--text-muted", `--tag-${color}-lane`, 4.5, both],
+  ]),
   ["--text", "--bg", 4.5, both],
   ["--text-strong", "--bg", 4.5, both],
   ["--text-muted", "--bg", 4.5, both],
@@ -76,6 +81,10 @@ const pairs = [
   ["--sidebar-text", "--sidebar-bg", 4.5, both],
   ["--sidebar-text-bright", "--sidebar-bg", 4.5, both],
   ["--sidebar-text-muted", "--sidebar-bg", 4.5, both],
+  ["--sidebar-active-text", "--sidebar-active-bg", 4.5, both],
+  ["--chrome-warn-text", "--chrome-warn-bg", 4.5, both],
+  ["--chrome-error-text", "--chrome-error-bg", 4.5, both],
+  ["--mention-text", "--bg", 4.5, both],
   // Non-text: focus indicators and input borders need 3:1.
   ["--focus-on-chrome", "--chrome-bg", 3, both],
   ["--focus-on-chrome", "--sidebar-bg", 3, both],

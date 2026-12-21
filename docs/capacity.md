@@ -82,6 +82,8 @@ Within the audience, every socket goes through the same check as before, in the 
 
 A stale socket now gets closed at the first of these moments: an event whose audience includes it, a Workspace-wide event, a socket connecting, a socket closing (a client disconnect or a server close), or the Workspace's maintenance alarm, which closes every socket that fails the check. Before, any event closed it. The alarm bounds the wait. A socket whose session expired is closed at most about `ATTACHMENT_CLEANUP_SWEEP_SECONDS` (default 60 s) after the expiry. A stale socket can't receive a frame in either design, because the check runs before every send, so it gets no frame while it waits. Only the moment it is closed changed.
 
+`publishProjectEvent` (`project.updated` and `task.updated`) came after these measurements. It reaches Conversation members only, like `publishPinUpdated`, and is not part of the load test's workload.
+
 `test/unit/security-fanout-audience.test.ts` pins the exact recipients of every row above, with revoked, expired, deactivated, and demoted Members connected. `test/unit/security-fanout-audit.test.ts` drives 900 random steps over 300 Users and checks after every publish that each usable socket in the audience got exactly one frame and every other socket got none.
 
 ### Cost per publish

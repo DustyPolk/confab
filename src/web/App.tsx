@@ -44,6 +44,7 @@ function canVisitAuthenticatedRoute(
     case "search":
     case "channel_directory":
     case "channel":
+    case "channel_projects":
     case "dm_new":
     case "dm":
       return true;
@@ -70,7 +71,6 @@ function LoadingScreen(): React.JSX.Element {
   return (
     <div className="auth-layout">
       <main className="auth-card auth-card--narrow">
-        <p className="eyebrow">Confab</p>
         <h1>Loading…</h1>
         <p className="auth-intro" role="status">
           Checking the deployment state.
@@ -84,7 +84,6 @@ function ErrorScreen({ message, onRetry }: { message: string; onRetry: () => voi
   return (
     <div className="auth-layout">
       <main className="auth-card auth-card--narrow">
-        <p className="eyebrow">Confab</p>
         <h1>Confab is unavailable</h1>
         <div className="alert alert--error" role="alert">
           {message}
