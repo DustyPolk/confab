@@ -1,6 +1,6 @@
 # 18: Backup status for Admins (Phase 5 of `.scratch/remote-backups/PLAN.md`)
 
-Status: done on `feature/backup-status`, first review's findings fixed, awaiting a second review
+Status: done on `feature/backup-status`, two reviews' findings fixed
 
 ## Built
 
@@ -40,13 +40,28 @@ Status: done on `feature/backup-status`, first review's findings fixed, awaiting
 - Backslash spellings needed no rule: Caddy sends a backslash on as `%5C`, which the Worker does not
   read as a separator. The smoke checks them.
 
+## Settled in the second fix round
+
+- An opaque request target (`x:http://localhost/api/internal/backup-status`) had no path for Caddy to
+  match and was the route to the Worker. It was the second way round the list of refused spellings, so
+  the Caddyfile now names what it proxies instead: a path of ordinary segments. Real paths need `%`
+  (emoji Reactions) but never an encoded dot, slash or backslash, nor an empty segment.
+- A post is `{ drill, status }`. A drill folds into the `status.json` it finds, so after a run that
+  could not write the file its post held an older success, and the page said backups were up to date.
+  The Worker now adds only the drill to its record, unless the file's run is later (that run's own post
+  was lost) and not in the future (the clock was set back since).
+- A status the parser refuses fails the run, or a drill that passed. It was only logged.
+- The page keeps a failed first load in place while it tries again by itself, and says when it cannot
+  check again for a first report.
+
 ## Left open
 
+- A drill that cannot write `status.json` is on the Admin page only until the next backup run, whose
+  post is built from the file and so does not have it.
 - A run that fails before it takes the lock (no Docker, no `workerd` container, a held lock) records
   and posts nothing, as before. The page shows the last report growing old, and the ping reports it.
 - A destination's budget is still measured on the wall clock (`uploadToDestination`), so a clock set
   back during an upload lengthens it by as much.
-
 - The throttle counts only requests with the token, so guesses at the token are not slowed. With a
   token of 256 random bits this does not matter; the post script only requires 32 characters.
 - A post that fails is in the journal only. The next run posts again, and the Admin page shows the

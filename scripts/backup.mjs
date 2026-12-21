@@ -128,7 +128,7 @@ Environment:
   CONFAB_HEALTH_TIMEOUT_SECONDS     Health wait after restart (default 60)
   CONFAB_DESTINATIONS               Backup destination IDs to upload to (default none)
   CONFAB_DEST_<ID>_*                Each destination's settings (see env/backup.env.example)
-  CONFAB_BACKUP_STATUS_TOKEN_FILE   Optional token file; posts status.json to the Workspace for Admins
+  CONFAB_BACKUP_STATUS_TOKEN_FILE   Optional token file; posts this run's status to the Workspace for Admins
   CONFAB_BACKUP_PING_URL            Optional URL pinged on success, <URL>/fail on failure
 
 By default the backup reads an online snapshot of /data (SQLite and the stored

@@ -47,8 +47,9 @@ Usage:
 
 Downloads the newest snapshot from destination <ID> (set in CONFAB_DESTINATIONS),
 checks it exactly as a restore does before it changes anything, removes it, and
-records the outcome under "drills" in status.json, and posts status.json to the
-Workspace when CONFAB_BACKUP_STATUS_TOKEN_FILE is set. Changes no live state.
+records the outcome under "drills" in status.json. When
+CONFAB_BACKUP_STATUS_TOKEN_FILE is set it also posts the outcome to the
+Workspace, whether or not status.json could be written. Changes no live state.
 
 Exit status: 0 passed; 75 gave way to a backup or restore that needed the lock
 (nothing recorded; run it again later); any other non-zero value failed.
