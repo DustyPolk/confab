@@ -89,6 +89,7 @@ import { copyToClipboard } from "./context-menu/menu-clipboard";
 import { buildChannelMenu } from "./context-menu/menus/channel";
 import { buildDirectMessageMenu } from "./context-menu/menus/dm";
 import { useContextMenuTargets } from "./context-menu/use-context-menu-targets";
+import { formatShortcut } from "./shortcuts";
 import { useTheme, type ThemePreference } from "./theme";
 
 interface AppShellProps {
@@ -160,13 +161,11 @@ function ThemeIcon({ preference, size = 16 }: { preference: ThemePreference; siz
 }
 
 /**
- * Modern Slack 3-column authenticated shell:
- * - Slim aubergine top bar with `⌘K` Quick Switcher trigger and reconnect status.
- * - Far-left icon rail (Workspace monogram, Home, DMs, Mentions, Channels, Admin,
- *   Theme toggle, and bottom-left Account Avatar popover).
- * - Collapsible Workspace sidebar (Workspace `<h1>`, Channels, Direct messages,
- *   and Admin links) that slides over as a drawer on mobile viewports (`<= 760px`).
- * - Rounded main Conversation / view canvas (`<main className="shell-main">`).
+ * Two-column authenticated shell:
+ * - Workspace sidebar: Workspace `<h1>`, Quick Switcher trigger, Message search, Mentions,
+ *   Channels, Direct messages, Admin links, and the Account and Theme footer. It slides over
+ *   as a drawer on mobile viewports (`<= 760px`), where a slim top bar opens it.
+ * - Main Conversation / view canvas (`<main className="shell-main">`).
  */
 /** How long a sidebar menu action error stays on screen before it clears itself. */
 const MENU_ERROR_VISIBLE_MS = 5000;
@@ -191,14 +190,12 @@ export function AppShell({
   const isMembersView = route.kind === "admin_members" && session.capabilities.manageMembers;
   const isInvitesView = route.kind === "admin_invites" && session.capabilities.manageInvites;
   const isWorkspaceView = route.kind === "admin_workspace" && session.capabilities.manageWorkspace;
-  const isAnyAdminView = isMembersView || isInvitesView || isWorkspaceView;
   const isMentionsView = route.kind === "mentions";
   const isSearchView = route.kind === "search";
   const searchQuery = route.kind === "search" ? route.query : "";
   const isDirectoryView = route.kind === "channel_directory";
   const isNewDmView = route.kind === "dm_new";
   const dmConversationId = route.kind === "dm" ? route.conversationId : null;
-  const isAnyDmView = isNewDmView || dmConversationId !== null;
   const channelSlug =
     route.kind === "home"
       ? generalChannel.slug
@@ -207,7 +204,6 @@ export function AppShell({
         : null;
   const isNamedChannelRoute = route.kind === "channel";
   const activeChannelSlug = channelSlug;
-  const isHomeSection = route.kind === "home" || route.kind === "channel";
 
   const initialThreadRootId =
     route.kind === "home" || route.kind === "channel" || route.kind === "dm"
@@ -720,13 +716,6 @@ export function AppShell({
     (total, conversation) => total + conversation.unreadMentionCount,
     0,
   );
-  const totalUnreadDms = directMessages.reduce(
-    (total, entry) => total + (entry.notificationPreference === "muted" ? 0 : entry.unreadCount),
-    0,
-  );
-  const dmRailHref =
-    directMessages.length > 0 ? dmConversationPath(directMessages[0]!.id) : DIRECT_MESSAGE_NEW_PATH;
-  const adminRailHref = adminLinks[0]?.path ?? ADMIN_MEMBERS_PATH;
 
   function navigateAndClose(path: string): void {
     setMobileNavOpen(false);
@@ -757,58 +746,33 @@ export function AppShell({
   const shell = (
     <div className="shell" data-realtime-status={realtime.status}>
       <header className="slack-topbar" role="banner">
-        <div className="slack-topbar-left">
-          <button
-            type="button"
-            className="slack-mobile-menu-btn"
-            data-testid="mobile-nav-toggle"
-            aria-label={mobileNavOpen ? "Close navigation" : "Open navigation"}
-            aria-expanded={mobileNavOpen}
-            onClick={() => setMobileNavOpen((open) => !open)}
-          >
-            <MenuIcon size={18} />
-          </button>
-          <span className="slack-topbar-workspace-mini">{workspace.name}</span>
-        </div>
-
         <button
           type="button"
-          className="slack-jump-trigger"
-          data-testid="quick-switcher-trigger"
-          aria-label={`Jump to a Channel, DM, or page in ${workspace.name}`}
-          onClick={() => {
-            setAccountMenuOpen(false);
-            setQuickSwitcherOpen(true);
-          }}
+          className="slack-mobile-menu-btn"
+          data-testid="mobile-nav-toggle"
+          aria-label={mobileNavOpen ? "Close navigation" : "Open navigation"}
+          aria-expanded={mobileNavOpen}
+          onClick={() => setMobileNavOpen((open) => !open)}
         >
-          <span className="slack-jump-trigger-label">
-            <SearchIcon size={14} />
-            <span>Search {workspace.name}</span>
-          </span>
-          <kbd className="slack-jump-kbd">⌘K</kbd>
+          <MenuIcon size={20} />
         </button>
-
-        <div className="slack-topbar-right">
-          {realtime.status === "reconnecting" ? (
-            <span className="realtime-status" role="status" data-testid="realtime-status">
-              Reconnecting…
-            </span>
-          ) : null}
-          <a
-            className={`slack-search-trigger${isSearchView ? " slack-search-trigger--active" : ""}`}
-            href={SEARCH_PATH}
-            data-testid="topbar-search-button"
-            aria-label="Search messages"
-            aria-current={isSearchView ? "page" : undefined}
-            title="Search messages (⇧⌘F)"
-            onClick={(event) => handleNavClick(event, SEARCH_PATH)}
-          >
-            <SearchIcon size={14} />
-            <span className="slack-search-trigger-text">Search</span>
-            <kbd className="slack-jump-kbd slack-search-kbd">⇧⌘F</kbd>
-          </a>
-        </div>
+        <span className="slack-topbar-workspace-mini">{workspace.name}</span>
+        <a
+          className="slack-mobile-menu-btn"
+          href={SEARCH_PATH}
+          aria-label="Search messages"
+          aria-current={isSearchView ? "page" : undefined}
+          onClick={(event) => handleNavClick(event, SEARCH_PATH)}
+        >
+          <SearchIcon size={18} />
+        </a>
       </header>
+
+      {realtime.status === "reconnecting" ? (
+        <span className="realtime-status" role="status" data-testid="realtime-status">
+          Reconnecting…
+        </span>
+      ) : null}
 
       {signOutError !== null ? (
         <div className="shell-alert alert alert--error" role="alert">
@@ -830,120 +794,19 @@ export function AppShell({
           className={`slack-nav-cluster${mobileNavOpen ? " slack-nav-cluster--open" : ""}`}
           data-testid="slack-nav-cluster"
         >
-          <div className="slack-rail" aria-label="Workspace rail">
-            <a
-              className="slack-workspace-badge"
-              href={HOME_PATH}
-              title={workspace.name}
-              aria-label={`${workspace.name} home`}
-              onClick={(event) => handleNavClick(event, HOME_PATH)}
-            >
-              {workspaceMonogram(workspace.name)}
-            </a>
-
-            <div className="slack-rail-nav">
-              <a
-                className={`slack-rail-item${isHomeSection ? " slack-rail-item--active" : ""}`}
-                href={HOME_PATH}
-                onClick={(event) => handleNavClick(event, HOME_PATH)}
-              >
-                <span className="slack-rail-icon">
-                  <HomeIcon size={19} />
-                </span>
-                <span className="slack-rail-label">Home</span>
-              </a>
-
-              <a
-                className={`slack-rail-item${isAnyDmView ? " slack-rail-item--active" : ""}`}
-                href={dmRailHref}
-                onClick={(event) => handleNavClick(event, dmRailHref)}
-              >
-                <span className="slack-rail-icon">
-                  <MessageSquareIcon size={19} />
-                  {totalUnreadDms > 0 ? (
-                    <span className="slack-rail-badge" aria-hidden="true">
-                      {formatUnreadBadgeCount(totalUnreadDms)}
-                    </span>
-                  ) : null}
-                </span>
-                <span className="slack-rail-label">DMs</span>
-              </a>
-
-              <a
-                className={`slack-rail-item${isMentionsView ? " slack-rail-item--active" : ""}`}
-                href={MENTIONS_PATH}
-                onClick={(event) => handleNavClick(event, MENTIONS_PATH)}
-              >
-                <span className="slack-rail-icon">
-                  <AtSignIcon size={19} />
-                  {totalUnreadMentions > 0 ? (
-                    <span className="slack-rail-badge" aria-hidden="true">
-                      {formatUnreadBadgeCount(totalUnreadMentions)}
-                    </span>
-                  ) : null}
-                </span>
-                <span className="slack-rail-label">Mentions</span>
-              </a>
-
-              <a
-                className={`slack-rail-item${isDirectoryView ? " slack-rail-item--active" : ""}`}
-                href={CHANNEL_DIRECTORY_PATH}
-                onClick={(event) => handleNavClick(event, CHANNEL_DIRECTORY_PATH)}
-              >
-                <span className="slack-rail-icon">
-                  <CompassIcon size={19} />
-                </span>
-                <span className="slack-rail-label">Channels</span>
-              </a>
-
-              {adminLinks.length > 0 ? (
-                <a
-                  className={`slack-rail-item${isAnyAdminView ? " slack-rail-item--active" : ""}`}
-                  href={adminRailHref}
-                  onClick={(event) => handleNavClick(event, adminRailHref)}
-                >
-                  <span className="slack-rail-icon">
-                    <ShieldIcon size={19} />
-                  </span>
-                  <span className="slack-rail-label">Admin</span>
-                </a>
-              ) : null}
-            </div>
-
-            <div className="slack-rail-spacer" />
-
-            <div className="slack-rail-footer">
-              <button
-                type="button"
-                className="slack-theme-btn"
-                data-testid="theme-toggle-button"
-                aria-label={`Theme: ${themeLabel(theme.preference)}. Click to switch.`}
-                title={`Theme: ${themeLabel(theme.preference)}`}
-                onClick={theme.cyclePreference}
-              >
-                <ThemeIcon preference={theme.preference} size={16} />
-              </button>
-
-              <button
-                ref={accountButtonRef}
-                type="button"
-                className="slack-account-trigger"
-                data-testid="account-menu-trigger"
-                aria-haspopup="menu"
-                aria-expanded={accountMenuOpen}
-                aria-label={`Account menu for ${user.displayName} (@${user.handle})`}
-                title={`${user.displayName} (@${user.handle}) · ${roleLabel}`}
-                onClick={() => setAccountMenuOpen((open) => !open)}
-              >
-                <UserAvatar avatar={user.avatar} size="md" testId="avatar-initials" />
-              </button>
-            </div>
-          </div>
-
           <aside className="slack-sidebar" aria-label="Workspace sidebar" {...sidebarMenuTargets}>
             <div className="slack-sidebar-header">
               <h1 className="slack-workspace-title" title={workspace.name}>
-                {workspace.name}
+                <a
+                  className="slack-workspace-link"
+                  href={HOME_PATH}
+                  onClick={(event) => handleNavClick(event, HOME_PATH)}
+                >
+                  <span className="slack-workspace-badge" aria-hidden="true">
+                    {workspaceMonogram(workspace.name)}
+                  </span>
+                  <span className="slack-workspace-name">{workspace.name}</span>
+                </a>
               </h1>
               <a
                 className="slack-compose-btn"
@@ -952,11 +815,45 @@ export function AppShell({
                 title="New direct message"
                 onClick={(event) => handleNavClick(event, DIRECT_MESSAGE_NEW_PATH)}
               >
-                <ComposeIcon size={16} />
+                <ComposeIcon size={17} />
               </a>
             </div>
 
             <div className="slack-sidebar-scroll">
+              <div className="sidebar-tools">
+                <button
+                  type="button"
+                  className="slack-jump-trigger"
+                  data-testid="quick-switcher-trigger"
+                  aria-label={`Jump to a Channel, DM, or page in ${workspace.name}`}
+                  onClick={() => {
+                    setAccountMenuOpen(false);
+                    setMobileNavOpen(false);
+                    setQuickSwitcherOpen(true);
+                  }}
+                >
+                  <span>Jump to…</span>
+                  <kbd className="slack-jump-kbd">{formatShortcut(["mod"], "K")}</kbd>
+                </button>
+
+                <div className={`channel-item${isSearchView ? " channel-item--active" : ""}`}>
+                  <a
+                    className="channel-link"
+                    href={SEARCH_PATH}
+                    data-testid="topbar-search-button"
+                    aria-label="Search messages"
+                    aria-current={isSearchView ? "page" : undefined}
+                    title={`Search messages (${formatShortcut(["mod", "shift"], "F")})`}
+                    onClick={(event) => handleNavClick(event, SEARCH_PATH)}
+                  >
+                    <span className="channel-link-icon">
+                      <SearchIcon size={15} />
+                    </span>
+                    <span className="channel-link-label">Search</span>
+                  </a>
+                </div>
+              </div>
+
               <nav className="sidebar-section" aria-label="Mentions">
                 <ul className="channel-list">
                   <li
@@ -1001,15 +898,6 @@ export function AppShell({
                       <span>Channels</span>
                     </button>
                   </h2>
-                  <a
-                    className="sidebar-section-action"
-                    href={CHANNEL_DIRECTORY_PATH}
-                    aria-label="Browse or create Channels"
-                    title="Browse or create Channels"
-                    onClick={(event) => handleNavClick(event, CHANNEL_DIRECTORY_PATH)}
-                  >
-                    <PlusIcon size={15} />
-                  </a>
                 </div>
 
                 {channelsExpanded ? (
@@ -1161,15 +1049,6 @@ export function AppShell({
                       <span>Direct messages</span>
                     </button>
                   </h2>
-                  <a
-                    className="sidebar-section-action"
-                    href={DIRECT_MESSAGE_NEW_PATH}
-                    aria-label="Start a new direct message"
-                    title="New message"
-                    onClick={(event) => handleNavClick(event, DIRECT_MESSAGE_NEW_PATH)}
-                  >
-                    <PlusIcon size={15} />
-                  </a>
                 </div>
 
                 {dmsExpanded ? (
@@ -1308,6 +1187,34 @@ export function AppShell({
                   ) : null}
                 </nav>
               ) : null}
+            </div>
+
+            <div className="slack-sidebar-footer">
+              <button
+                ref={accountButtonRef}
+                type="button"
+                className="slack-account-trigger"
+                data-testid="account-menu-trigger"
+                aria-haspopup="menu"
+                aria-expanded={accountMenuOpen}
+                aria-label={`Account menu for ${user.displayName} (@${user.handle})`}
+                title={`${user.displayName} (@${user.handle}) · ${roleLabel}`}
+                onClick={() => setAccountMenuOpen((open) => !open)}
+              >
+                <UserAvatar avatar={user.avatar} size="sm" testId="avatar-initials" />
+                <span className="slack-account-trigger-name">{user.displayName}</span>
+              </button>
+
+              <button
+                type="button"
+                className="slack-theme-btn"
+                data-testid="theme-toggle-button"
+                aria-label={`Theme: ${themeLabel(theme.preference)}. Click to switch.`}
+                title={`Theme: ${themeLabel(theme.preference)}`}
+                onClick={theme.cyclePreference}
+              >
+                <ThemeIcon preference={theme.preference} size={16} />
+              </button>
             </div>
           </aside>
         </div>

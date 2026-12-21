@@ -18,6 +18,7 @@ import {
   UsersIcon,
 } from "./Icons";
 import { UserAvatar } from "./UserAvatar";
+import { formatShortcut } from "./shortcuts";
 import { useUserIdentity } from "./user-identity";
 import {
   ADMIN_INVITES_PATH,
@@ -150,7 +151,7 @@ export function QuickSwitcher({
         path: SEARCH_PATH,
         title: "Search messages",
         searchText: "search messages find files attachments",
-        meta: "Full-text Search (⇧⌘F)",
+        meta: `Full-text Search (${formatShortcut(["mod", "shift"], "F")})`,
         icon: "search",
       },
       {
@@ -404,7 +405,7 @@ export function QuickSwitcher({
 
         <div className="quick-switcher-footer">
           <span>↑↓ Navigate · Enter Open · Esc Close</span>
-          <span>⌘K</span>
+          <span>{formatShortcut(["mod"], "K")}</span>
         </div>
       </div>
     </div>

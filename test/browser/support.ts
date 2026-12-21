@@ -130,7 +130,7 @@ export async function expectSignedInIdentity(
   }
 }
 
-/** Opens the Account menu popover from the bottom-left rail Avatar. */
+/** Opens the Account menu popover from the sidebar footer. */
 export async function openAccountMenu(page: Page): Promise<Locator> {
   await ensureMobileNavOpen(page);
   const menu = page.getByTestId("account-menu");

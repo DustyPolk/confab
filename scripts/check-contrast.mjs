@@ -76,6 +76,10 @@ const pairs = [
   ["--sidebar-text", "--sidebar-bg", 4.5, both],
   ["--sidebar-text-bright", "--sidebar-bg", 4.5, both],
   ["--sidebar-text-muted", "--sidebar-bg", 4.5, both],
+  ["--sidebar-active-text", "--sidebar-active-bg", 4.5, both],
+  ["--chrome-warn-text", "--chrome-warn-bg", 4.5, both],
+  ["--chrome-error-text", "--chrome-error-bg", 4.5, both],
+  ["--mention-text", "--bg", 4.5, both],
   // Non-text: focus indicators and input borders need 3:1.
   ["--focus-on-chrome", "--chrome-bg", 3, both],
   ["--focus-on-chrome", "--sidebar-bg", 3, both],

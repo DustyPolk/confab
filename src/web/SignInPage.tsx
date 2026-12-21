@@ -134,7 +134,6 @@ export function SignInPage({
 
       <main className="auth-card auth-card--narrow">
         <header className="auth-card-header">
-          <p className="eyebrow">Welcome back</p>
           <h1>Sign in</h1>
           <p className="auth-intro">
             Sign in with the email and password for your Confab account.
@@ -228,8 +227,6 @@ export function SignInPage({
           )}
         </p>
       </main>
-
-      <p className="auth-footer">Confab</p>
     </div>
   );
 }
