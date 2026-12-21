@@ -15,6 +15,12 @@ import { pollUntil } from "./poll";
 
 const DEFAULT_STARTUP_TIMEOUT_MS = 15_000;
 const DEFAULT_STOP_TIMEOUT_MS = 10_000;
+/**
+ * workerd drains open connections on SIGTERM, so a browser page or WebSocket
+ * that is still open holds it for the whole stop timeout. When stop() deletes
+ * the data directory anyway, there is nothing to flush and no reason to wait.
+ */
+const DISCARDED_DATA_STOP_TIMEOUT_MS = 500;
 const DEFAULT_HEALTH_PATH = "/api/health";
 const STARTUP_ATTEMPTS = 3;
 
@@ -39,6 +45,7 @@ export interface StartAppOptions {
    */
   dataDir?: string;
   startupTimeoutMs?: number;
+  /** Wait between SIGTERM and SIGKILL. Short by default when stop() deletes the data directory. */
   stopTimeoutMs?: number;
   /** Keep the temporary directory after stop() for debugging. */
   keepDataDir?: boolean;
@@ -229,8 +236,11 @@ async function startAppOnce(options: StartAppOptions): Promise<RunningApp> {
   await ensureBuilt();
 
   const startupTimeoutMs = options.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS;
-  const stopTimeoutMs = options.stopTimeoutMs ?? DEFAULT_STOP_TIMEOUT_MS;
   const ownsDataDir = options.dataDir === undefined;
+  const discardsData = ownsDataDir && options.keepDataDir !== true;
+  const stopTimeoutMs =
+    options.stopTimeoutMs ??
+    (discardsData ? DISCARDED_DATA_STOP_TIMEOUT_MS : DEFAULT_STOP_TIMEOUT_MS);
   const tempDir = await mkdtemp(path.join(tmpdir(), "confab-app-"));
   const dataDir = ownsDataDir ? path.join(tempDir, "data") : path.resolve(options.dataDir ?? "");
   const envFile = path.join(tempDir, "app.env");

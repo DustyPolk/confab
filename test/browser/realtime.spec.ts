@@ -636,6 +636,9 @@ test("propagates live Display name and Avatar changes across open tabs and teamm
       await waitForRealtimeConnected(page);
       await waitForRealtimeConnected(bobTab1);
       await waitForRealtimeConnected(bobTab2);
+      // Bob acts only in Tab 1. Chromium slows rendering in a background tab,
+      // which makes every click there wait for seconds.
+      await bobTab1.bringToFront();
 
       // Admin opens the Channel Members panel before Bob edits anything so we prove in-place updates.
       const membersPanel = await openChannelMembers(page);
