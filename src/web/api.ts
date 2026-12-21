@@ -95,7 +95,8 @@ function errorFromResponseText(status: number, text: string): ApiRequestError {
   return new ApiRequestError(status, code, message, fields);
 }
 
-async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {
+/** Same-origin JSON request. Throws `ApiRequestError` for every failure. */
+export async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
   headers.set("Accept", "application/json");
   if (init.body !== undefined && !headers.has("content-type")) {

@@ -202,12 +202,13 @@ export function AppShell({
   const channelSlug =
     route.kind === "home"
       ? generalChannel.slug
-      : route.kind === "channel"
+      : route.kind === "channel" || route.kind === "channel_projects"
         ? route.slug
         : null;
-  const isNamedChannelRoute = route.kind === "channel";
+  const isProjectsRoute = route.kind === "channel_projects";
+  const isNamedChannelRoute = route.kind === "channel" || isProjectsRoute;
   const activeChannelSlug = channelSlug;
-  const isHomeSection = route.kind === "home" || route.kind === "channel";
+  const isHomeSection = route.kind === "home" || isNamedChannelRoute;
 
   const initialThreadRootId =
     route.kind === "home" || route.kind === "channel" || route.kind === "dm"
@@ -474,14 +475,16 @@ export function AppShell({
     sidebarStore.clearLiveThreadReplies(activeConversationId);
   }, [sidebarStore, activeConversationId, initialThreadRootId]);
 
+  // A Channel's Projects hide its Messages, so new ones there must still alert.
+  const visibleConversationId = isProjectsRoute ? null : activeConversationId;
   const alertRefs = useRef({
     currentUserId: session.user.id,
-    activeConversationId,
+    activeConversationId: visibleConversationId,
     onNavigate,
   });
   alertRefs.current = {
     currentUserId: session.user.id,
-    activeConversationId,
+    activeConversationId: visibleConversationId,
     onNavigate,
   };
 
@@ -1380,6 +1383,7 @@ export function AppShell({
               key={channelSlug ?? generalChannel.slug}
               session={session}
               slug={channelSlug ?? generalChannel.slug}
+              projectsRoute={route.kind === "channel_projects" ? route : null}
               conversations={conversations}
               conversationsError={conversationsError}
               onRefreshConversations={refreshConversations}
