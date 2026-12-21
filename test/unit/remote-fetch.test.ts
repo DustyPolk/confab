@@ -19,7 +19,8 @@ const logger = { info: (m: string) => logLines.push(m), warn: (m: string) => log
 
 const manifest = sampleManifest();
 const manifestText = JSON.stringify(manifest, null, 2);
-const manifestBytes = Buffer.byteLength(manifestText);
+/** What a real manifest.json is on disk: the dump drops its trailing newline. */
+const manifestBytes = Buffer.byteLength(manifestText) + 1;
 
 function destination(): Destination {
   const parsed = parseDestinations(
@@ -57,7 +58,7 @@ function writeGoodTree(restoreDir: string, text = manifestText) {
   const root = path.join(restoreDir, "snapshot");
   fs.mkdirSync(path.join(root, "data"), { recursive: true });
   fs.mkdirSync(path.join(root, "config"), { recursive: true });
-  fs.writeFileSync(path.join(root, "manifest.json"), text);
+  fs.writeFileSync(path.join(root, "manifest.json"), `${text}\n`);
 }
 
 function harness(replies: Record<string, Reply> = {}, { free = 10 ** 12, signal = null as AbortSignal | null, clock = { now: 1_000_000 } } = {}) {
@@ -140,7 +141,7 @@ describe("withFetchedSnapshot", () => {
     expect(h.calls.map((call) => call.verb)).toEqual(["cat", "snapshots", "dump", "ls", "restore"]);
     expect(h.calls.find((call) => call.verb === "snapshots")!.args.slice(-2)).toEqual(["--tag", `confab,confab-id:${ID}`]);
     expect(h.calls.map((call) => call.mountRestore)).toEqual([false, false, false, false, true]);
-    expect(seen!.manifestText).toBe(manifestText);
+    expect(seen!.manifestText).toBe(`${manifestText}\n`);
     expect(seen!.stagingExisted).toBe(true);
     expect(stagingLeft()).toEqual([]);
   });
@@ -246,6 +247,12 @@ describe("withFetchedSnapshot", () => {
       expect(calls).toEqual(["cat", "snapshots", "dump", "ls"]);
       expect(stagingLeft()).toEqual([]);
     }
+  });
+
+  it("takes the manifest file's own size from the listing, since the dump drops its line ending, and still checks every other file", async () => {
+    const crlf = goodListing().map((line) => line.replace(`"size":${manifestBytes}`, `"size":${manifestBytes + 6}`));
+    const accepted = await fetchWith({ ls: { lines: crlf }, restore: { effect: (dir) => writeGoodTree(dir, manifestText) } });
+    expect(accepted.result).toMatchObject({ ok: true });
   });
 
   it("treats a restic download that exits non-zero as a failure, though files were written, and removes them", async () => {

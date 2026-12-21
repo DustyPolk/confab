@@ -149,7 +149,8 @@ export async function withFetchedSnapshot(
         `The manifest in ${destination.id} is not a valid ${id} manifest; nothing was downloaded:\n- ${printableProblems(validation.problems).join("\n- ")}`,
       );
     }
-    const manifestBytes = Buffer.byteLength(dump.value);
+    // The dump drops the file's trailing newline.
+    const manifestBytes = Buffer.byteLength(dump.value) + 1;
     const expected = expectedSnapshotFiles(manifest, manifestBytes);
 
     const needed = requiredBytes(expected);
@@ -165,7 +166,9 @@ export async function withFetchedSnapshot(
 
     const listing = await step(resticCommands.list(destination, { resticSnapshot, maxEntries: expected.length + LISTING_SLACK }));
     if (!listing.ok) return failed(listing);
-    const compared = compareSnapshotListing(expected, listing.value);
+    // The dump drops the file's trailing newline, so the manifest's own size comes from the listing; the staged copy is checked byte for byte below.
+    const listedManifest = listing.value.files.find((file) => file.path === "/snapshot/manifest.json");
+    const compared = compareSnapshotListing(expectedSnapshotFiles(manifest, listedManifest?.size ?? -1), listing.value);
     if (!compared.ok) {
       return refuse("listing_mismatch", `The snapshot in ${destination.id} does not match its manifest (${compared.problems.join(", ")}); nothing was downloaded.`);
     }
