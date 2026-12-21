@@ -308,7 +308,9 @@ describe("takeOverDeadDrillLock", () => {
     const liveText = fs.readFileSync(lockFile(), "utf8");
     const liveIno = fs.statSync(lockFile()).ino;
     // Another file, another text; the same inode (reused) with another text; the same text in another file.
-    for (const stale of [judged, { ...judged, ino: liveIno }, { ...judged, text: liveText }]) {
+    // The inode is set, not taken from the removed file: some file systems hand the same one straight out again.
+    const other = liveIno + 1;
+    for (const stale of [{ ...judged, ino: other }, { ...judged, ino: liveIno }, { ...judged, ino: other, text: liveText }]) {
       expect(ops.takeOverDeadDrillLock(lockFile(), stale, quiet)).toBe(true);
       expect(fs.readFileSync(lockFile(), "utf8")).toBe(liveText);
       expect(sentinels()).toEqual([]);
