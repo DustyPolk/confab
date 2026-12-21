@@ -2677,6 +2677,12 @@ async function run() {
   );
   note(`pinned image ${IMAGE} = ${image.id} (workerd 1.20261214.1)`);
   assert(ops.imageInfo(WORKERD_IMAGE) !== null, `pinned base image ${WORKERD_IMAGE} is not present locally`);
+  if (ops.imageInfo(CADDY_IMAGE) === null) {
+    // A clean host (a CI runner) has only what the build pulled.
+    note(`pulling ${CADDY_IMAGE}`);
+    const pulled = runDocker(["pull", CADDY_IMAGE], { timeoutMs: 600_000, allowFailure: true });
+    assert(pulled.status === 0, `docker pull ${CADDY_IMAGE} failed:\n${truncate(`${pulled.stdout}\n${pulled.stderr}`)}`);
+  }
   assert(ops.imageInfo(CADDY_IMAGE) !== null, `pinned image ${CADDY_IMAGE} is not present locally`);
 
   const up = compose(["up", "-d", "--no-build"], { allowFailure: true, timeoutMs: 180_000 });
