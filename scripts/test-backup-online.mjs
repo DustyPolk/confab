@@ -382,7 +382,7 @@ async function runLoadPhase(writer) {
     assert(manifest.capture.mode === "online", `round ${round + 1}: the snapshot's capture mode is ${manifest.capture.mode}`);
     const status = readStatus();
     assert(status.local.mode === "online" && (status.local.onlineFallback ?? null) === null, `round ${round + 1}: status.json local ${JSON.stringify(status.local)}`);
-    assert(!run.output().includes("workerd maintenance window"), `round ${round + 1}: the run stopped workerd`);
+    assert(!run.output().includes("workerd maintenance window") && !run.output().includes("restarted after the backup failure"), `round ${round + 1}: the run stopped or restarted workerd:\n${truncate(run.output())}`);
     snapshots.push({ id: idOf(round), wallMs: exit.endedAt - exit.startedAt, copyElapsedMs: manifest.capture.copyElapsedMs, files: manifest.data.fileCount, bytes: manifest.data.totalBytes, objects: manifest.capture.objects });
     note(`round ${round + 1}: ${idOf(round)} online in ${((exit.endedAt - exit.startedAt) / 1000).toFixed(1)} s (copy ${manifest.capture.copyElapsedMs} ms, ${manifest.data.fileCount} files, ${manifest.data.totalBytes} bytes, ${manifest.capture.objects.required} required objects)`);
     await assertNothingLeftBehind(`round ${round + 1}`, { sameWorkerd: workerd });

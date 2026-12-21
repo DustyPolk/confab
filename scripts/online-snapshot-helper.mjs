@@ -377,18 +377,26 @@ function listTree(root) {
 }
 
 export function runChecks(file) {
-  const database = new DatabaseSync(file, { readOnly: true });
+  const name = show(path.basename(file));
+  let database;
   try {
+    database = new DatabaseSync(file, { readOnly: true });
     const integrity = queryRows(database, "PRAGMA integrity_check").map((row) => String(row.integrity_check));
     if (integrity.length !== 1 || integrity[0] !== "ok") {
-      throw new OnlineFailure("online_check_failed", `PRAGMA integrity_check failed on the copy of ${show(path.basename(file))}: ${show(integrity.slice(0, 3).join("; "))}.`);
+      throw new OnlineFailure("online_check_failed", `PRAGMA integrity_check failed on the copy of ${name}: ${show(integrity.slice(0, 3).join("; "))}.`);
     }
     const violations = queryRows(database, "PRAGMA foreign_key_check");
     if (violations.length > 0) {
-      throw new OnlineFailure("online_check_failed", `PRAGMA foreign_key_check reports ${violations.length} violation(s) in the copy of ${show(path.basename(file))}.`);
+      throw new OnlineFailure("online_check_failed", `PRAGMA foreign_key_check reports ${violations.length} violation(s) in the copy of ${name}.`);
     }
+  } catch (error) {
+    if (error instanceof OnlineFailure) {
+      throw error;
+    }
+    // A copy SQLite cannot read is a failed check, not a doubt about the environment.
+    throw new OnlineFailure("online_check_failed", `The copy of ${name} could not be checked: ${show(error instanceof Error ? error.message : error)}.`);
   } finally {
-    database.close();
+    database?.close();
   }
 }
 

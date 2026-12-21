@@ -178,6 +178,14 @@ describe("a snapshot of databases a writer still holds open", () => {
     expect(failureOf(() => takeOnlineSnapshot(options())).code).toBe("online_impossible");
   });
 
+  it("refuses a layout it does not recognise: objects on disk and none named as expected", () => {
+    fixture.writer.exec("INSERT INTO attachments VALUES ('att1', 'k1', 1, '2026-06-01T00:00:00.000Z', NULL)");
+    fs.writeFileSync(path.join(fixture.data, R2_DIR, "objects", "some-other-name"), "{}");
+    const failure = failureOf(() => takeOnlineSnapshot(options()));
+    expect(failure.code).toBe("online_impossible");
+    expect(failure.message).toMatch(/layout may have changed/);
+  });
+
   it("fails when the metadata names a blob of another size", () => {
     fixture.writer.exec("INSERT INTO attachments VALUES ('att1', 'k1', 1, '2026-06-01T00:00:00.000Z', NULL)");
     putObject(fixture.data, "k1", Buffer.from("12345"));
@@ -335,6 +343,27 @@ describe("the checks on every snapshot", () => {
     const database = new DatabaseSync(file);
     database.exec("PRAGMA foreign_keys = OFF; CREATE TABLE p (id INTEGER PRIMARY KEY); CREATE TABLE c (p INTEGER REFERENCES p(id)); INSERT INTO c VALUES (7)");
     database.close();
+    try {
+      runChecks(file);
+      throw new Error("expected a failure");
+    } catch (error) {
+      expect(error).toBeInstanceOf(OnlineFailure);
+      expect((error as OnlineFailure).code).toBe("online_check_failed");
+    }
+  });
+
+  it("fails on a database whose pages are damaged, as a failed check", () => {
+    const file = path.join(fixture.root, "damaged.sqlite");
+    const database = new DatabaseSync(file);
+    database.exec("CREATE TABLE t (x TEXT); CREATE INDEX t_x ON t(x)");
+    const insert = database.prepare("INSERT INTO t VALUES (?)");
+    for (let row = 0; row < 3000; row += 1) {
+      insert.run(`row ${row} ${"x".repeat(60)}`);
+    }
+    database.close();
+    const bytes = fs.readFileSync(file);
+    bytes.fill(0xab, 8192, 8192 + 4096);
+    fs.writeFileSync(file, bytes);
     try {
       runChecks(file);
       throw new Error("expected a failure");
