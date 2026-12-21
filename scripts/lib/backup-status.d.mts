@@ -56,6 +56,8 @@ export function recordDrillRun(input: {
   failureCode?: string | null;
   snapshotId?: string | null;
 }): BackupStatus | null;
+export const RUN_PROBLEM_HINTS: Readonly<Record<RunProblemCode, string>>;
+export function formatStatus(status: BackupStatus, now: number): string;
 export function pingUrlFor(base: string, outcome: "ok" | "failed"): string;
 
 export function localFailureCode(error: unknown, options: { committed: boolean }): FailureCode;

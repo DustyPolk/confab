@@ -4,10 +4,12 @@
 // shell that reads and writes the file is scripts/lib/backup-run.mjs. Shape:
 // docs/deployment.md, "Backup destinations".
 import {
+  FAILURE_CODES,
   MAX_STATUS_DESTINATIONS,
   ONLINE_FAILURE_CODES,
-  FAILURE_CODES,
+  STALE_AFTER_MS,
   STATUS_SCHEMA_VERSION,
+  attemptedInLatestRun,
 } from "../../src/shared/backup-status.ts";
 
 export * from "../../src/shared/backup-status.ts";
@@ -43,6 +45,12 @@ export const FAILURE_HINTS = Object.freeze({
   reference_missing: "a file the database says exists is not on disk, so the online snapshot was refused: the journal names the Attachment or Avatar; see docs/deployment.md, \"Online backups\"",
   online_check_failed: "the database copy failed PRAGMA integrity_check or foreign_key_check (the live database may be damaged), or the staging tree did not match the helper's report: the journal says which; see docs/deployment.md, \"Online backups\"",
   unknown: "see the journal",
+});
+
+/** What the operator should do about each problem that belongs to the whole run. */
+export const RUN_PROBLEM_HINTS = Object.freeze({
+  ping_url_invalid: "CONFAB_BACKUP_PING_URL is not a usable URL, so no ping was sent: the journal says what it must be",
+  settings_invalid: "a backup setting is not valid: the journal names the variable; a destination listed as not attempted did not run",
 });
 
 /**
@@ -169,6 +177,56 @@ export function recordDrillRun({ previous, now, id, outcome, failureCode = null,
     .sort(([, a], [, b]) => b.lastRunAt.localeCompare(a.lastRunAt))
     .slice(0, MAX_STATUS_DESTINATIONS);
   return { ...previous, drills: Object.fromEntries(drills) };
+}
+
+/** status.json as lines an operator can read; `now` is in milliseconds. */
+export function formatStatus(status, now) {
+  const age = (iso) => {
+    const minutes = Math.max(0, Math.floor((now - Date.parse(iso)) / 60_000));
+    const [value, unit] = minutes < 60 ? [minutes, "min"] : minutes < 48 * 60 ? [Math.floor(minutes / 60), "h"] : [Math.floor(minutes / 1440), "days"];
+    return `${iso} (${value} ${unit} ago)`;
+  };
+  const why = (code) => `${code}: ${FAILURE_HINTS[code]}`;
+  const target = (name, entry, extra) => [
+    "",
+    `${name}: ${attemptedInLatestRun(status, entry) ? "" : "NOT ATTEMPTED in the latest run; its last attempt: "}${entry.lastOutcome === "ok" ? "ok" : `FAILED, ${why(entry.failureCode)}`}`,
+    `  last attempt:  ${age(entry.lastAttemptAt)}`,
+    `  last success:  ${entry.lastSuccessAt === null ? "never" : `${age(entry.lastSuccessAt)}, ${entry.snapshotId ?? "no snapshot id"}${entry.bytes === null ? "" : `, ${entry.bytes} bytes`}`}`,
+    ...extra,
+  ];
+  const { local } = status;
+  const stale = local.lastSuccessAt === null || now - Date.parse(local.lastSuccessAt) > STALE_AFTER_MS;
+  const lines = [`Last backup run: ${age(status.updatedAt)}`];
+  for (const problem of status.run.problems) {
+    lines.push(`Problem with the run, ${problem}: ${RUN_PROBLEM_HINTS[problem]}`);
+  }
+  if (stale) {
+    lines.push(`WARNING: no local backup has succeeded in the last ${STALE_AFTER_MS / 3_600_000} hours.`);
+  }
+  lines.push(
+    ...target("Local snapshot", local, [
+      ...(local.mode === null ? [] : [`  method:        ${local.mode}${local.outageMs === null ? "" : `, chat stopped for ${local.outageMs} ms`}`]),
+      ...(local.onlineFallback === null ? [] : [`  fallback:      not taken online, ${why(local.onlineFallback)}`]),
+    ]),
+  );
+  const ids = [...new Set([...Object.keys(status.destinations), ...Object.keys(status.drills ?? {})])];
+  for (const id of ids) {
+    const entry = status.destinations[id];
+    const drill = status.drills?.[id];
+    const drillLines =
+      drill === undefined
+        ? []
+        : [
+            `  restore drill: ${drill.lastOutcome === "ok" ? "passed" : `FAILED, ${why(drill.failureCode)}`} at ${age(drill.lastRunAt)}`,
+            `  drill passed:  ${drill.lastPassedAt === null ? "never" : `${age(drill.lastPassedAt)}, ${drill.lastPassedSnapshotId}`}`,
+          ];
+    lines.push(
+      ...(entry === undefined
+        ? ["", `Destination ${id}: no upload recorded`, ...drillLines]
+        : target(`Destination ${id}`, entry, [`  verified:      ${entry.lastVerifiedAt === null ? "never" : age(entry.lastVerifiedAt)}`, ...drillLines])),
+    );
+  }
+  return `${lines.join("\n")}\n`;
 }
 
 /** The URL for a dead-man's-switch ping: the base on success, `<base>/fail` on failure. */
