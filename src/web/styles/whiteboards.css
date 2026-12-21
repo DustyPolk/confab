@@ -82,3 +82,13 @@
     display: none;
   }
 }
+
+/* Touch screens have no precise pointer, so these controls get a finger-sized area. */
+@media (hover: none) {
+  .whiteboard-head .project-back,
+  .whiteboard-head .button--icon {
+    justify-content: center;
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
