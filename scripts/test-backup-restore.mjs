@@ -1357,7 +1357,7 @@ async function runRetentionPhase() {
   for (const snapshot of discovery.snapshots) {
     const manifest = snapshot.manifest;
     assert(manifest.image.app.id === container.state.imageId, `${snapshot.id}: image id mismatch`);
-    assert(manifest.image.pinned.workerd === "1.20261214.1", `${snapshot.id}: unexpected workerd ${manifest.image.pinned.workerd}`);
+    assert(manifest.image.pinned.workerd === "1.20261217.1", `${snapshot.id}: unexpected workerd ${manifest.image.pinned.workerd}`);
     assert(manifest.image.pinned.caddy === "2.11.9", `${snapshot.id}: unexpected caddy ${manifest.image.pinned.caddy}`);
     assert(manifest.worker.name === "confab" && manifest.worker.sqliteDir === "confab-Workspace", `${snapshot.id}: wrong Worker layout`);
     assert(manifest.config.files.some((file) => file.name === "compose"), `${snapshot.id}: compose config missing`);
@@ -3534,10 +3534,10 @@ async function run() {
   const image = ops.imageInfo(IMAGE);
   assert(image !== null && image.id !== null, `production image ${IMAGE} not found locally`);
   assert(
-    image.labels?.["org.confab.workerd-version"] === "1.20261214.1",
-    `production image workerd label is ${JSON.stringify(image.labels?.["org.confab.workerd-version"])}; expected 1.20261214.1`,
+    image.labels?.["org.confab.workerd-version"] === "1.20261217.1",
+    `production image workerd label is ${JSON.stringify(image.labels?.["org.confab.workerd-version"])}; expected 1.20261217.1`,
   );
-  note(`pinned image ${IMAGE} = ${image.id} (workerd 1.20261214.1)`);
+  note(`pinned image ${IMAGE} = ${image.id} (workerd 1.20261217.1)`);
   // A clean host (a CI runner) has neither: BuildKit builds from a base image without storing it.
   for (const pinned of [WORKERD_IMAGE, CADDY_IMAGE]) {
     if (ops.imageInfo(pinned) === null) {
