@@ -5,11 +5,13 @@ import {
   completeFirstRunSetup,
   createChannel,
   joinViaInvite,
+  sendDirectMessage,
   sendMessage,
   sendReply,
   uniquePassword,
 } from "../harness";
 import {
+  clickMessageAction,
   monitorPage,
   openChannelMembers,
   signInThroughUi,
@@ -273,4 +275,153 @@ test("pins and unpins Messages live, enforces right-pane mutual exclusion, jumps
       },
     },
   );
+});
+
+test("shows a pinned Message's new text when it is edited while the Pins load", async ({
+  page,
+}) => {
+  await withApp(async (app) => {
+    const email = "pin-edit@example.test";
+    const password = uniquePassword("pin-edit");
+    const setup = await completeFirstRunSetup(app, {
+      workspaceName: "Pin Edit Workspace",
+      email,
+      handle: "pin-edit",
+      displayName: "Pin Editor",
+      password,
+    });
+    expect(setup.response.status).toBe(201);
+    const generalId = setup.response.json<AuthSessionResponse>().generalChannel.id;
+    const { message } = await sendMessage(setup.client, generalId, { body: "Old pinned text" });
+    expect(
+      (
+        await setup.client.post(`/api/conversations/${generalId}/pins`, {
+          json: { messageId: message.id },
+        })
+      ).status,
+    ).toBe(201);
+
+    // The server answers before the edit, and the answer reaches the page after it.
+    let answered = (): void => {};
+    const pinsAnswered = new Promise<void>((resolve) => (answered = resolve));
+    let release = (): void => {};
+    const released = new Promise<void>((resolve) => (release = resolve));
+    await page.route(`**/api/conversations/${generalId}/pins`, async (route) => {
+      const response = await route.fetch();
+      answered();
+      await released;
+      await route.fulfill({ response });
+    });
+
+    await signInThroughUi(page, app, email, password);
+    await waitForRealtimeConnected(page);
+    await pinsAnswered;
+    await expect(page.locator(`.message-item[data-message-id="${message.id}"]`)).toContainText(
+      "Old pinned text",
+    );
+    const edited = await setup.client.patch(`/api/messages/${message.id}`, {
+      json: { body: "New pinned text" },
+    });
+    expect(edited.status).toBe(200);
+    await expect(page.locator(`.message-item[data-message-id="${message.id}"]`)).toContainText(
+      "New pinned text",
+    );
+    release();
+
+    await page.getByTestId("conversation-pins-toggle").click();
+    await expect(page.getByTestId("pin-item")).toHaveCount(1);
+    await expect(page.getByTestId("pin-item")).toContainText("New pinned text");
+  });
+});
+
+test("follows Pins in a DM live", async ({ page }) => {
+  await withApp(async (app) => {
+    const email = "dm-pins@example.test";
+    const password = uniquePassword("dm-pins");
+    const setup = await completeFirstRunSetup(app, {
+      workspaceName: "DM Pins Workspace",
+      email,
+      handle: "dm-pins",
+      displayName: "DM Pinner",
+      password,
+    });
+    expect(setup.response.status).toBe(201);
+    const alice = await joinViaInvite(app, setup.client, {
+      email: "dm-pins-alice@example.test",
+      handle: "dm-pins-alice",
+      displayName: "Alice Pins",
+    });
+    const { message } = await sendDirectMessage(
+      alice.client,
+      setup.response.json<AuthSessionResponse>().user.id,
+      { body: "Pin me in the DM" },
+    );
+    const pinsPath = `/api/conversations/${message.conversationId}/pins`;
+
+    await signInThroughUi(page, app, email, password);
+    await waitForRealtimeConnected(page);
+    await page
+      .getByRole("navigation", { name: "Direct messages" })
+      .getByRole("link", { name: /Alice Pins/ })
+      .click();
+    await expect(page.locator(`.message-item[data-message-id="${message.id}"]`)).toBeVisible();
+    await expect(page.getByTestId("conversation-pins-count")).toHaveCount(0);
+
+    expect((await alice.client.post(pinsPath, { json: { messageId: message.id } })).status).toBe(
+      201,
+    );
+    await expect(page.getByTestId("conversation-pins-count")).toHaveText("1");
+    await page.getByTestId("conversation-pins-toggle").click();
+    await expect(page.getByTestId("pin-item")).toContainText("Pin me in the DM");
+
+    expect((await alice.client.delete(`${pinsPath}/${message.id}`)).status).toBe(200);
+    await expect(page.getByTestId("pin-item")).toHaveCount(0);
+    await expect(page.getByTestId("conversation-pins-count")).toHaveCount(0);
+  });
+});
+
+test("shows a Message as pinned at once while the Pins load, and why the Pins are refused", async ({
+  page,
+}) => {
+  await withApp(async (app) => {
+    const email = "pin-early@example.test";
+    const password = uniquePassword("pin-early");
+    const setup = await completeFirstRunSetup(app, {
+      workspaceName: "Pin Early Workspace",
+      email,
+      handle: "pin-early",
+      displayName: "Early Pinner",
+      password,
+    });
+    expect(setup.response.status).toBe(201);
+    const generalId = setup.response.json<AuthSessionResponse>().generalChannel.id;
+    const { message } = await sendMessage(setup.client, generalId, { body: "Pin me early" });
+
+    let release = (): void => {};
+    const released = new Promise<void>((resolve) => (release = resolve));
+    await page.route(`**/api/conversations/${generalId}/pins`, async (route) => {
+      if (route.request().method() !== "GET") {
+        await route.fallback();
+        return;
+      }
+      await released;
+      await route.fulfill({
+        status: 403,
+        json: { error: { code: "forbidden", message: "You cannot see these Pins." } },
+      });
+    });
+
+    await signInThroughUi(page, app, email, password);
+    await waitForRealtimeConnected(page);
+    const item = page.locator(`.message-item[data-message-id="${message.id}"]`);
+    await clickMessageAction(item, item.getByRole("button", { name: "Pin message" }));
+    await expect(page.getByTestId("conversation-pins-count")).toHaveText("1");
+    await expect(item.getByRole("button", { name: "Unpin message" })).toBeAttached();
+
+    release();
+    await page.getByTestId("conversation-pins-toggle").click();
+    await expect(page.getByTestId("conversation-pins-panel").getByRole("alert")).toHaveText(
+      "You cannot see these Pins.",
+    );
+  });
 });

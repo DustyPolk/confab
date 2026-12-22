@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 
+import type { AuthSessionResponse } from "../../src/shared/api";
 import {
   acceptPasswordReset,
   completeFirstRunSetup,
@@ -9,11 +10,13 @@ import {
   uniquePassword,
 } from "../harness";
 import {
+  controlRealtime,
   openAccountMenu,
   expectSignedInIdentity,
   horizontalOverflow,
   monitorPage,
   signInThroughUi,
+  waitForRealtimeConnected,
   withApp,
 } from "./support";
 
@@ -720,5 +723,123 @@ test("renders Admin Members, MemberPicker, Workspace settings, and reset pages w
     expect(monitor.externalRequests).toEqual([]);
     expect(monitor.failedRequests).toEqual([]);
     expect(monitor.consoleErrors).toEqual([]);
+  });
+});
+
+test("the Member picker and the Members list recover after a failed load and a reconnect without losing the Admin's work", async ({
+  page,
+}) => {
+  await withApp(async (app) => {
+    const email = "members-live@example.test";
+    const password = uniquePassword("members-live");
+    const setup = await completeFirstRunSetup(app, {
+      workspaceName: "Members Live Workspace",
+      email,
+      handle: "members-live",
+      displayName: "Live Admin",
+      password,
+    });
+    expect(setup.response.status).toBe(201);
+    await joinViaInvite(app, setup.client, {
+      email: "live-bob@example.test",
+      handle: "live-bob",
+      displayName: "Live Bob",
+    });
+
+    const realtime = await controlRealtime(page);
+    let failing = true;
+    let refused = 0;
+    await page.route(/\/api\/(admin\/)?members$/, async (route) => {
+      if (!failing) {
+        await route.fallback();
+        return;
+      }
+      refused += 1;
+      await route.fulfill({
+        status: 500,
+        json: { error: { code: "internal", message: "Members are resting." } },
+      });
+    });
+
+    await signInThroughUi(page, app, email, password);
+    await page.goto(`${app.baseUrl}/admin/members`);
+    await waitForRealtimeConnected(page);
+    const pickerForm = page.locator(".member-reset-form");
+    const list = page.getByRole("region", { name: "All Members" });
+    const picker = page.getByRole("combobox", { name: "Find a Member" });
+
+    // A failed first load says so and can be tried again.
+    await expect(pickerForm.getByRole("alert")).toHaveText("Members are resting.");
+    await expect(list.getByRole("alert")).toHaveText("Members are resting.");
+    failing = false;
+    await pickerForm.getByRole("button", { name: "Try again" }).click();
+    await list.getByRole("button", { name: "Try again" }).click();
+    await expect(list.getByText("live-bob@example.test")).toBeVisible();
+
+    // A refresh keeps the typed text, and brings a Member who joined meanwhile.
+    await picker.fill("live-c");
+    await expect(page.getByText("No active Members match your search.")).toBeVisible();
+    await joinViaInvite(app, setup.client, {
+      email: "live-carol@example.test",
+      handle: "live-carol",
+      displayName: "Live Carol",
+    });
+    await realtime.reconnect();
+    await expect(page.getByRole("option", { name: /Live Carol/ })).toBeVisible();
+    await expect(picker).toHaveValue("live-c");
+    await expect(list.getByText("live-carol@example.test")).toBeVisible();
+    await page.getByRole("option", { name: /Live Carol/ }).click();
+
+    // A failed refresh keeps the last lists, the selection, and says nothing.
+    failing = true;
+    refused = 0;
+    await realtime.reconnect();
+    await expect.poll(() => refused).toBeGreaterThanOrEqual(2);
+    await expect(page.getByTestId("reset-member-picker-selected")).toContainText("Live Carol");
+    await expect(list.getByText("live-carol@example.test")).toBeVisible();
+    await picker.press("ArrowDown");
+    await expect(page.getByRole("option", { name: /Live Bob/ })).toBeVisible();
+    await expect(page.getByRole("alert")).toHaveCount(0);
+  });
+});
+
+test("an Admin who loses the Admin role has the session refreshed when the Members list is refused", async ({
+  page,
+}) => {
+  await withApp(async (app) => {
+    const setup = await completeFirstRunSetup(app, {
+      workspaceName: "Lost Role Workspace",
+      email: "lost-role-owner@example.test",
+      handle: "lost-role-owner",
+      displayName: "Role Owner",
+      password: uniquePassword("lost-role-owner"),
+    });
+    expect(setup.response.status).toBe(201);
+    const second = await joinViaInvite(app, setup.client, {
+      email: "lost-role@example.test",
+      handle: "lost-role",
+      displayName: "Second Admin",
+    });
+    const memberPath = `/api/admin/members/${second.response.json<AuthSessionResponse>().user.id}`;
+    expect((await setup.client.patch(memberPath, { json: { role: "admin" } })).status).toBe(200);
+
+    let failing = true;
+    await page.route("**/api/admin/members", async (route) => {
+      if (failing) {
+        await route.abort();
+        return;
+      }
+      await route.fallback();
+    });
+    await signInThroughUi(page, app, second.email, second.password);
+    await page.goto(`${app.baseUrl}/admin/members`);
+    const list = page.getByRole("region", { name: "All Members" });
+    await expect(list.getByRole("alert")).toBeVisible();
+
+    expect((await setup.client.patch(memberPath, { json: { role: "member" } })).status).toBe(200);
+    failing = false;
+    await list.getByRole("button", { name: "Try again" }).click();
+    await expect(list).toHaveCount(0);
+    await expect(page.getByRole("combobox", { name: "Find a Member" })).toHaveCount(0);
   });
 });
