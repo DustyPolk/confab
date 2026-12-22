@@ -67,7 +67,9 @@ import type {
   SignInFormValues,
 } from "../shared/validation";
 
+import { deviceCopy } from "./device-copy";
 import { takeOpeningAnswer } from "./opening-answers";
+import { waitForHold } from "./request-hold";
 import {
   ApiRequestError,
   type FetchMessagesTransportOptions,
@@ -101,12 +103,24 @@ function errorFromResponseText(status: number, text: string): ApiRequestError {
   return new ApiRequestError(status, code, message, fields);
 }
 
-/** Same-origin JSON request. Throws `ApiRequestError` for every failure. */
+/**
+ * Same-origin JSON request, once the server has said who is signed in. Throws
+ * `ApiRequestError` for every failure.
+ */
 export async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const held = waitForHold(init.method ?? "GET", init.signal);
+  if (held !== null) {
+    await held;
+  }
   const answer = init.method === "GET" ? takeOpeningAnswer(path) : undefined;
   if (answer !== undefined) {
     return answer as T;
   }
+  return requestJsonNow<T>(path, init);
+}
+
+/** For what has to be asked before anyone is known to be signed in. */
+export async function requestJsonNow<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
   headers.set("Accept", "application/json");
   if (init.body !== undefined && !headers.has("content-type")) {
@@ -145,6 +159,7 @@ export async function requestJson<T>(path: string, init: RequestInit = {}): Prom
       "The server returned an unexpected response.",
     );
   }
+  deviceCopy.serverAnswered();
   return payload as T;
 }
 
@@ -157,10 +172,13 @@ export function submitSetup(values: SetupFormValues): Promise<AuthSessionRespons
 }
 
 /** POST /api/auth/login — signs in with email and password and starts a fresh session. */
-export function signIn(values: SignInFormValues): Promise<AuthSessionResponse> {
+export function signIn(
+  values: SignInFormValues,
+  options: { keepsDeviceCopy: boolean },
+): Promise<AuthSessionResponse> {
   return requestJson<AuthSessionResponse>("/api/auth/login", {
     method: "POST",
-    body: JSON.stringify(values),
+    body: JSON.stringify({ ...values, ...options }),
   });
 }
 
@@ -178,7 +196,7 @@ export async function requestPasswordReset(email: string): Promise<void> {
 
 /** POST /api/auth/logout — revokes the current session and clears the cookie. */
 export function signOut(): Promise<LogoutResponse> {
-  return requestJson<LogoutResponse>("/api/auth/logout", { method: "POST" });
+  return requestJsonNow<LogoutResponse>("/api/auth/logout", { method: "POST" });
 }
 
 /** GET /api/auth/sessions — where the signed-in Member is signed in. */
@@ -206,6 +224,7 @@ export async function uploadAvatar(
   image: Blob,
   contentType: string,
 ): Promise<AuthSessionResponse> {
+  await waitForHold("PUT");
   const response = await fetch("/api/auth/me/avatar", {
     method: "PUT",
     credentials: "same-origin",
@@ -822,8 +841,11 @@ export interface UploadAttachmentOptions {
  * bytes are the request body, `Content-Type` is the file media type, and
  * `X-Confab-Filename` carries the percent-encoded original filename.
  */
-export function uploadAttachment(options: UploadAttachmentOptions): Promise<UploadAttachmentResponse> {
+export async function uploadAttachment(
+  options: UploadAttachmentOptions,
+): Promise<UploadAttachmentResponse> {
   const { file, onProgress, signal } = options;
+  await waitForHold("POST", signal);
   return new Promise((resolve, reject) => {
     if (signal?.aborted === true) {
       reject(new ApiRequestError(0, "upload_aborted", "Upload cancelled."));

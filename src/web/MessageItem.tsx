@@ -5,6 +5,7 @@ import { formatUnreadReplyCount } from "../shared/read-state";
 import { formatThreadReplyCount } from "../shared/threads";
 import { validateMessageComposition } from "../shared/validation";
 import { ApiRequestError } from "./api";
+import { useConnection } from "./connection";
 import { onMessageCommand, type MessageCommand } from "./context-menu/message-commands";
 import { resolveMessageCapabilities } from "./message-capabilities";
 import {
@@ -247,7 +248,9 @@ export const MessageItem = memo(function MessageItem({
   const canDelete = capabilities.canDelete && !editing;
   const canReplyInBar = capabilities.canReplyInThread;
   const canPin = capabilities.canPin;
+  const { serverReached } = useConnection();
   const showHoverBar =
+    serverReached &&
     !isTombstone &&
     !editing &&
     !confirmingDelete &&
@@ -736,7 +739,7 @@ export const MessageItem = memo(function MessageItem({
             <button
               className="button button--ghost"
               type="button"
-              disabled={retryDisabled || onRetry === undefined}
+              disabled={retryDisabled || !serverReached || onRetry === undefined}
               onClick={() => {
                 onRetry?.(entry);
               }}
@@ -786,13 +789,13 @@ export const MessageItem = memo(function MessageItem({
           <ReactionBar
             message={sentMessage}
             controller={reactions}
-            disabled={deleting}
+            disabled={deleting || !serverReached}
             containerRef={itemRef}
           />
         ) : null}
 
         {canOpenThread && (replyCount > 0 || isTombstone) ? (
-          <div className="message-thread-bar" onClick={openThread}>
+          <div className="message-thread-bar" inert={!serverReached} onClick={openThread}>
             {replyCount > 0 ? (
               <>
                 {lastReplyAuthor !== null ? (

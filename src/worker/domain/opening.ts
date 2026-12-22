@@ -27,7 +27,7 @@ export interface OpenConfabInput {
   route: AppRoute;
 }
 
-export interface OpenConfabResult extends Omit<OpenedConfab, "mark" | "session"> {
+export interface OpenConfabResult extends Omit<OpenedConfab, "mark" | "session" | "keepsDeviceCopy"> {
   session: AuthenticatedSession;
   adminReset: AdminResetNotice | null;
 }

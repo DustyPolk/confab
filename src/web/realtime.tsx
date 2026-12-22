@@ -20,6 +20,7 @@ import {
   type RealtimeEvent,
 } from "../shared/realtime";
 import { createBrowserWebTransport, fetchSession } from "./api";
+import { deviceCopy } from "./device-copy";
 import { dropOpeningAnswers } from "./opening-answers";
 import type {
   RealtimeConnectionStatus,
@@ -74,8 +75,8 @@ export function useWebTransport(): WebTransportPort {
 }
 
 export interface RealtimeProviderProps {
-  /** The mark of the answer that opened Confab. */
-  openedMark: string;
+  /** The mark of the answer that opened Confab. Null until it arrives: nothing connects before. */
+  openedMark: string | null;
   /** Called with the refreshed session after a reconnect (rolling cookie renewed). */
   onSessionRefreshed: (session: AuthSessionResponse) => void;
   /** Called when the session is revoked, the Membership is deactivated, or re-auth fails. */
@@ -128,6 +129,8 @@ export function RealtimeProvider({
   const callbacksRef = useRef({ onSessionRefreshed, onSignedOut });
   callbacksRef.current = { onSessionRefreshed, onSignedOut };
   const openedMarkRef = useRef(openedMark);
+  openedMarkRef.current = openedMark;
+  const isOpened = openedMark !== null;
 
   const subscribe = useCallback((listener: (event: RealtimeEvent) => void): (() => void) => {
     listenersRef.current.add(listener);
@@ -144,6 +147,9 @@ export function RealtimeProvider({
   }, []);
 
   useEffect(() => {
+    if (!isOpened) {
+      return;
+    }
     let disposed = false;
     let socket: WebSocket | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -252,7 +258,7 @@ export function RealtimeProvider({
         // Later connections refresh whatever is on screen, so only the first needs the mark.
         const path = openedBefore
           ? REALTIME_PATH
-          : `${REALTIME_PATH}?${OPENED_QUERY_PARAM}=${encodeURIComponent(openedMarkRef.current)}`;
+          : `${REALTIME_PATH}?${OPENED_QUERY_PARAM}=${encodeURIComponent(openedMarkRef.current ?? "")}`;
         ws = new WebSocket(buildRealtimeUrl(window.location, path));
       } catch {
         scheduleReconnect();
@@ -305,6 +311,7 @@ export function RealtimeProvider({
           void refreshAfterReconnect();
           return;
         }
+        deviceCopy.serverAnswered();
         // Who is online changes none of what the opening answer holds.
         if (parsed.type !== "presence.snapshot" && parsed.type !== "presence.updated") {
           dropOpeningAnswers();
@@ -359,7 +366,7 @@ export function RealtimeProvider({
         }
       }
     };
-  }, []);
+  }, [isOpened]);
 
   const realtimePort = useMemo<WebRealtimePort>(
     () => ({ subscribe, onReconnect }),

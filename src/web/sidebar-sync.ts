@@ -38,10 +38,14 @@ export interface SidebarSyncSnapshot {
   readonly conversations: ConversationSummary[] | null;
   readonly alertUnreadCount: number;
   readonly error: string | null;
+  /** When the server was asked for the list; null while it comes from the Device copy. */
+  readonly refreshedAt: number | null;
 }
 
 export interface CreateSidebarSyncOptions {
   transport: WebTransportPort;
+  /** The list to show until the first load succeeds. */
+  saved?: readonly ConversationSummary[] | null;
   /** Acting Member's User ID, used to exclude own Replies/Mentions from live `"all"` alert counts. */
   currentUserId?: string;
   /** Called when a sidebar fetch receives HTTP 401. */
@@ -88,14 +92,21 @@ export function createSidebarSyncStore(options: CreateSidebarSyncOptions): Sideb
   let currentUserId = options.currentUserId;
   let onSignedOut = options.onSignedOut;
 
-  let conversations: ConversationSummary[] | null = null;
+  let conversations: ConversationSummary[] | null =
+    options.saved == null ? null : [...options.saved];
+  let refreshedAt: number | null = null;
   let error: string | null = null;
   let alertUnreadCount = 0;
   const threadUnreadByConversation = new Map<string, Map<string, TrackedThreadUnread>>();
   // Tracks live non-participated Replies by others in `"all"` Conversations:
   // conversationId -> rootMessageId -> Map<messageId, sequence>.
   const liveAllThreadRepliesByConversation = new Map<string, Map<string, Map<string, number>>>();
-  let snapshot: SidebarSyncSnapshot = { conversations, alertUnreadCount, error };
+  let snapshot: SidebarSyncSnapshot = {
+    conversations,
+    alertUnreadCount: computeAlertUnreadCount(conversations, new Map(), new Map()),
+    error,
+    refreshedAt,
+  };
 
   let connected = false;
   let requestSeq = 0;
@@ -132,12 +143,13 @@ export function createSidebarSyncStore(options: CreateSidebarSyncOptions): Sideb
     if (
       snapshot.conversations === conversations &&
       snapshot.alertUnreadCount === nextAlertUnreadCount &&
-      snapshot.error === error
+      snapshot.error === error &&
+      snapshot.refreshedAt === refreshedAt
     ) {
       return;
     }
     alertUnreadCount = nextAlertUnreadCount;
-    snapshot = { conversations, alertUnreadCount, error };
+    snapshot = { conversations, alertUnreadCount, error, refreshedAt };
     for (const listener of [...listeners]) {
       listener();
     }
@@ -298,6 +310,7 @@ export function createSidebarSyncStore(options: CreateSidebarSyncOptions): Sideb
   async function loadConversations(signal?: AbortSignal): Promise<ConversationSummary[] | null> {
     const seq = ++requestSeq;
     const cursor = eventSeq;
+    const askedAt = Date.now();
     inFlightLoads += 1;
     try {
       const result = await transport.fetchConversations(signal);
@@ -318,6 +331,7 @@ export function createSidebarSyncStore(options: CreateSidebarSyncOptions): Sideb
         }
       }
       conversations = replayed.conversations;
+      refreshedAt = askedAt;
       pruneTrackedThreads(conversations);
       error = null;
       publish();
@@ -524,7 +538,7 @@ export function createSidebarSyncStore(options: CreateSidebarSyncOptions): Sideb
     connected = true;
     unsubscribeEvents = transport.realtime.subscribe(handleRealtimeEvent);
     unsubscribeReconnect = transport.realtime.onReconnect(handleReconnect);
-    if (conversations === null) {
+    if (refreshedAt === null) {
       initialAbortController = new AbortController();
       void loadConversations(initialAbortController.signal);
     }

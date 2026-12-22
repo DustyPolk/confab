@@ -103,10 +103,13 @@ async function openChannel(page: Page, app: RunningApp, slug: string): Promise<v
 }
 
 /** Lets the work a journey leaves behind finish, so that it isn't part of the next time. */
-async function settle(page: Page): Promise<void> {
+async function settle(page: Page, quietMs = 400): Promise<void> {
   await waitForRealtimeConnected(page);
-  await page.waitForTimeout(400);
+  await page.waitForTimeout(quietMs);
 }
+
+/** After opening: until the Device copy is saved too, which the next opening shows. */
+const settleOpening = (page: Page): Promise<void> => settle(page, 1_200);
 
 async function timeJourneys(
   page: Page,
@@ -127,7 +130,7 @@ async function timeJourneys(
   for (let i = 0; i < SAMPLES.reopen; i += 1) {
     await openChannel(page, app, "one");
     samples.reopen.push(await page.evaluate((text) => window.__speed.messageShown(text), newestMessage("one")));
-    await settle(page);
+    await settleOpening(page);
   }
 
   // The first round opens each Channel for the first time, so it doesn't count.
@@ -252,7 +255,7 @@ test("the journeys in docs/performance.md stay within their limits", async ({ pa
       const open = (): Promise<void> => openChannel(page, app, "one");
       await open();
       await page.evaluate((text) => window.__speed.messageShown(text), newestMessage("one"));
-      await settle(page);
+      await settleOpening(page);
       const reopen = await countRequests(page, cdp, app, newestMessage("one"), open);
       await page.evaluate(([to, text]) => window.__speed.switchTo(to, text), ["two", newestMessage("two")] as const);
       await settle(page);

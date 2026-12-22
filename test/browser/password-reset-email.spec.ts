@@ -175,6 +175,8 @@ test("the form works from the keyboard alone and reports a badly typed address w
     await page.keyboard.press("Tab");
     await expect(page.getByLabel("Password")).toBeFocused();
     await page.keyboard.press("Tab");
+    await expect(page.getByLabel("Don't keep Messages on this device")).toBeFocused();
+    await page.keyboard.press("Tab");
     await expect(page.getByRole("button", { name: "Sign in" })).toBeFocused();
     await page.keyboard.press("Tab");
     await expect(page.getByRole("link", { name: "Forgot password?" })).toBeFocused();

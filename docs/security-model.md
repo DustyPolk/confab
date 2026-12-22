@@ -42,13 +42,14 @@ rule, and new code must keep it.
 | S10 | Nothing a person writes or uploads runs as code. No raw HTML, no inline scripts, and uploads are served in a sandbox. | `test/browser/security-xss.spec.ts`, `test/integration/browser-surface-security.test.ts` | |
 | S11 | The browser loads nothing from other hosts. The server contacts only the operator's mail host and known push services, and only when turned on. | `test/browser/smoke.spec.ts`, `test/integration/push.test.ts`, `test/unit/mail-config.test.ts` | |
 | S12 | Logs hold a fixed set of fields: never Message text, passwords, cookies, or tokens. The one exception is the first-run setup token, while setup is open. | `test/unit/logging.test.ts`, `test/integration/logging.test.ts` | |
-| S13 | A device keeps only what the [Device copy](#the-device-copy) section allows, and wipes it when that section says. | | `.scratch/speed-and-security/issues/07-open-from-the-device-copy.md` |
+| S13 | A device keeps only what the [Device copy](#the-device-copy) section allows, and wipes it when that section says. | `test/browser/device-copy.spec.ts`, `test/integration/opening.test.ts`, `test/unit/opened-conversations.test.ts` | |
 | S14 | Production containers run without root, with no spare privileges, with memory and process limits, from images pinned by digest. | `test/unit/container-hardening.test.ts` | `.scratch/speed-and-security/issues/05-tighten-the-production-containers.md` |
 
 ## The Device copy
 
-Not built yet. When it is, these limits are part of rule S13. [ADR-0012](adr/0012-recent-messages-kept-on-the-device.md)
-says why it exists.
+Confab shows it at once on opening, while it asks the server. These limits are part of rule S13, and
+`src/web/device-copy.ts` is the only code that reads, writes, or wipes it.
+[ADR-0012](adr/0012-recent-messages-kept-on-the-device.md) says why it exists.
 
 - **Kept:** the sidebar, people's names, and the newest 50 Messages of each of the 30 most recently
   opened Conversations, private Channels and DMs included.
@@ -58,8 +59,18 @@ says why it exists.
   the server last answered.
 - **One Conversation is wiped** when the Member loses access to it, or 7 days after the server last
   refreshed it. That also bounds how long a deleted Message can stay on a device that missed the deletion.
-- **Nothing is kept** when the Member chose "Don't keep Messages on this device" at sign-in.
+- **Nothing is kept** when the Member chose "Don't keep Messages on this device" at sign-in. The
+  server remembers that choice with the session.
 - **It is only for display.** The server still checks every request. Nothing in the copy grants access.
+- **Several tabs share one copy.** Wiping it changes its key, and a tab can write only under the key it
+  read before it asked the server who is signed in. So no tab writes back what another one wiped.
+- **Nothing is sent for the wrong Member.** Until the server says who is signed in, every other request
+  waits. If someone else is, those requests are never sent.
+- **A sign-out without a connection** also has to end the session on the server. The device remembers
+  that, shows only the sign-in page until then, and tells the server as soon as it can be reached.
+
+Separately, the service worker keeps the files of the web app itself, which hold nothing about anyone.
+It uses them only when the server can't be reached.
 
 It may show before the server answers. So someone who was just removed can briefly see Messages
 already on their device, and keeps seeing them while it is offline, for at most 7 days.
@@ -67,7 +78,7 @@ already on their device, and keeps seeing them while it is offline, for at most 
 ## What an open tab keeps in memory
 
 A tab keeps the 30 Conversations opened last, so that going back to one shows it at once. This is for
-display only, like the Device copy, and nothing of it is written to the device. A Conversation is
+display only. The newest Messages of each go into the Device copy, within its limits. A Conversation is
 dropped as soon as the tab learns that the Member lost access: from the realtime event, from the
 Conversation list after a lost connection, or from a refused request. Signing out drops everything.
 `test/unit/opened-conversations.test.ts` and `test/browser/opened-conversations.spec.ts` check this.

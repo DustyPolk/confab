@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 
-import type { AdminResetNotice, AdminResetNoticeResponse, AuthSessionResponse } from "../shared/api";
+import type { AdminResetNotice, AdminResetNoticeResponse } from "../shared/api";
 import type { RealtimeEvent } from "../shared/realtime";
 import { ApiRequestError, cancelAdminReset, fetchAdminResetNotice } from "./api";
 import { useLiveResource } from "./use-live-resource";
@@ -11,9 +11,6 @@ const applyEvent = (
   event: RealtimeEvent,
 ): AdminResetNoticeResponse => (event.type === "admin-reset.updated" ? event.payload : value);
 
-/** Sessions whose own notice was shown already. It is old when the screen opens on one again. */
-const shownFrom = new WeakSet<AuthSessionResponse>();
-
 const onAccessLost = async (): Promise<void> => {};
 
 /**
@@ -22,22 +19,12 @@ const onAccessLost = async (): Promise<void> => {};
  * whoever holds the link can take over the account.
  */
 export function AdminResetWarning({
-  session,
   onSignedOut,
 }: {
-  session: AuthSessionResponse;
   onSignedOut: () => void;
 }): React.JSX.Element | null {
-  // The session that opened Confab brought the notice along. Later loads request it.
-  const [load] = useState(() => async (signal: AbortSignal): Promise<AdminResetNoticeResponse> => {
-    if (session.adminReset === undefined || shownFrom.has(session)) {
-      return fetchAdminResetNotice(signal);
-    }
-    shownFrom.add(session);
-    return { reset: session.adminReset };
-  });
   const { value, change } = useLiveResource(
-    load,
+    fetchAdminResetNotice,
     applyEvent,
     { onSignedOut, onAccessLost },
     { keepContent: true },

@@ -62,6 +62,8 @@ export interface AuthenticatedSession {
   sessionId: string;
   /** When the session began, which bounds how long its cookie may last. */
   sessionCreatedAt: string;
+  /** False when the Member chose at sign-in that nothing is kept on the device. */
+  keepsDeviceCopy: boolean;
   /** Whether this authentication check rolled `last_used_at` and `expires_at` forward. */
   rolled: boolean;
 }
@@ -208,6 +210,7 @@ interface ActiveSessionRecord {
   readonly sessionId: string;
   readonly createdAt: string;
   readonly lastUsedAt: string;
+  readonly keepsDeviceCopy: boolean;
   readonly identity: SessionIdentity;
 }
 
@@ -229,8 +232,9 @@ function readActiveSession(
       last_used_at: string;
       expires_at: string;
       revoked_at: string | null;
+      keeps_device_copy: number;
     }>(
-      "SELECT id AS session_id, user_id, created_at, last_used_at, expires_at, revoked_at FROM sessions WHERE token_hash = ?",
+      "SELECT id AS session_id, user_id, created_at, last_used_at, expires_at, revoked_at, keeps_device_copy FROM sessions WHERE token_hash = ?",
       tokenHash,
     )
     .toArray();
@@ -249,6 +253,7 @@ function readActiveSession(
     sessionId: session.session_id,
     createdAt: session.created_at,
     lastUsedAt: session.last_used_at,
+    keepsDeviceCopy: session.keeps_device_copy === 1,
     identity,
   };
 }
@@ -307,6 +312,7 @@ export function authenticateSession(
     identity: active.identity,
     sessionId: active.sessionId,
     sessionCreatedAt: active.createdAt,
+    keepsDeviceCopy: active.keepsDeviceCopy,
     rolled,
   };
 }
@@ -420,6 +426,7 @@ export function authenticateRealtimeUpgrade(
       identity: active.identity,
       sessionId: active.sessionId,
       sessionCreatedAt: active.createdAt,
+      keepsDeviceCopy: active.keepsDeviceCopy,
       rolled,
     },
     stateChanged: true,
@@ -431,6 +438,8 @@ export interface NewSessionRecord {
   readonly userId: string;
   readonly tokenHash: string;
   readonly device: SessionDevice;
+  /** Only the sign-in page offers to keep nothing on the device. Defaults to true. */
+  readonly keepsDeviceCopy?: boolean;
 }
 
 /** Stores a session that begins at `nowMs`. The only place a session row is created. */
@@ -438,8 +447,9 @@ export function insertSession(sql: DomainSqlStorage, session: NewSessionRecord, 
   const now = new Date(nowMs).toISOString();
   sql.exec(
     `INSERT INTO sessions
-       (id, user_id, token_hash, created_at, last_used_at, expires_at, revoked_at, browser, system)
-     VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
+       (id, user_id, token_hash, created_at, last_used_at, expires_at, revoked_at, browser, system,
+        keeps_device_copy)
+     VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)`,
     session.sessionId,
     session.userId,
     session.tokenHash,
@@ -448,6 +458,7 @@ export function insertSession(sql: DomainSqlStorage, session: NewSessionRecord, 
     computeSessionExpiry(nowMs),
     session.device.browser,
     session.device.system,
+    session.keepsDeviceCopy === false ? 0 : 1,
   );
 }
 
@@ -557,6 +568,7 @@ export interface CompleteSignInInput {
   previousSessionTokenHash: string | null;
   /** Browser and system names for the Member's list of signed-in devices. */
   device: SessionDevice;
+  keepsDeviceCopy?: boolean;
 }
 
 export type CompleteSignInResult =
@@ -620,6 +632,7 @@ export function completeSignIn(
       userId: input.userId,
       tokenHash: input.sessionTokenHash,
       device: input.device,
+      keepsDeviceCopy: input.keepsDeviceCopy,
     },
     nowMs,
   );
@@ -905,6 +918,7 @@ export interface CompletePasswordChangeInput {
   newSessionTokenHash: string;
   /** Browser and system names for the Member's list of signed-in devices. */
   device: SessionDevice;
+  keepsDeviceCopy?: boolean;
 }
 
 export type CompletePasswordChangeResult =
@@ -958,6 +972,7 @@ export function completePasswordChange(
       userId: input.userId,
       tokenHash: input.newSessionTokenHash,
       device: input.device,
+      keepsDeviceCopy: input.keepsDeviceCopy,
     },
     nowMs,
   );

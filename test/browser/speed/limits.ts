@@ -30,6 +30,6 @@ export const TIME_LIMITS: Record<Device, Record<Journey, TimeLimit>> = {
 
 /** Exact, because they don't depend on how fast the machine is. */
 export const COUNT_LIMITS: Record<"reopen" | "switch", { requests: number; steps: number }> = {
-  reopen: { requests: 2, steps: 1 },
+  reopen: { requests: 2, steps: 0 },
   switch: { requests: 0, steps: 0 },
 };

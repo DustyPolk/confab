@@ -7,6 +7,7 @@ import type {
   ConversationSummary,
   NotificationPreferenceLevel,
 } from "../shared/api";
+import { LoadingNote, NeedsServer, useConnection } from "./connection";
 import {
   ApiRequestError,
   fetchChannels,
@@ -97,6 +98,7 @@ export function ChannelPage({
   onNavigate,
   onSignedOut,
 }: ChannelPageProps): React.JSX.Element {
+  const { serverReached } = useConnection();
   const { resolveUser } = useUserIdentity();
   const [directory, setDirectory] = useState<ChannelSummary[] | null>(null);
   const [directoryError, setDirectoryError] = useState<string | null>(null);
@@ -390,6 +392,7 @@ export function ChannelPage({
                 <button
                   type="button"
                   className="channel-topic-edit-btn"
+                  inert={!serverReached}
                   data-testid="edit-channel-topic-button"
                   aria-label={hasTopic ? "Edit channel topic" : "Add channel topic"}
                   title={hasTopic ? "Edit channel topic" : "Add channel topic"}
@@ -402,7 +405,7 @@ export function ChannelPage({
             </div>
           </div>
 
-          <div className="conversation-header-actions">
+          <div className="conversation-header-actions" inert={!serverReached}>
             <NotificationPreferencePicker
               conversationId={joinedChannel.id}
               level={notificationPreference}
@@ -495,38 +498,44 @@ export function ChannelPage({
         />
 
         {contentRoute?.kind === "channel_projects" ? (
-          <ChannelProjects
-            list={projectList}
-            channel={joinedChannel}
-            session={session}
-            members={members}
-            route={contentRoute}
-            onNavigate={onNavigate}
-            onSignedOut={onSignedOut}
-            onAccessLost={handleAccessLost}
-          />
+          <NeedsServer>
+            <ChannelProjects
+              list={projectList}
+              channel={joinedChannel}
+              session={session}
+              members={members}
+              route={contentRoute}
+              onNavigate={onNavigate}
+              onSignedOut={onSignedOut}
+              onAccessLost={handleAccessLost}
+            />
+          </NeedsServer>
         ) : contentRoute?.kind === "channel_notes" ? (
-          <ChannelNotes
-            list={noteList}
-            channel={joinedChannel}
-            session={session}
-            members={members}
-            noteId={contentRoute.noteId}
-            onNavigate={onNavigate}
-            onSignedOut={onSignedOut}
-            onAccessLost={handleAccessLost}
-          />
+          <NeedsServer>
+            <ChannelNotes
+              list={noteList}
+              channel={joinedChannel}
+              session={session}
+              members={members}
+              noteId={contentRoute.noteId}
+              onNavigate={onNavigate}
+              onSignedOut={onSignedOut}
+              onAccessLost={handleAccessLost}
+            />
+          </NeedsServer>
         ) : contentRoute?.kind === "channel_whiteboards" ? (
-          <ChannelWhiteboards
-            list={whiteboardList}
-            channel={joinedChannel}
-            session={session}
-            members={members}
-            whiteboardId={contentRoute.whiteboardId}
-            onNavigate={onNavigate}
-            onSignedOut={onSignedOut}
-            onAccessLost={handleAccessLost}
-          />
+          <NeedsServer>
+            <ChannelWhiteboards
+              list={whiteboardList}
+              channel={joinedChannel}
+              session={session}
+              members={members}
+              whiteboardId={contentRoute.whiteboardId}
+              onNavigate={onNavigate}
+              onSignedOut={onSignedOut}
+              onAccessLost={handleAccessLost}
+            />
+          </NeedsServer>
         ) : (
           <ConversationTimeline
             target={{ kind: "conversation", conversationId: joinedChannel.id }}
@@ -620,9 +629,7 @@ export function ChannelPage({
       return (
         <div className="channel-view">
           <div className="conversation-empty">
-            <p className="muted" role="status">
-              Loading Channel…
-            </p>
+            <LoadingNote>Loading Channel…</LoadingNote>
           </div>
         </div>
       );
@@ -661,9 +668,7 @@ export function ChannelPage({
     return (
       <div className="channel-view">
         <div className="conversation-empty">
-          <p className="muted" role="status">
-            Loading Channel…
-          </p>
+          <LoadingNote>Loading Channel…</LoadingNote>
         </div>
       </div>
     );

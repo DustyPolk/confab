@@ -153,7 +153,7 @@ describe("createSidebarSyncStore", () => {
       },
     });
 
-    expect(store.getSnapshot()).toEqual({ conversations: null, alertUnreadCount: 0, error: null });
+    expect(store.getSnapshot()).toEqual({ conversations: null, alertUnreadCount: 0, error: null, refreshedAt: null });
     expect(transport.calls.fetchConversations).toHaveLength(1);
     expect(transport.realtime.eventListenerCount()).toBe(1);
     expect(transport.realtime.reconnectListenerCount()).toBe(1);
@@ -166,6 +166,7 @@ describe("createSidebarSyncStore", () => {
       conversations: [general],
       alertUnreadCount: 0,
       error: null,
+      refreshedAt: expect.any(Number),
     });
 
     // Non-401 error surfaces message without wiping loaded conversations.
@@ -762,6 +763,28 @@ describe("createSidebarSyncStore", () => {
     store.clearLiveThreadReplies("cnv_all", "root_open_me");
     expect(store.getSnapshot().alertUnreadCount).toBe(1);
 
+    store.dispose();
+  });
+});
+
+describe("a saved list", () => {
+  it("shows until the server's list arrives, and says that it is only saved", async () => {
+    const list = createDeferred<{ conversations: ConversationSummary[] }>();
+    const transport = createInMemoryWebTransport({ fetchConversations: () => list.promise });
+    const store = createSidebarSyncStore({
+      transport,
+      deferConnect: true,
+      saved: [channelSummary("cnv_plans", "plans", { unreadCount: 2, notificationPreference: "all" })],
+    });
+    expect(store.getSnapshot()).toMatchObject({ refreshedAt: null, alertUnreadCount: 2 });
+    store.connect();
+    expect(store.getSnapshot().conversations?.map(({ id }) => id)).toEqual(["cnv_plans"]);
+    const before = Date.now();
+    list.resolve({ conversations: [channelSummary("cnv_general", "general")] });
+    await flushMicrotasks();
+    const { conversations, refreshedAt } = store.getSnapshot();
+    expect(conversations?.map(({ id }) => id)).toEqual(["cnv_general"]);
+    expect(refreshedAt).toBeLessThanOrEqual(before);
     store.dispose();
   });
 });

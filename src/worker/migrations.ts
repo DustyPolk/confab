@@ -1808,6 +1808,16 @@ export const MIGRATIONS: readonly Migration[] = [
         WHERE expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', created_at, '+90 days')`,
     ],
   },
+  {
+    version: 31,
+    name: "session_device_copy_choice",
+    statements: [
+      // 0 when the Member chose at sign-in that nothing is kept on the device.
+      // Kept here because a browser may clear its storage and still be signed in.
+      `ALTER TABLE sessions ADD COLUMN keeps_device_copy INTEGER NOT NULL DEFAULT 1
+         CHECK (keeps_device_copy IN (0, 1))`,
+    ],
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

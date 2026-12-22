@@ -95,12 +95,30 @@ describe("the opening answer", () => {
     await app?.stop();
   });
 
+  it("says for as long as the session lasts that nothing may be kept on the device", async () => {
+    const signedInWith = async (choice: object): Promise<boolean | undefined> => {
+      const client = app.client();
+      const response = await client.post("/api/auth/login", {
+        json: { email: "ada-opening@example.test", password: "correct-horse-battery", ...choice },
+      });
+      expect(response.status).toBe(200);
+      await open(client, "/");
+      return (await open(client, "/")).opened?.keepsDeviceCopy;
+    };
+    expect(await signedInWith({ keepsDeviceCopy: false })).toBe(false);
+    expect(await signedInWith({ keepsDeviceCopy: true })).toBe(true);
+    expect(await signedInWith({})).toBe(true);
+    // Anything unclear keeps less, not more.
+    expect(await signedInWith({ keepsDeviceCopy: "no" })).toBe(false);
+  });
+
   it("holds exactly what the separate requests answer", async () => {
     const at = `/channels/secret?message=${rootSequence}&thread=${rootId}`;
     const { setupRequired, emailEnabled, opened } = await open(alice.client, at);
     expect({ setupRequired, emailEnabled }).toEqual(await bodyOf(alice.client, "/api/setup"));
     expect(opened).toEqual({
       mark: expect.any(String),
+      keepsDeviceCopy: true,
       session: await bodyOf(alice.client, "/api/auth/me"),
       conversations: await bodyOf(alice.client, "/api/conversations"),
       channels: null,

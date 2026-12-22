@@ -13,6 +13,7 @@ import {
 
 import type { AuthSessionResponse, MemberDirectoryEntry, MessageAuthor } from "../shared/api";
 import { validateMessageComposition } from "../shared/validation";
+import { useConnection } from "./connection";
 import { AttachmentDraftList, AttachmentPickerButton } from "./AttachmentComposer";
 import {
   applyMarkdownFormat,
@@ -238,10 +239,12 @@ export function useMessageComposer({
   }, [resetKey]);
 
   const composerDisabled = sending || disabled;
-  const sendDisabled = composerDisabled || attachmentDrafts.uploading || attachmentDrafts.hasFailed;
+  // Without the server, a Message can be written but not sent.
+  const { serverReached } = useConnection();
+  const sendDisabled = composerDisabled || !serverReached || attachmentDrafts.uploading || attachmentDrafts.hasFailed;
 
   const handleSend = useCallback(async (): Promise<void> => {
-    if (composerDisabled || attachmentDrafts.uploading || attachmentDrafts.hasFailed) {
+    if (sendDisabled) {
       return;
     }
     const uploadedAttachments = attachmentDrafts.attachments.flatMap((item) =>
@@ -257,7 +260,7 @@ export function useMessageComposer({
     setDraft("");
     attachmentDrafts.clear();
     await onSend({ body: validation.value, attachments: uploadedAttachments });
-  }, [composerDisabled, attachmentDrafts, draft, onSend]);
+  }, [sendDisabled, attachmentDrafts, draft, onSend]);
 
   const mention = useMentionAutocomplete({
     listboxId: mentionListboxId,
@@ -410,11 +413,12 @@ export function MessageStreamOlderPagination({
   onLoad,
   noun,
 }: MessageStreamOlderPaginationProps): React.JSX.Element | null {
+  const { serverReached } = useConnection();
   if (!older.hasMore && !older.loading && older.error === null) {
     return null;
   }
   return (
-    <div className="timeline-older">
+    <div className="timeline-older" inert={!serverReached}>
       {older.error !== null ? (
         <>
           <div className="alert alert--error" role="alert">
@@ -452,11 +456,12 @@ export function MessageStreamNewerPagination({
   newer,
   onLoad,
 }: MessageStreamNewerPaginationProps): React.JSX.Element | null {
+  const { serverReached } = useConnection();
   if (!newer.hasMore && !newer.loading && newer.error === null) {
     return null;
   }
   return (
-    <div className="timeline-newer" data-testid="timeline-newer">
+    <div className="timeline-newer" inert={!serverReached} data-testid="timeline-newer">
       {newer.error !== null ? (
         <>
           <div className="alert alert--error" role="alert">
@@ -532,6 +537,7 @@ export function MessageStreamComposer({
     handleKeyDown,
     handlePaste,
   } = controller;
+  const { serverReached } = useConnection();
 
   /** Phones show the formatting buttons only when asked, so the composer keeps one height. */
   const [formatting, setFormatting] = useState(false);
@@ -774,7 +780,7 @@ export function MessageStreamComposer({
               <AttachmentPickerButton
                 controller={attachmentDrafts}
                 inputId={attachmentsInputId}
-                disabled={composerDisabled}
+                disabled={composerDisabled || !serverReached}
               />
               <button
                 type="button"

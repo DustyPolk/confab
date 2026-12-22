@@ -13,6 +13,7 @@ import {
   type OpenedConversation,
   type OpenedConversationsOptions,
 } from "../../src/web/opened-conversations";
+import type { SavedConversation } from "../../src/web/saved-copy";
 import { ApiRequestError } from "../../src/web/transport";
 import { createInMemoryWebTransport, flushMicrotasks } from "./in-memory-transport";
 
@@ -474,5 +475,97 @@ describe("what is kept in memory", () => {
       tab.post("one");
     }
     expect(tab.sequences("one").length).toBeLessThanOrEqual(550);
+  });
+});
+
+describe("with a Device copy", () => {
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(() => void vi.useRealTimers());
+
+  function setupWithCopy() {
+    const saves: SavedConversation[] = [];
+    const onDropped = vi.fn();
+    const tab = setup({
+      currentUser: ada,
+      onSave: (conversation) => saves.push(conversation),
+      onDropped,
+    });
+    const saved = (id: string, count = 3): SavedConversation => ({
+      id,
+      messages: range(1, count).map((sequence) => message(id, sequence)),
+      hasOlder: false,
+      latestSequence: count,
+      members: [ada],
+      refreshedAt: Date.now() - 1_000,
+      openedAt: Date.now() - 1_000,
+    });
+    return { ...tab, tab, saves, onDropped, saved };
+  }
+
+  it("shows a saved Conversation at once, then what the server says", async () => {
+    const { tab, opened, saved, transport } = setupWithCopy();
+    tab.post("one", false);
+    opened.restore([saved("one")]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tab.requests()).toBe(0);
+
+    const { timeline } = tab.show("one");
+    expect(timeline.loading).toBe(false);
+    expect(timeline.entries).toHaveLength(3);
+    // The saved Messages may be old, so nothing is marked as read for them.
+    expect(timeline.newestReadableSequence).toBeNull();
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(transport.calls.fetchMessages).toHaveLength(1);
+    expect(tab.sequences("one")).toEqual([1, 2, 3, 4]);
+    expect(opened.get("one").timeline(ada).getSnapshot().timeline.newestReadableSequence).toBe(4);
+  });
+
+  it("goes on showing it while the server can't be reached", async () => {
+    const { tab, opened, saved, failure } = setupWithCopy();
+    failure.error = new ApiRequestError(0, "network_error", "Could not reach the server.");
+    opened.restore([saved("one")]);
+    tab.show("one");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tab.sequences("one")).toEqual([1, 2, 3]);
+  });
+
+  it("saves a while after a change, once, with the time that the server was asked", async () => {
+    const { tab, saves } = setupWithCopy();
+    const asked = Date.now();
+    tab.show("one");
+    await vi.advanceTimersByTimeAsync(0);
+    tab.post("one");
+    tab.post("one");
+    expect(saves).toEqual([]);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(saves).toHaveLength(1);
+    expect(saves[0]).toMatchObject({ id: "one", latestSequence: 5, refreshedAt: asked, members: [ada, bob] });
+    expect(saves[0]!.messages.map(({ sequence }) => sequence)).toEqual([1, 2, 3, 4, 5]);
+  });
+
+  it("saves nothing after the Member signed out or lost access", async () => {
+    const { tab, opened, saves, onDropped } = setupWithCopy();
+    tab.show("one");
+    tab.show("two");
+    await vi.advanceTimersByTimeAsync(0);
+    tab.post("one");
+    opened.keepOnly(new Set(["two"]));
+    expect(onDropped.mock.calls).toEqual([["one"]]);
+    opened.clear();
+    await vi.advanceTimersByTimeAsync(1_000);
+    opened.save();
+    expect(saves).toEqual([]);
+    // Signing out is no loss of access: the whole copy is wiped at once.
+    expect(onDropped).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps what was opened here before the rest was read from the device", async () => {
+    const { tab, opened, saved } = setupWithCopy();
+    tab.show("new");
+    await vi.advanceTimersByTimeAsync(0);
+    opened.restore([saved("new", 1), ...range(1, 40).map((index) => saved(`c${index}`))]);
+    expect(tab.sequences("new")).toEqual([1, 2, 3]);
+    expect(range(1, 40).filter((index) => opened.has(`c${index}`))).toEqual(range(1, 29));
   });
 });

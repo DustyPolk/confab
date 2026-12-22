@@ -1,6 +1,8 @@
 import { defineConfig, devices } from "@playwright/test";
 
 const PHONE_TESTS = /phone\.spec\.ts$/;
+// Safari keeps storage and service workers by rules of its own.
+const BOTH_ENGINES = /device-copy\.spec\.ts$/;
 
 export default defineConfig({
   testDir: "./test/browser",
@@ -27,7 +29,7 @@ export default defineConfig({
     {
       // Safari's engine. Chromium's phone emulation has passed screens that failed on an iPhone.
       name: "phone",
-      testMatch: PHONE_TESTS,
+      testMatch: [PHONE_TESTS, BOTH_ENGINES],
       use: { ...devices["iPhone 15 Pro"], browserName: "webkit" },
     },
   ],
