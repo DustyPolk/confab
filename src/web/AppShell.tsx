@@ -14,6 +14,7 @@ import {
 } from "../shared/read-state";
 import { AdminInvitesPage } from "./AdminInvitesPage";
 import { AdminMembersPage } from "./AdminMembersPage";
+import { AdminResetWarning } from "./AdminResetWarning";
 import { AdminWorkspacePage } from "./AdminWorkspacePage";
 import {
   ApiRequestError,
@@ -822,27 +823,6 @@ export function AppShell({
       className={`shell${isListView ? " shell--list" : ""}`}
       data-realtime-status={realtime.status}
     >
-      {isTabScreen ? null : (
-        <a
-          className="phone-back"
-          data-testid="phone-back"
-          href={CONVERSATION_LIST_PATH}
-          aria-label="Back"
-          onClick={(event) =>
-            handleSpaLinkClick(event, CONVERSATION_LIST_PATH, (path) => {
-              const from = previousPathname();
-              if (from !== null && TAB_PATHS.has(from)) {
-                window.history.back();
-              } else {
-                onNavigate(path);
-              }
-            })
-          }
-        >
-          <ChevronLeftIcon size={22} />
-        </a>
-      )}
-
       {realtime.status === "reconnecting" ? (
         <span className="realtime-status" role="status" data-testid="realtime-status">
           Reconnecting…
@@ -855,7 +835,29 @@ export function AppShell({
         </div>
       ) : null}
 
+      <AdminResetWarning onSignedOut={onSignedOut} />
+
       <div className="slack-frame">
+        {isTabScreen ? null : (
+          <a
+            className="phone-back"
+            data-testid="phone-back"
+            href={CONVERSATION_LIST_PATH}
+            aria-label="Back"
+            onClick={(event) =>
+              handleSpaLinkClick(event, CONVERSATION_LIST_PATH, (path) => {
+                const from = previousPathname();
+                if (from !== null && TAB_PATHS.has(from)) {
+                  window.history.back();
+                } else {
+                  onNavigate(path);
+                }
+              })
+            }
+          >
+            <ChevronLeftIcon size={22} />
+          </a>
+        )}
         <div className="slack-nav-cluster" data-testid="slack-nav-cluster">
           <aside className="slack-sidebar" aria-label="Workspace sidebar" {...sidebarMenuTargets}>
             <div className="slack-sidebar-header">

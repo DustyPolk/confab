@@ -17,6 +17,7 @@
  * replay log; reconnecting clients re-fetch authoritative state over HTTP.
  */
 import type {
+  AdminResetNotice,
   ConversationReadState,
   MemberDirectoryEntry,
   Message,
@@ -34,6 +35,7 @@ import {
   buildMessageCreatedEvent,
   buildMessageDeletedEvent,
   buildMessageUpdatedEvent,
+  buildAdminResetUpdatedEvent,
   buildNotificationPreferenceUpdatedEvent,
   buildPinUpdatedEvent,
   buildPresenceSnapshotEvent,
@@ -1068,6 +1070,21 @@ export function publishNotificationPreferenceUpdated(
   level: NotificationPreferenceLevel,
 ): void {
   const payload = JSON.stringify(buildNotificationPreferenceUpdatedEvent(conversationId, level));
+  deliverToAudience(state, { kind: "users", userIds: [userId] }, () => (candidateUserId) =>
+    candidateUserId === userId ? [payload] : [],
+  );
+}
+
+/**
+ * Publishes `admin-reset.updated` strictly to every active socket of the
+ * Member the reset link is for, and to no other Member, Admins included.
+ */
+export function publishAdminResetUpdated(
+  state: DurableObjectState,
+  userId: string,
+  reset: AdminResetNotice | null,
+): void {
+  const payload = JSON.stringify(buildAdminResetUpdatedEvent(reset));
   deliverToAudience(state, { kind: "users", userIds: [userId] }, () => (candidateUserId) =>
     candidateUserId === userId ? [payload] : [],
   );

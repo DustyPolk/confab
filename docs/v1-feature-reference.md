@@ -100,7 +100,10 @@ are ever sent.
 | `GET /api/members` | Active session | Returns active Members only for pickers: `{ "members": [{ "id", "handle", "displayName", "avatar" }] }`, sorted by display name then Handle. Never includes emails, roles, status, or timestamps. |
 | `GET /api/admin/members` | Admin | Lists every Member (active and deactivated) oldest-first with `id`, `email`, `handle`, `displayName`, `avatar`, `role`, `status`, `createdAt`, `joinedAt`, `updatedAt`, and latest `passwordReset` metadata (or `null`). Never returns raw tokens, token hashes, or reset URLs. |
 | `PATCH /api/admin/members/:userId` | Admin | Requires a same-origin `Origin` and is throttled per Admin; changes `role` (`admin`/`member`) and/or `status` (`active`/`deactivated`). Enforces at least one active Admin (`409 last_admin`), revokes all sessions and pending reset links on deactivation in the same transaction, ensures `#general` membership on reactivation, and returns the updated Member summary. Identity fields and passwords are rejected with per-field `422` errors. |
-| `POST /api/admin/members/:userId/password-resets` | Admin | Requires a same-origin `Origin` and shares the per-Admin member-mutation throttle; creates a single-use 7-day reset link for an active Member, revoking any older pending link, and returns `201` with reset metadata plus the one-time `resetUrl` whose raw token (`rst_…`) is in the URL fragment. Rejects deactivated Members with `409 member_deactivated`. |
+| `POST /api/admin/members/:userId/password-resets` | Admin | Requires a same-origin `Origin` and shares the per-Admin member-mutation throttle; creates a single-use 7-day reset link for an active Member, revoking any older pending link, and returns `201` with reset metadata, `delivery`, and `resetUrl`. With email on the link is emailed to the Member and `resetUrl` is `null`, whether or not the send worked; with email off `resetUrl` is the one-time link, its raw token (`rst_…`) in the URL fragment. Rejects deactivated Members with `409 member_deactivated`. |
+| `DELETE /api/admin/members/:userId/password-resets/:resetId` | Admin | Requires a same-origin `Origin` and shares the per-Admin member-mutation throttle; cancels a pending reset link and returns `{ "member" }`. `404 password_reset_not_found` for an unknown one, `409 password_reset_not_pending` for one that is no longer pending. |
+| `GET /api/auth/me/admin-reset` | Active session | Returns `{ "reset": null }` or the pending reset link an Admin made for the caller: `{ "reset": { "id", "createdBy", "createdAt", "expiresAt" } }`. Never the link itself. |
+| `DELETE /api/auth/me/admin-reset/:resetId` | Active session | Requires a same-origin `Origin` and shares the per-Member profile-update throttle; cancels that link. Any other id is `404 password_reset_not_found`. |
 | `GET /api/channels` | Active session | Lists public Channels including `#general` with `{ "id", "slug", "visibility", "isGeneral", "joined" }`, ordered `#general` first then slug. Private Channels are never listed. |
 | `POST /api/channels` | Active session | Requires a same-origin `Origin`; accepts `slug` (1–50 lowercase letters, digits, or hyphens, trimmed and lowercased) and `visibility` (`public`/`private`), rejects reserved `general`, duplicates (`409 slug_taken`), and unsupported fields; atomically creates the Channel and the creator's membership and returns `201 { "channel": { … } }`. |
 | `POST /api/channels/:channelId/join` | Active session | Joins a public Channel idempotently; refuses `#general` (`403 general_channel_fixed`); non-members of a private Channel get `404 channel_not_found`; returns the Channel summary with `joined: true`. |
@@ -1959,20 +1962,26 @@ replay log and mutations remain HTTP-only.
 
 ## Password-reset links and flow
 
-Admins generate password-reset links for active Members and deliver them out of band. With
-outbound email on, a Member can also request a link for themself from the sign-in page (see
+Admins start password resets for active Members. With outbound email on, the link is emailed to the
+Member and the Admin never sees it (ADR-0013); with email off, the Admin gets the link and delivers it
+out of band. With email on, a Member can also request a link for themself from the sign-in page (see
 "Self-service reset by email" below). There is no self-service signup.
 
 - **Creating a reset link:** `POST /api/admin/members/:userId/password-resets` (Admin plus
   same-origin `Origin`, sharing the per-Admin member-mutation throttle) creates a single-use link
-  that expires after 7 days for an active Member. The response is `201 { "reset": { … }, "resetUrl":
-  "<APP_URL>/reset#rst_<token>" }`: the raw 256-bit `rst_…` token appears only in that URL fragment
-  and is never stored, listed, or logged; only its SHA-256 hash is kept. Creating a new link revokes
-  any older pending link for the same Member, so at most one pending link exists; deactivating the
+  that expires after 7 days for an active Member. With email off the response is `201 { "reset": { … },
+  "resetUrl": "<APP_URL>/reset#rst_<token>", "delivery": { "status": "not_configured" } }`. With email
+  on `resetUrl` is `null` and `delivery` says whether the mail was sent. The raw 256-bit `rst_…` token appears only in the link's
+  fragment and is never stored, listed, or logged; only its SHA-256 hash is kept. Creating a new link revokes
+  any older pending link for the same Member; deactivating the
   Member also revokes a pending link. Deactivated Members cannot receive a link
   (`409 member_deactivated`), unknown Members are `404 member_not_found`. `GET /api/admin/members`
   exposes only reset metadata (never raw tokens, hashes, or URLs), with status derived from
   timestamps: `used` > `revoked` > `expired` > `pending`.
+- **Warning and cancelling:** while a link that an Admin made is pending, every signed-in device of the
+  Member shows who made it and when, from `GET /api/auth/me/admin-reset` and the
+  `admin-reset.updated` realtime event, which goes only to that Member's sockets. The Member can cancel
+  the link there, and an Admin can on the Members screen.
 - **Inspecting a link:** `POST /api/password-resets/inspect` accepts `{ "token": "rst_…" }` only in
   the JSON body. A valid pending link for an active Member returns `200 { "valid": true, "email",
   "workspaceName", "expiresAt" }`; unknown, malformed, used, revoked, expired, deactivated-Member,
@@ -2004,7 +2013,7 @@ outbound email on, a Member can also request a link for themself from the sign-i
   show one generic “Reset link unavailable” state with no email or Workspace. On success the User is
   sent to `/signin` with a notice to sign in with the new password; `/reset` is allowed both before
   sign-in and for an already-signed-in visitor (all of that User's sessions are revoked). The Members
-  screen generates and copies one-time reset links through the MemberPicker and displays each
+  screen emails reset links, or with email off generates and copies them, and displays each
   Member's latest link status (Pending/Used/Revoked/Expired with its timing).
 
 ### Self-service reset by email

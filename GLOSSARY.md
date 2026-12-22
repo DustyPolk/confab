@@ -55,7 +55,7 @@ Whoever runs the server that Confab is on. The Operator can read everything stor
 _Avoid_: Owner, sysadmin, host
 
 **Password reset link**:
-A single-use link, bound to one Member, that lets them choose a new password. An Admin can issue one (valid 7 days), or, when Outbound email is on, the Member can request one for themself from the sign-in page (a **Self-service reset**, emailed and valid 1 hour). A Self-service reset link records the Member as its own creator and revokes no earlier link. Completing any reset revokes every other pending link and every session of that Member.
+A single-use link, bound to one Member, that lets them choose a new password. An Admin can issue one (valid 7 days): with Outbound email on it is emailed to the Member and the Admin never sees it, with email off the Admin passes it on. The Member is warned about it and can cancel it. Or, when Outbound email is on, the Member can request one for themself from the sign-in page (a **Self-service reset**, emailed and valid 1 hour). A Self-service reset link records the Member as its own creator and revokes no earlier link. Completing any reset revokes every other pending link and every session of that Member.
 _Avoid_: Reset token, recovery link
 
 **Self-service reset**:

@@ -23,7 +23,7 @@ export type { Mailer, OutboundMessage, SendOptions, SendResult } from "./types";
 export const ADMIN_SEND_DEADLINE_MS = 25_000;
 export { MailConfigurationError } from "./config";
 export { hasInvalidMailConfiguration, isEmailEnabled } from "./resolution";
-export { buildInviteEmail, buildPasswordResetEmail, buildTestEmail } from "./templates";
+export { buildAdminPasswordResetEmail, buildInviteEmail, buildPasswordResetEmail, buildTestEmail } from "./templates";
 export { MAX_CONCURRENT_SENDS } from "./send-gate";
 
 export type { SendSlot } from "./send-gate";

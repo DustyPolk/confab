@@ -2,7 +2,7 @@ import path from "node:path";
 
 import { expect, test, type Page } from "@playwright/test";
 
-import { completeFirstRunSetup, createPasswordReset, joinViaInvite, startApp, uniquePassword, type RunningApp, type HttpClient } from "../harness";
+import { completeFirstRunSetup, joinViaInvite, startApp, uniquePassword, type RunningApp, type HttpClient } from "../harness";
 import { startMailFixtures, type MailFixtures } from "../harness/mail-fixtures";
 import { linkInMail, mailTo, type ReceivedMail } from "../harness/received-mail";
 import { horizontalOverflow, monitorPage } from "./support";
@@ -256,12 +256,12 @@ test("without email the sign-in page keeps the ask-an-Admin text and the forgot-
 
 test("the Admin sees a link requested from the sign-in page, and still sees a pending link they issued", async ({ page }) => {
   await withMailApp(async (app, admin, memberId) => {
-    await createPasswordReset(admin, memberId);
+    expect((await admin.post(`/api/admin/members/${memberId}/password-resets`)).status).toBe(201);
     await openForgotPage(page, app);
     await page.getByLabel("Email").fill(MEMBER.email);
     await page.getByRole("button", { name: "Send reset link" }).click();
     await expect(page.getByRole("heading", { name: "Check your email" })).toBeVisible();
-    await resetMail(MEMBER.email);
+    await resetMail(MEMBER.email, 2);
 
     await page.goto(`${app.baseUrl}/signin`);
     await page.getByLabel("Email").fill(ADMIN.email);

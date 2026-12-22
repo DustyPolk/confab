@@ -167,7 +167,7 @@ export interface MailConfigInvalidLogEvent {
   problems: string[];
 }
 
-export type MailPurpose = "invite" | "invite_resend" | "test" | "password_reset";
+export type MailPurpose = "invite" | "invite_resend" | "test" | "password_reset" | "admin_password_reset";
 
 export interface MailSendLogEvent {
   ts: string;

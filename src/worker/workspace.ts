@@ -330,16 +330,24 @@ import {
 } from "./domain/backup-status";
 import type { RateLimited } from "./domain/channel-content";
 import type { BackupStatusPost } from "../shared/backup-status";
+import type { AdminResetNotice } from "../shared/api";
 import {
   beginPasswordResetAccept as beginPasswordResetAcceptInTransaction,
+  cancelOwnAdminReset as cancelOwnAdminResetInTransaction,
+  cancelPasswordReset as cancelPasswordResetInTransaction,
   checkPasswordResetRequest as checkPasswordResetRequestInTransaction,
   completePasswordResetAccept as completePasswordResetAcceptInTransaction,
   createPasswordReset as createPasswordResetInTransaction,
   inspectPasswordReset as inspectPasswordResetInTransaction,
+  readAdminResetNotice as readAdminResetNoticeInTransaction,
   requestPasswordReset as requestPasswordResetInTransaction,
   throttlePasswordResetRequest as throttlePasswordResetRequestInTransaction,
   type BeginPasswordResetAcceptInput,
   type BeginPasswordResetAcceptResult,
+  type CancelOwnAdminResetInput,
+  type CancelOwnAdminResetResult,
+  type CancelPasswordResetInput,
+  type CancelPasswordResetResult,
   type CheckPasswordResetRequestInput,
   type CheckPasswordResetRequestResult,
   type CompletePasswordResetAcceptInput,
@@ -408,6 +416,7 @@ import {
   publishMessageCreated,
   publishMessageDeleted,
   publishMessageEdited,
+  publishAdminResetUpdated,
   publishNotificationPreferenceUpdated,
   publishPinUpdated,
   publishChannelContentEvent,
@@ -675,6 +684,9 @@ export class Workspace extends DurableObject<Env> {
         return;
       case "channel-content.updated":
         publishChannelContentEvent(this.ctx, effect.event);
+        return;
+      case "admin-reset.updated":
+        publishAdminResetUpdated(this.ctx, effect.userId, effect.reset);
         return;
       case "notification-preference.updated":
         publishNotificationPreferenceUpdated(
@@ -2311,10 +2323,17 @@ export class Workspace extends DurableObject<Env> {
             : undefined,
         publishRealtime:
           result.status === "updated"
-            ? result.changedChannelIds.map((channelId) => ({
-                kind: "channel-members.updated",
-                channelId,
-              }))
+            ? [
+                ...result.changedChannelIds.map((channelId) => ({
+                  kind: "channel-members.updated" as const,
+                  channelId,
+                })),
+                ...result.endedResetUserIds.map((userId) => ({
+                  kind: "admin-reset.updated" as const,
+                  userId,
+                  reset: null,
+                })),
+              ]
             : undefined,
         maintenance: "ensure_alarm",
       }),
@@ -2333,11 +2352,53 @@ export class Workspace extends DurableObject<Env> {
    * Atomically re-checks Admin authority and the Admin's member-mutation
    * throttle, enforces that the target Member is active, revokes any older
    * pending reset link for that Member, and stores a new hashed reset link.
+   * The Member's own open tabs are told who made it.
    */
   async createPasswordReset(input: CreatePasswordResetInput): Promise<CreatePasswordResetResult> {
-    return this.runner.run(
-      (sql, nowMs) => createPasswordResetInTransaction(sql, input, nowMs),
-      () => ({ maintenance: "ensure_alarm" }),
+    return this.changeResetLinks(input.targetUserId, "created", (sql, nowMs) =>
+      createPasswordResetInTransaction(sql, input, nowMs),
+    );
+  }
+
+  /**
+   * Runs one change to a Member's reset links and, when it ends as `changed`,
+   * tells that Member's own open tabs which Admin-made link is pending now.
+   */
+  private async changeResetLinks<T extends { status: string }>(
+    userId: string,
+    changed: T["status"],
+    change: (sql: SqlStorage, nowMs: number) => T,
+  ): Promise<T> {
+    const { result } = await this.runner.run(
+      (sql, nowMs) => ({
+        result: change(sql, nowMs),
+        reset: readAdminResetNoticeInTransaction(sql, userId, nowMs),
+      }),
+      ({ result, reset }) => ({
+        publishRealtime:
+          result.status === changed ? [{ kind: "admin-reset.updated", userId, reset }] : undefined,
+        maintenance: "ensure_alarm",
+      }),
+    );
+    return result;
+  }
+
+  /** The pending reset link an Admin made for this Member, for their own warning. */
+  async readAdminResetNotice(userId: string): Promise<AdminResetNotice | null> {
+    return this.runner.run((sql, nowMs) => readAdminResetNoticeInTransaction(sql, userId, nowMs));
+  }
+
+  /** Cancels the pending reset link an Admin made for the acting Member, and clears their warning. */
+  async cancelOwnAdminReset(input: CancelOwnAdminResetInput): Promise<CancelOwnAdminResetResult> {
+    return this.changeResetLinks(input.userId, "cancelled", (sql, nowMs) =>
+      cancelOwnAdminResetInTransaction(sql, input, nowMs),
+    );
+  }
+
+  /** Atomically re-checks Admin authority and throttling, then cancels one pending reset link. */
+  async cancelPasswordReset(input: CancelPasswordResetInput): Promise<CancelPasswordResetResult> {
+    return this.changeResetLinks(input.targetUserId, "cancelled", (sql, nowMs) =>
+      cancelPasswordResetInTransaction(sql, input, nowMs),
     );
   }
 

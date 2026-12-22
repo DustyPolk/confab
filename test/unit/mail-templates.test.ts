@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { buildMessage } from "../../src/worker/mail/message";
 import {
+  buildAdminPasswordResetEmail,
   buildInviteEmail,
   buildPasswordResetEmail,
   buildTestEmail,
@@ -398,6 +399,41 @@ describe("a name cannot add a link or an address to an email", () => {
     const message = buildInviteEmail({ ...base, workspaceName: name, inviterName: name });
     expect(message.subject).toBe(`You are invited to join ${name} on Confab`);
     expect(message.text).toContain(`${name} invited you to join ${name} on Confab.`);
+  });
+});
+
+describe("password reset email that an Admin started", () => {
+  const RESET_URL = "https://chat.example.com/reset#rst_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+  const base = {
+    to: "ada@example.com",
+    workspaceName: "Acme Chat",
+    memberName: "Ada Lovelace",
+    adminName: "Grace Hopper",
+    resetUrl: RESET_URL,
+    expiresAt: EXPIRES,
+  };
+
+  it("says which Admin asked, that only the Member has the link, and that it lasts 7 days", () => {
+    const message = buildAdminPasswordResetEmail(base);
+    expect(message.to).toBe("ada@example.com");
+    for (const part of [message.text, message.html]) {
+      expect(part).toContain("Grace Hopper asked to reset the password");
+      expect(part).toContain("Only you were sent this link.");
+      expect(part).toContain("expires in 7 days (on ");
+      expect(part).not.toContain("We do not know who asked");
+      expect(part).toContain(RESET_URL);
+    }
+  });
+
+  it.each(PHISHING_NAMES)("adds no other link for an Admin named with %s", (_label, name) => {
+    const message = buildAdminPasswordResetEmail({ ...base, adminName: name });
+    expect(linkableTokens(message.text, RESET_URL)).toEqual([]);
+  });
+
+  it("shows hostile markup in the Admin's name as escaped text", () => {
+    const { html } = buildAdminPasswordResetEmail({ ...base, adminName: "<img src=x>" });
+    expect(html).toContain("&lt;img src=x&gt;");
+    expect(html).not.toContain("<img");
   });
 });
 

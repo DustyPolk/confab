@@ -782,7 +782,7 @@ describe("Admin member-management authorization and validation", () => {
       for (const requestPath of [
         "/api/admin/members/",
         "/api/admin/members/a/b",
-        `/api/admin/members/${aliceId}/password-resets/extra`,
+        `/api/admin/members/${aliceId}/password-resets/pwr_1/extra`,
         "/api/admin/members/%2F",
       ]) {
         const response = await admin.client.patch(requestPath, { json: { role: "admin" } });

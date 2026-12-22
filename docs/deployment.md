@@ -270,7 +270,7 @@ cookie, and only its SHA-256 hash is stored.
   rejected without changing credentials or revoking sessions.
 - **Sessions on deactivation/reset:** the same server-side session records are revoked immediately
   inside the same Workspace DO transaction when a Membership is deactivated or a password reset is
-  accepted (reset links are delivered out of band by an Admin; see below). Deactivated Members
+  accepted (see "Password resets in production" below). Deactivated Members
   cannot sign in or use existing sessions.
 
 `GET /api/health` does not require a session. All Workspace data, profile, and auth endpoints other
@@ -1287,17 +1287,22 @@ keeps no replay log. Quick reference:
 
 ### Password resets in production
 
-With email off (the default), a password reset is an Admin-generated link delivered out of band.
-With email on, a Member can also request one themselves (see
-[Self-service password reset by email](#self-service-password-reset-by-email)). An Admin
-opens the Members screen, picks an active Member in the Member picker, and generates a link:
+An Admin opens the Members screen, picks an active Member in the Member picker, and starts a reset.
+With email on, the link goes only to the Member's address and the Admin never sees it. A failed send
+says so and can be tried again. A Member can also request a link themselves (see
+[Self-service password reset by email](#self-service-password-reset-by-email)). A Member who has lost
+their mailbox needs the operator. With email off (the default), the Admin gets the link and delivers it
+out of band:
 
 ```text
 https://chat.example.com/reset#rst_<raw token>
 ```
 
-The raw token is returned only in that one-time `resetUrl` response, in the URL **fragment**; only
-its SHA-256 hash is stored in the Workspace SQLite database. The Members screen displays and copies
+Every device where the Member is signed in shows who made the link and when, until it is used, cancelled,
+or expired. The Member can cancel it there, and an Admin can on the Members screen.
+
+The raw token is only in the link, in the URL **fragment**; only
+its SHA-256 hash is stored in the Workspace SQLite database. With email off, the Members screen displays and copies
 the link once (after a reload only status metadata remains). Each link is bound to one Member, is
 single-use, expires 7 days after creation, and is superseded when a new link is generated for the
 same Member; deactivating the Member also revokes pending links. Deactivated Members cannot receive
@@ -3894,10 +3899,10 @@ a syntactically valid `CONFAB_ACME_EMAIL`) and request `http://localhost/api/hea
 | Restore/backup script fails with a Docker permission error | The operations host user lacks Docker socket access. Run as root, add the user to the `docker` group, or use `sudo`; the scripts require host Docker access. |
 | An invite link shows “Invite unavailable” | The link is malformed, was already used, was revoked, or is older than 7 days. Create a new invite from `/admin/invites` and deliver it out of band. |
 | A Member cannot see the Invites, Members, or Workspace screens | `/admin/invites`, `/admin/members`, and `/admin/workspace` (and their APIs) are Admin-only; the server rejects non-Admins with `403 forbidden` and the SPA redirects them to `/`. Promote the Membership from `/admin/members`. |
-| An Admin invite link is not shown after reload | The raw token and one-time link are returned only by the creation response and are never stored or listed again; create a new invite if the link was lost. |
+| An Admin invite link is not shown after reload | With email on, the link goes only to the Member and is never shown. With email off, it is returned only by the creation response and is never stored or listed again; create a new invite if the link was lost. |
 | “At least one active Admin must remain in the Workspace” | The last active Admin cannot be demoted or deactivated. Promote another Member to Admin from `/admin/members` first; deactivated Admins do not count as active. |
 | A Member cannot sign in | Check `/admin/members`: a Deactivated Membership is blocked with the generic credential error. Reactivate the Member; their next sign-in starts a fresh session. |
-| A reset link shows “Reset link unavailable” | The link is malformed, was already used, was superseded by a newer Admin-issued link for that Member, was revoked by deactivation or by the Member completing another reset, or is too old (1 hour for a link the Member requested by email, 7 days for an Admin-issued one). Generate a new link from `/admin/members` and deliver it out of band, or, with email on, the Member can request one from the sign-in page. |
+| A reset link shows “Reset link unavailable” | The link is malformed, was already used, was superseded by a newer Admin-issued link for that Member, was cancelled by the Member or an Admin, was revoked by deactivation or by the Member completing another reset, or is too old (1 hour for a link the Member requested by email, 7 days for an Admin-issued one). Start a new reset from `/admin/members`, or, with email on, the Member can request one from the sign-in page. |
 | A Member says the reset email did not arrive | Check the logs for `password_reset_request` lines: `link_created` followed by a `mail` line with a failure `result` points at the mail settings (use "Send test email"); `rate_limited` means that address already had its mails for the hour (the earlier ones still work); `no_active_member` means the address is not an active Member's (the page never says so); `no_send_capacity` means a burst filled the send slots. A request made just before a restart can be lost. |
 | A password-reset link is not shown after reload | The raw token and one-time link are returned only by the creation response and are never stored or listed again; generate a new link (which revokes the previous pending one) if the link was lost. |
 | A private Channel is missing from a Member's sidebar or `/channels` | Private Channels are hidden from the public directory and from non-members. A Channel member must add the Member from the Channel's Members section; the added Member sees it in their sidebar on their next load. |

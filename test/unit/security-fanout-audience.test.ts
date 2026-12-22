@@ -334,6 +334,12 @@ const CASES: readonly AudienceCase[] = [
     staleCandidates: [],
   },
   {
+    name: "publishAdminResetUpdated",
+    publish: ({ harness, id }) => hub.publishAdminResetUpdated(harness.state, id.bob, null),
+    audience: { "admin-reset.updated": ["bob"] },
+    staleCandidates: [],
+  },
+  {
     name: "publishUserUpdated",
     publish: ({ harness, id }) => hub.publishUserUpdated(harness.state, directoryEntry(id.pat)),
     audience: { "user.updated": USABLE },
