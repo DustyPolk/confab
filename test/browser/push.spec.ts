@@ -6,6 +6,19 @@ import { completeFirstRunSetup, joinViaInvite, sendDirectMessage, uniquePassword
 import { startFakePushService } from "../harness/push-service";
 import { monitorPage, openProfileDialog, signInThroughUi, withApp } from "./support";
 
+// The full browser in headless mode: the default headless shell denies every notification permission.
+test.use({ channel: "chromium" });
+
+/** The parts of the service worker's global scope that the test touches. */
+interface WorkerScope {
+  shown: Array<{ title: string; body: string; data: unknown }>;
+  registration: {
+    showNotification(title: string, options: { body: string; data: unknown }): Promise<void>;
+  };
+  WindowClient: { prototype: object };
+  dispatchEvent(event: Event): boolean;
+}
+
 /**
  * A test browser cannot reach a vendor's push service, so `PushManager` hands
  * out a subscription to the fake one. The service worker is the real one.
@@ -107,39 +120,41 @@ test("turns push on, receives a message while closed, and opens the DM from the 
       const payload = device.received[1]!;
       expect(payload).toMatchObject({ title: "Push Admin", body: "Are you there?" });
 
+      // Record what the worker shows. Chromium's own list, getNotifications(), can lose
+      // a notification when it is read within milliseconds of being shown.
+      const worker = context.serviceWorkers()[0]!;
+      await worker.evaluate(() => {
+        const scope = self as unknown as WorkerScope;
+        scope.shown = [];
+        const show = scope.registration.showNotification.bind(scope.registration);
+        scope.registration.showNotification = async (title, options) => {
+          await show(title, options);
+          scope.shown.push({ title, body: options.body, data: options.data });
+        };
+      });
       await deliverToServiceWorker(page, app, payload);
-      const shown = () =>
-        page.evaluate(async () => {
-          const registration = await navigator.serviceWorker.ready;
-          return (await registration.getNotifications()).map(({ title, body, data }) => ({ title, body, data }));
-        });
-      await expect.poll(shown).toEqual([
+      await expect.poll(() => worker.evaluate(() => (self as unknown as WorkerScope).shown)).toEqual([
         { title: "Push Admin", body: "Are you there?", data: { path: `/dm/${conversation.id}` } },
       ]);
 
       // Nothing can click a system notification here, so run the worker's own click handler.
-      const worker = context.serviceWorkers()[0]!;
-      await worker.evaluate(async () => {
-        const scope = self as unknown as {
-          registration: { getNotifications(): Promise<unknown[]> };
-          clients: { matchAll(options: object): Promise<Array<{ focus(): Promise<unknown> }>> };
-          WindowClient: { prototype: object };
-          dispatchEvent(event: Event): boolean;
-        };
+      const closed = await worker.evaluate(async () => {
+        const scope = self as unknown as WorkerScope;
         // Focusing a window needs a real click; only the navigation is under test.
         Object.defineProperty(scope.WindowClient.prototype, "focus", { value: async () => undefined });
-        const [notification] = await scope.registration.getNotifications();
+        let closeCalls = 0;
         const event = new Event("notificationclick");
         await new Promise<void>((resolve) => {
           Object.assign(event, {
-            notification,
+            notification: { data: scope.shown[0]!.data, close: () => (closeCalls += 1) },
             waitUntil: (work: Promise<unknown>) => void work.then(() => resolve()),
           });
           scope.dispatchEvent(event);
         });
+        return closeCalls;
       });
+      expect(closed).toBe(1);
       await expect(page).toHaveURL(`${app.baseUrl}/dm/${conversation.id}`);
-      await expect.poll(shown).toEqual([]);
 
       expect(monitor).toEqual({ externalRequests: [], failedRequests: [], consoleErrors: [] });
       await context.close();
