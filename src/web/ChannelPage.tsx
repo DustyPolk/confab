@@ -16,6 +16,7 @@ import {
   leaveChannel,
 } from "./api";
 import { ChannelMembersPanel } from "./ChannelMembersPanel";
+import { ChannelNotes } from "./ChannelNotes";
 import { ChannelProjects } from "./ChannelProjects";
 import { ChannelTabs } from "./ChannelTabs";
 import { ChannelTopicDialog } from "./ChannelTopicDialog";
@@ -40,10 +41,10 @@ import {
 interface ChannelPageProps {
   session: AuthSessionResponse;
   slug: string;
-  /** Set when the Channel's Projects or Whiteboards are open in place of its Messages. */
+  /** Set when the Channel's Projects, Whiteboards, or Notes are open in place of its Messages. */
   contentRoute?: Extract<
     AppRoute,
-    { kind: "channel_projects" | "channel_whiteboards" }
+    { kind: "channel_projects" | "channel_whiteboards" | "channel_notes" }
   > | null;
   conversations: ConversationSummary[] | null;
   conversationsError: string | null;
@@ -336,7 +337,8 @@ export function ChannelPage({
     // An open Project or Whiteboard has its own name and way back, which is all a phone shows.
     const contentIsOpen =
       (contentRoute?.kind === "channel_projects" && contentRoute.projectId !== null) ||
-      (contentRoute?.kind === "channel_whiteboards" && contentRoute.whiteboardId !== null);
+      (contentRoute?.kind === "channel_whiteboards" && contentRoute.whiteboardId !== null) ||
+      (contentRoute?.kind === "channel_notes" && contentRoute.noteId !== null);
 
     const leaveButton = (inPane: boolean) => joinedChannel.isGeneral ? null : (
       <button
@@ -487,7 +489,9 @@ export function ChannelPage({
               ? "messages"
               : contentRoute.kind === "channel_projects"
                 ? "projects"
-                : "whiteboards"
+                : contentRoute.kind === "channel_notes"
+                  ? "notes"
+                  : "whiteboards"
           }
           onNavigate={onNavigate}
         />
@@ -497,6 +501,15 @@ export function ChannelPage({
             channel={joinedChannel}
             session={session}
             route={contentRoute}
+            onNavigate={onNavigate}
+            onSignedOut={onSignedOut}
+            onAccessLost={handleAccessLost}
+          />
+        ) : contentRoute?.kind === "channel_notes" ? (
+          <ChannelNotes
+            channel={joinedChannel}
+            session={session}
+            noteId={contentRoute.noteId}
             onNavigate={onNavigate}
             onSignedOut={onSignedOut}
             onAccessLost={handleAccessLost}

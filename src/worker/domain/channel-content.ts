@@ -1,6 +1,6 @@
 /**
- * Rules shared by what lives inside a Channel next to its Messages: Projects
- * and Whiteboards. Channel membership is the only access boundary (ADR-0003).
+ * Rules shared by what lives inside a Channel next to its Messages: Projects,
+ * Whiteboards, and Notes. Channel membership is the only access boundary (ADR-0003).
  */
 import type { MessageAuthor } from "../../shared/api";
 import { deriveAvatar } from "../../shared/avatar";
@@ -81,7 +81,7 @@ export function admitWrite(
 }
 
 /**
- * Deleting a whole Project or Whiteboard is limited to its creator, to an Admin
+ * Deleting a whole Project, Whiteboard, or Note is limited to its creator, to an Admin
  * in a public Channel, or to any member once the creator has left the Channel.
  */
 export function canDeleteFromChannel(

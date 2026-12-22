@@ -301,7 +301,7 @@
   }
 
   /* While typing, the keyboard takes its place */
-  .shell:has(.shell-main :is(input[type="search"], input[type="text"]):focus) .tab-bar {
+  .shell:has(.shell-main :is(input[type="search"], input[type="text"], [contenteditable]):focus) .tab-bar {
     display: none;
   }
 
@@ -426,13 +426,15 @@
   }
 
   .projects-title,
-  .whiteboard-head .projects-title {
+  .whiteboard-head .projects-title,
+  .note-head .projects-title {
     font-size: 17px;
   }
 
   /* One line for the way back, the name, and its actions */
   .project-head .project-back,
-  .whiteboard-head .project-back {
+  .whiteboard-head .project-back,
+  .note-head .project-back {
     position: relative;
     align-self: center;
     justify-content: center;
@@ -443,7 +445,8 @@
     color: var(--accent);
   }
 
-  .whiteboard-head {
+  .whiteboard-head,
+  .note-head {
     min-height: var(--header-height);
     padding: 0 var(--space-2) 0 var(--space-4);
     gap: 0;
@@ -1046,7 +1049,8 @@
     ),
   select,
   textarea:not(.task-page-title, .excalidraw *),
-  .whiteboard-head .project-title-input {
+  .whiteboard-head .project-title-input,
+  .note-head .project-title-input {
     font-size: var(--text-lead) !important;
   }
 }

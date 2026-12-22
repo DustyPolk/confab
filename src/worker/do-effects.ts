@@ -29,6 +29,7 @@ import type {
   ThreadSummary,
 } from "../shared/api";
 import type { ProjectUpdatedPayload, TaskUpdatedPayload } from "../shared/projects";
+import type { NoteUpdatedPayload } from "../shared/notes";
 import type { WhiteboardUpdatedPayload } from "../shared/whiteboards";
 import type { PinUpdatedPayload, RealtimeRevocationReason } from "../shared/realtime";
 
@@ -123,6 +124,10 @@ export type RealtimePublishEffect =
   | {
       readonly kind: "whiteboard.updated";
       readonly payload: WhiteboardUpdatedPayload;
+    }
+  | {
+      readonly kind: "note.updated";
+      readonly payload: NoteUpdatedPayload;
     }
   | {
       readonly kind: "notification-preference.updated";

@@ -8,12 +8,8 @@ import {
 } from "../../src/shared/whiteboards";
 import { channelWhiteboardsPath, parseAppRoute } from "../../src/shared/routes";
 import { ApiRequestError } from "../../src/web/transport";
-import {
-  SAVE_INTERVAL_MS,
-  WhiteboardSync,
-  toBatches,
-  type SyncStatus,
-} from "../../src/web/whiteboard-sync";
+import { SAVE_INTERVAL_MS, type SyncStatus } from "../../src/web/content-sync";
+import { WhiteboardSync, toBatches } from "../../src/web/whiteboard-sync";
 
 function shape(id: string, version = 1, fields: Partial<WhiteboardElement> = {}) {
   return { id, type: "rectangle", version, versionNonce: 5, isDeleted: false, ...fields };

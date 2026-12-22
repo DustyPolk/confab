@@ -45,6 +45,7 @@ import {
   type PinUpdatedPayload,
   type ProjectUpdatedEvent,
   type TaskUpdatedEvent,
+  type NoteUpdatedEvent,
   type WhiteboardUpdatedEvent,
   type RealtimeRevocationReason,
 } from "../../shared/realtime";
@@ -1036,7 +1037,7 @@ export function publishPinUpdated(
  */
 export function publishChannelContentEvent(
   state: DurableObjectState,
-  event: ProjectUpdatedEvent | TaskUpdatedEvent | WhiteboardUpdatedEvent,
+  event: ProjectUpdatedEvent | TaskUpdatedEvent | WhiteboardUpdatedEvent | NoteUpdatedEvent,
 ): void {
   const { conversationId } = event.payload;
   const payload = JSON.stringify(event);

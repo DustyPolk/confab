@@ -24,6 +24,7 @@ export {
   buildConversationThreadPath,
   buildSearchPath,
   channelPath,
+  channelNotesPath,
   channelProjectsPath,
   channelWhiteboardsPath,
   dmConversationPath,

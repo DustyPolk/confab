@@ -47,6 +47,7 @@ function canVisitAuthenticatedRoute(
     case "channel":
     case "channel_projects":
     case "channel_whiteboards":
+    case "channel_notes":
     case "dm_new":
     case "dm":
       return true;

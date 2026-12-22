@@ -15,9 +15,10 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { whiteboardElementProblem, type Whiteboard, type WhiteboardElement } from "../shared/whiteboards";
 import type { ApiRequestError } from "./api";
+import type { SyncStatus } from "./content-sync";
 import type { LoadedDrawing } from "./use-whiteboards";
 import { withoutNewRevisions } from "./whiteboard-revisions";
-import { WhiteboardSync, type SyncStatus } from "./whiteboard-sync";
+import { WhiteboardSync } from "./whiteboard-sync";
 import { fetchWhiteboard, saveWhiteboardElements } from "./whiteboards-api";
 
 type EditorProps = React.ComponentProps<typeof Excalidraw>;

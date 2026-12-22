@@ -81,6 +81,14 @@ import {
   handlePushTest,
 } from "./routes/push";
 import {
+  handleNoteCreate,
+  handleNoteDelete,
+  handleNoteGet,
+  handleNoteRename,
+  handleNoteSave,
+  handleNotesList,
+} from "./routes/notes";
+import {
   handleWhiteboardCreate,
   handleWhiteboardDelete,
   handleWhiteboardGet,
@@ -215,6 +223,13 @@ const API_ROUTES = defineRoutes<Env, ExecutionContext, AuthContext>((r) => [
   r.member("PATCH", "/api/whiteboards/:whiteboardId", handleWhiteboardRename),
   r.member("DELETE", "/api/whiteboards/:whiteboardId", handleWhiteboardDelete),
   r.member("POST", "/api/whiteboards/:whiteboardId/elements", handleWhiteboardSave),
+  // Channel Notes
+  r.member("GET", "/api/channels/:channelId/notes", handleNotesList),
+  r.member("POST", "/api/channels/:channelId/notes", handleNoteCreate),
+  r.member("GET", "/api/notes/:noteId", handleNoteGet),
+  r.member("PATCH", "/api/notes/:noteId", handleNoteRename),
+  r.member("DELETE", "/api/notes/:noteId", handleNoteDelete),
+  r.member("POST", "/api/notes/:noteId/updates", handleNoteSave),
 
   // Attachments
   r.member("POST", "/api/attachments", handleAttachmentUpload),
