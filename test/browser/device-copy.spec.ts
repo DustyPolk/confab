@@ -808,6 +808,8 @@ for (const [what, script] of [
       await composer(page).fill("still works");
       await page.getByRole("button", { name: "Send" }).click();
       await expect(inTimeline(page, "still works")).toBeVisible();
+      // It shows before the server has it, and a reload would cancel the sending.
+      await expect(page.locator(".message-state--pending")).toHaveCount(0);
       await page.reload();
       await expect(inTimeline(page, "still works")).toBeVisible();
       await waitForRealtimeConnected(page);
