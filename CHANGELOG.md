@@ -100,6 +100,8 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   while a save was under way counted as saved without having been sent, so other Members kept the
   older shape, and the unsent copy could later win over a deletion. Shapes that two Members drew at
   the same moment were also saved again by every open editor.
+- Ctrl-C during a restore, just as a Docker command started, could end that command before Docker
+  ran and roll a good restore back. The command now runs, and the Ctrl-C is reported as before.
 
 ### Security
 
