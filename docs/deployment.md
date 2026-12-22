@@ -67,7 +67,7 @@ ln -s env/production.env .env
 
 **Building it yourself.** `docker compose up -d --build` builds the image from the checkout and gives
 it the same name, so use it to run your own changes. Compose also builds when the image cannot be
-pulled. The build needs `node:26.12.1-trixie-slim`, `cloudflare/workerd:1.20261214.1`, and the npm
+pulled. The build needs `node:26.12.1-trixie-slim`, `cloudflare/workerd:1.20261217.1`, and the npm
 registry. To go back to the published image, run `docker compose pull workerd` and
 `docker compose up -d`.
 
@@ -1594,7 +1594,7 @@ Production image (`docker/production.Dockerfile`):
 - Multi-stage build: `node:26.12.1-trixie-slim` installs dependencies with pnpm 12.29.0 from the
   frozen lockfile, builds `dist/web` (SPA) and prebundles `dist/worker/index.js` with the repository's
   existing `scripts/build.mjs`.
-- Runtime stage is `cloudflare/workerd:1.20261214.1` with `no_bundle: true` in the existing
+- Runtime stage is `cloudflare/workerd:1.20261217.1` with `no_bundle: true` in the existing
   `wrangler.jsonc`; only `dist/worker/index.js`, `dist/web/`, and `wrangler.jsonc` are copied.
   There is no shell, Node, pnpm, esbuild, or source in the runtime image.
 - Runs as UID/GID `65532` with a read-only root filesystem. Only the named `/data` volume is
@@ -3238,7 +3238,7 @@ returns `503` and WebSockets reconnect), and the application owns all schema mig
 
 | Component | Pinned value | Recorded in |
 | --- | --- | --- |
-| workerd runtime | `cloudflare/workerd:1.20261214.1` (image label `org.confab.workerd-version=1.20261214.1`) | `docker/production.Dockerfile`, `wrangler.jsonc`/`package.json`, image label, snapshot `image.pinned.workerd` |
+| workerd runtime | `cloudflare/workerd:1.20261217.1` (image label `org.confab.workerd-version=1.20261217.1`) | `docker/production.Dockerfile`, `wrangler.jsonc`/`package.json`, image label, snapshot `image.pinned.workerd` |
 | Caddy ingress | `caddy:2.11.9` | `compose.yaml`, snapshot `image.pinned.caddy` |
 | Build stage Node | `node:26.12.1-trixie-slim` | `docker/production.Dockerfile`, snapshot `image.pinned.nodeBuildImage` |
 | Application image | `ghcr.io/dustypolk/confab:<version>`; a published version is never replaced | snapshot `image.app.id` and `image.app.ref` |

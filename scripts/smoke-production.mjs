@@ -394,8 +394,8 @@ async function checkProductionImage() {
 
   const version = run("docker", ["run", "--rm", "--entrypoint", "/usr/local/bin/workerd", IMAGE, "--version"]);
   assert(
-    version.stdout.includes("2026-12-14") || version.stdout.includes("1.20261214.1"),
-    `workerd --version did not report the pinned 1.20261214.1 build: ${version.stdout.trim()}`,
+    version.stdout.includes("2026-12-17") || version.stdout.includes("1.20261217.1"),
+    `workerd --version did not report the pinned 1.20261217.1 build: ${version.stdout.trim()}`,
   );
 
   // The runtime stage is distroless: no shell and no Node/build toolchain.

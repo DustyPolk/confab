@@ -25,6 +25,8 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   before this one cannot read version 2 and starts a new history.
 - Backup status for Admins is off until you set it up (`docs/deployment.md`, "Backup status for
   Admins"). The database migrates to schema 28 (Migration 28 adds the `backup_status` table).
+- workerd is now `1.20261217.1`. A snapshot taken before this upgrade restores with the image it
+  records, so keep that image; `--allow-image-mismatch` does not accept a different workerd version.
 
 ### Added
 

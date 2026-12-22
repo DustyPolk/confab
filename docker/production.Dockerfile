@@ -33,7 +33,7 @@ COPY src ./src
 
 RUN pnpm build
 
-FROM cloudflare/workerd:1.20261214.1 AS runtime
+FROM cloudflare/workerd:1.20261217.1 AS runtime
 
 LABEL org.opencontainers.image.title="confab" \
       org.opencontainers.image.source="https://github.com/DustyPolk/confab" \
@@ -41,7 +41,7 @@ LABEL org.opencontainers.image.title="confab" \
       org.opencontainers.image.licenses="MIT" \
       org.opencontainers.image.description="Self-hosted Confab production image" \
       org.opencontainers.image.version="0.3.0-beta.1" \
-      org.confab.workerd-version="1.20261214.1"
+      org.confab.workerd-version="1.20261217.1"
 
 WORKDIR /app
 
