@@ -9,6 +9,28 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- **Copy Caddy's certificates once, before `docker compose up -d`.** Caddy no longer runs as root, so it
+  keeps its certificates in a new volume, `confab_proxy-data`. The command is in
+  `docs/deployment.md`, "Upgrade steps", step 2. If you skip it, Caddy gets new certificates by
+  itself, which counts toward the certificate authority's rate limit. The old volumes stay as they
+  were, for going back or restoring an older snapshot.
+- `docker/Caddyfile` must be readable by everyone (mode `0644`), because Caddy no longer reads it as
+  root.
+- workerd may now use at most 2 GiB of memory and Caddy 1 GiB. That suits about 2,000 connected
+  Members. For more, set `CONFAB_WORKERD_MEMORY` (and `CONFAB_CADDY_MEMORY`) in `env/production.env`.
+- Snapshots taken before this release still restore. They bring back their own `compose.yaml`, with
+  Caddy as root and no limits, and the restore says so: put this release's `compose.yaml` back
+  afterwards and run `docker compose up -d`.
+
+### Security
+
+- Caddy runs without root and with no Linux capabilities. Both production containers have memory and
+  process limits. A restore refuses a snapshot that drops any of these settings.
+- The Node, workerd, and Caddy images are pinned by digest as well as version, and Dependabot proposes
+  updates. The backup helper images are pinned the same way.
+
 ### Added
 
 - The Account menu (**You** on a phone) has a **Notifications** item, which opens the push and other

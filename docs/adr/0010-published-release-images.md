@@ -16,4 +16,4 @@ Installing Confab meant building it: a Node build stage, the npm registry, and s
 - The version is written in several files. `scripts/release.mjs set` changes them together, and a unit test fails when they disagree.
 - The build stage runs on the builder's CPU and the runtime stage only copies files, so arm64 costs a few extra seconds and no emulation. A `RUN` in the runtime stage would end that.
 - The release job trusts the CI result of the tagged commit instead of running the suites again. It does start the built image and wait for it to be healthy before publishing.
-- Images are pinned by version tag, not digest, like the other images here.
+- The app's image is pinned by version tag, not digest: the release that names it is what builds it. The other images are pinned by digest as well (rule S14 in `docs/security-model.md`).

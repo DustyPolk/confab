@@ -43,7 +43,7 @@ rule, and new code must keep it.
 | S11 | The browser loads nothing from other hosts. The server contacts only the operator's mail host and known push services, and only when turned on. | `test/browser/smoke.spec.ts`, `test/integration/push.test.ts`, `test/unit/mail-config.test.ts` | |
 | S12 | Logs hold a fixed set of fields: never Message text, passwords, cookies, or tokens. The one exception is the first-run setup token, while setup is open. | `test/unit/logging.test.ts`, `test/integration/logging.test.ts` | |
 | S13 | A device keeps only what the [Device copy](#the-device-copy) section allows, and wipes it when that section says. | | `.scratch/speed-and-security/issues/07-open-from-the-device-copy.md` |
-| S14 | Production containers run without root, with no spare privileges, with memory and process limits, from images pinned by digest. | | `.scratch/speed-and-security/issues/05-tighten-the-production-containers.md` |
+| S14 | Production containers run without root, with no spare privileges, with memory and process limits, from images pinned by digest. | `test/unit/container-hardening.test.ts` | `.scratch/speed-and-security/issues/05-tighten-the-production-containers.md` |
 
 ## The Device copy
 

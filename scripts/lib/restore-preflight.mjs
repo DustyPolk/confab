@@ -18,7 +18,7 @@ import {
   validateConfigFileMode,
   validateManifest,
 } from "./backup.mjs";
-import { parseComposeYaml, validateComposeConfig, validateComposeYaml, validateEnvFileForCompose } from "./compose.mjs";
+import { hasContainerLimits, parseComposeYaml, validateComposeConfig, validateComposeYaml, validateEnvFileForCompose } from "./compose.mjs";
 import * as ops from "./ops.mjs";
 
 // workerd runs as UID/GID 65532 and reads the env file through group 65532.
@@ -256,6 +256,13 @@ export async function prepareSnapshotForRestore({ config, info, snapshotDir, log
   if (composeYamlValidation.parsed.services.caddy.env_file !== undefined) {
     logger.warn(
       `The snapshot's compose.yaml predates the change that gave Caddy only CONFAB_DOMAIN and CONFAB_ACME_EMAIL: it gives Caddy the whole env file, SMTP_PASSWORD included. ` +
+        `After the restore, replace ${config.composeFile} with the current compose.yaml from the repository and run docker compose up -d.`,
+    );
+  }
+
+  if (!hasContainerLimits(composeYamlValidation.parsed)) {
+    logger.warn(
+      `The snapshot's compose.yaml predates the change that took root from Caddy and gave both containers memory and process limits, so the restore starts Caddy as root. ` +
         `After the restore, replace ${config.composeFile} with the current compose.yaml from the repository and run docker compose up -d.`,
     );
   }
