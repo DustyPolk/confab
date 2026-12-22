@@ -107,7 +107,7 @@ function PendingReset({
         {resolveDisplayName(reset.createdBy)} (@{reset.createdBy.handle}) made a password reset link
         for your account on {madeAt}.{" "}
         {emailEnabled
-          ? "Confab sends such a link only to your email address. Whoever opens it can choose a new password for you."
+          ? "New links are sent only to your email address, but an older one may have been shown to an Admin. Whoever opens it can choose a new password for you."
           : "Whoever has it can sign in as you."}{" "}
         If you didn’t ask for it, cancel it.
         {error !== null ? <strong> {error}</strong> : null}

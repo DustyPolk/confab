@@ -174,7 +174,7 @@ test.describe("with email on", () => {
       async ({ app, admin, aliceId }) => {
         expect((await admin.post(`/api/admin/members/${aliceId}/password-resets`)).status).toBe(201);
         await signInThroughUi(page, app, ALICE.email, ALICE.password);
-        await expect(warningOn(page)).toContainText("Confab sends such a link only to your email address.");
+        await expect(warningOn(page)).toContainText("New links are sent only to your email address");
         await expect(warningOn(page)).not.toContainText("Whoever has it can sign in as you");
       },
       { env: fixtures.env(), mail: { trustedCaPem: fixtures.pki.caPem } },
