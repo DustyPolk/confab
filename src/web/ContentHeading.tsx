@@ -4,7 +4,15 @@ import { useContextMenuController } from "./context-menu/ContextMenuProvider";
 import { ChevronDownIcon, PencilIcon, TrashIcon } from "./Icons";
 import { usePhoneLayout } from "./phone-layout";
 
-/** The name of an open Project or Whiteboard, with renaming and deleting in place. */
+export type ContentNoun = "project" | "whiteboard" | "note";
+
+const NAME_LABELS: Record<ContentNoun, string> = {
+  project: "Project name",
+  whiteboard: "Whiteboard name",
+  note: "Note name",
+};
+
+/** The name of an open Project, Whiteboard, or Note, with renaming and deleting in place. */
 export function ContentHeading({
   noun,
   icon,
@@ -15,14 +23,15 @@ export function ContentHeading({
   onRename,
   onDelete,
 }: {
-  noun: "project" | "whiteboard";
+  noun: ContentNoun;
   icon: ReactNode;
   name: string;
   maxLength: number;
   /** What else goes when it is deleted, for example "its 3 tasks". */
   loses: string | null;
   canDelete: boolean;
-  onRename: (name: string) => Promise<boolean>;
+  /** Left out when the name is edited elsewhere. */
+  onRename?: (name: string) => Promise<boolean>;
   onDelete: () => Promise<boolean>;
 }): React.JSX.Element {
   const [draft, setDraft] = useState<string | null>(null);
@@ -39,7 +48,7 @@ export function ContentHeading({
     setBusy(false);
   }
 
-  if (draft !== null) {
+  if (draft !== null && onRename !== undefined) {
     return (
       <form
         className="project-heading"
@@ -51,7 +60,7 @@ export function ContentHeading({
         {icon}
         <input
           className="projects-title project-title-input"
-          aria-label={noun === "project" ? "Project name" : "Whiteboard name"}
+          aria-label={NAME_LABELS[noun]}
           autoFocus
           disabled={busy}
           value={draft}
@@ -101,7 +110,7 @@ export function ContentHeading({
       </div>
     );
   }
-  if (isPhone) {
+  if (isPhone && (canDelete || onRename !== undefined)) {
     return (
       <div className="project-heading">
         <h3 id="content-heading" className="projects-title">
@@ -118,13 +127,17 @@ export function ContentHeading({
                 // Renaming moves the focus to its own field.
                 restoreFocusTo: null,
                 items: [
-                  {
-                    kind: "action",
-                    id: "rename",
-                    label: `Rename ${noun}`,
-                    icon: "pencil",
-                    onSelect: () => setDraft(name),
-                  },
+                  ...(onRename !== undefined
+                    ? [
+                        {
+                          kind: "action" as const,
+                          id: "rename",
+                          label: `Rename ${noun}`,
+                          icon: "pencil" as const,
+                          onSelect: () => setDraft(name),
+                        },
+                      ]
+                    : []),
                   ...(canDelete
                     ? [
                         {
@@ -154,19 +167,21 @@ export function ContentHeading({
       <h3
         id="content-heading"
         className="projects-title"
-        onClick={() => setDraft(name)}
+        onClick={onRename === undefined ? undefined : () => setDraft(name)}
       >
         {name}
       </h3>
-      <button
-        type="button"
-        className="button--icon"
-        aria-label={`Rename ${noun}`}
-        title={`Rename ${noun}`}
-        onClick={() => setDraft(name)}
-      >
-        <PencilIcon size={15} />
-      </button>
+      {onRename === undefined ? null : (
+        <button
+          type="button"
+          className="button--icon"
+          aria-label={`Rename ${noun}`}
+          title={`Rename ${noun}`}
+          onClick={() => setDraft(name)}
+        >
+          <PencilIcon size={15} />
+        </button>
+      )}
       {canDelete ? (
         <button
           type="button"

@@ -1769,6 +1769,32 @@ export const MIGRATIONS: readonly Migration[] = [
       )`,
     ],
   },
+  {
+    version: 29,
+    name: "notes",
+    statements: [
+      // Notes belong to a Channel; a DM has none. `version` grows with every change.
+      `CREATE TABLE notes (
+        id TEXT PRIMARY KEY,
+        conversation_id TEXT NOT NULL REFERENCES channels(conversation_id),
+        name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 100),
+        created_by TEXT NOT NULL REFERENCES users(id),
+        created_at TEXT NOT NULL,
+        updated_by TEXT NOT NULL REFERENCES users(id),
+        updated_at TEXT NOT NULL,
+        version INTEGER NOT NULL CHECK (version >= 1)
+      )`,
+      `CREATE INDEX notes_conversation_idx ON notes(conversation_id, created_at, id)`,
+      // The text, as Yjs updates. revision is the Note version that stored one.
+      // When there are many, one row with all of them merged takes their place.
+      `CREATE TABLE note_updates (
+        note_id TEXT NOT NULL REFERENCES notes(id),
+        revision INTEGER NOT NULL,
+        data BLOB NOT NULL,
+        PRIMARY KEY (note_id, revision)
+      )`,
+    ],
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

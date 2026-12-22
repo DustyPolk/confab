@@ -248,6 +248,10 @@ export interface ConfigEnv extends MailEnv {
   WHITEBOARD_WRITE_RATE_LIMIT_MAX?: string;
   /** Whiteboard mutation throttling: window length in seconds (positive integer). */
   WHITEBOARD_WRITE_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** Note mutation throttling: maximum attempts per window, per Member (positive integer). */
+  NOTE_WRITE_RATE_LIMIT_MAX?: string;
+  /** Note mutation throttling: window length in seconds (positive integer). */
+  NOTE_WRITE_RATE_LIMIT_WINDOW_SECONDS?: string;
   /**
    * Pending Avatar upload reservation lifetime in seconds (positive integer;
    * default 900). Interrupted uploads older than this are swept by the DO alarm.
@@ -554,6 +558,15 @@ export const RATE_LIMIT_POLICIES = {
   whiteboardWrite: {
     maxEnvVar: "WHITEBOARD_WRITE_RATE_LIMIT_MAX",
     windowEnvVar: "WHITEBOARD_WRITE_RATE_LIMIT_WINDOW_SECONDS",
+    defaultMaxAttempts: 300,
+    defaultWindowSeconds: 60,
+    partition: "user",
+    resetOnSuccess: false,
+  },
+  // An open Note saves at most about twice a second while its Member writes.
+  noteWrite: {
+    maxEnvVar: "NOTE_WRITE_RATE_LIMIT_MAX",
+    windowEnvVar: "NOTE_WRITE_RATE_LIMIT_WINDOW_SECONDS",
     defaultMaxAttempts: 300,
     defaultWindowSeconds: 60,
     partition: "user",

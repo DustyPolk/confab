@@ -4,6 +4,7 @@ import { expect } from "vitest";
 
 import type { MemberDirectoryEntry, Message, NotificationPreferenceLevel, ThreadSummary } from "../../src/shared/api";
 import type {
+  NoteUpdatedEvent,
   PinUpdatedPayload,
   ProjectUpdatedEvent,
   TaskUpdatedEvent,
@@ -48,7 +49,7 @@ export interface HubApi {
   ): void;
   publishNotificationPreferenceUpdated(state: FakeState, userId: string, conversationId: string, level: NotificationPreferenceLevel): void;
   publishPinUpdated(state: FakeState, payload: PinUpdatedPayload): void;
-  publishChannelContentEvent(state: FakeState, event: ProjectUpdatedEvent | TaskUpdatedEvent | WhiteboardUpdatedEvent): void;
+  publishChannelContentEvent(state: FakeState, event: ProjectUpdatedEvent | TaskUpdatedEvent | WhiteboardUpdatedEvent | NoteUpdatedEvent): void;
   publishReactionUpdated(state: FakeState, conversationId: string, messageId: string): void;
   publishReadStateUpdated(
     state: FakeState,

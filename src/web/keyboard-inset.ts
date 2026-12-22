@@ -35,7 +35,10 @@ export function trackKeyboardInset(): void {
         window.scrollTo(0, 0);
       }
     }
-    field?.scrollIntoView({ block: "nearest" });
+    // The editor of a Note keeps the line with the cursor in view itself.
+    if (field?.matches(NOTE_TEXT) === false) {
+      field.scrollIntoView({ block: "nearest" });
+    }
   };
   viewport.addEventListener("resize", update);
   document.addEventListener("focusout", () => {
@@ -64,7 +67,11 @@ function stopFocusPush(): void {
       const touch = event.touches[0];
       const field = event.touches.length === 1 ? shellField(event.target) : null;
       tap =
-        field === null || touch === undefined || field === document.activeElement
+        // In a Note, the browser has to see the tap to put the cursor there.
+        field === null ||
+        touch === undefined ||
+        field === document.activeElement ||
+        field.matches(NOTE_TEXT)
           ? null
           : { field, x: touch.clientX, y: touch.clientY, at: event.timeStamp };
     },
@@ -128,10 +135,14 @@ export function trackShortScreen(): void {
   window.addEventListener("resize", update);
 }
 
+const NOTE_TEXT = ".note-text";
+
 /** The text field at `target`, if it is part of the shell's own layout. */
 function shellField(target: EventTarget | null): HTMLElement | null {
   return target instanceof HTMLElement &&
-    target.matches("textarea, input:not([type]), input:is([type=text], [type=search], [type=email])") &&
+    target.matches(
+      `textarea, input:not([type]), input:is([type=text], [type=search], [type=email]), ${NOTE_TEXT}`,
+    ) &&
     target.closest(".shell") !== null &&
     target.closest("[role=dialog]:not(.task-page), .excalidraw") === null
     ? target

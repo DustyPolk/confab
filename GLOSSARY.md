@@ -154,6 +154,16 @@ _Avoid_: State, stage
 The one Channel member responsible for a Task.
 _Avoid_: Owner
 
+### Notes
+
+**Note**:
+A named page of text that belongs to one Channel and that exactly that Channel's members can read and write.
+_Avoid_: Document, page, wiki
+
+**Block**:
+One paragraph, heading, list item, to-do, quote, or piece of code in a Note. Two Members can write in the same Block at the same time.
+_Avoid_: Line, node
+
 ### Whiteboards
 
 **Whiteboard**:

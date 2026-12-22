@@ -210,5 +210,45 @@ test("uses the whole app by touch on a phone", async ({ page }) => {
     await tap(page, page.getByRole("link", { name: "All whiteboards" }));
     await tap(page, page.getByRole("link", { name: "Sketch" }));
     await expect(canvas).toBeVisible();
+
+    // A note, written with the toolbar that sits on the keyboard.
+    await tap(page, page.getByRole("link", { name: "All whiteboards" }));
+    await tap(page, page.getByRole("link", { name: "Notes", exact: true }));
+    await page.getByRole("textbox", { name: "New note name" }).fill("Packing");
+    await tap(page, page.getByRole("button", { name: "Create" }));
+    const text = page.getByRole("textbox", { name: "Note text" });
+    const formatting = page.getByRole("toolbar", { name: "Formatting" });
+    await expect(text).toBeVisible();
+    await expect(formatting).toBeHidden();
+    await tap(page, text.locator("[data-note-block]"));
+    await expect(text).toBeFocused();
+    await page.setViewportSize({ width: full.width, height: full.height - 300 });
+    await expect(tabs).toBeHidden();
+    await tap(page, formatting.getByRole("button", { name: "To-do list" }));
+    await expect(text).toBeFocused();
+    for (let index = 1; index <= 15; index += 1) {
+      await page.keyboard.type(`Thing ${index}`);
+      await page.keyboard.press("Enter");
+    }
+    await page.keyboard.type("Charger");
+    const charger = text.locator("[data-note-block]").filter({ hasText: "Charger" });
+    await expect(charger).toBeInViewport({ ratio: 1 });
+    const bar = (await formatting.boundingBox())!;
+    expect(bar.y + bar.height).toBeLessThanOrEqual(full.height - 300);
+    const line = (await charger.boundingBox())!;
+    expect(line.y + line.height).toBeLessThanOrEqual(bar.y);
+    await tap(page, charger.getByRole("checkbox"));
+    await expect(charger.getByRole("checkbox")).toBeChecked();
+    await expect(text).toBeFocused();
+    await expectFullWidth(page);
+    await expect(page.getByTestId("note-status")).toHaveText("Saved");
+    await page.setViewportSize(full);
+    await tap(page, page.getByRole("link", { name: "All notes" }));
+    await tap(page, page.getByRole("link", { name: "Packing" }));
+    await expect(charger.getByRole("checkbox")).toBeChecked();
+    await tap(page, page.getByRole("button", { name: "Packing" }));
+    await tap(page, page.getByRole("menuitem", { name: "Delete note" }));
+    await tap(page, page.getByRole("button", { name: "Delete note" }));
+    await expect(page.getByText("No notes in #general yet")).toBeVisible();
   });
 });

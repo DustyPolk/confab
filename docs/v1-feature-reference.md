@@ -2293,6 +2293,44 @@ Admin override, and none in DMs.
 - Not supported: images, embedded web pages, other Members' cursors, and the public shape library.
   The canvas background and the shape library stay on one device.
 
+## Channel Notes
+
+A Note is a named page of text in one Channel. Access works as for Projects and Whiteboards: Channel
+membership only, the same `404` for an unknown Note and a hidden one, no Admin override, and none in
+DMs.
+
+| Method and path | Behavior |
+| --- | --- |
+| `GET /api/channels/:channelId/notes` | Returns `{ notes }`, oldest first, without their text. |
+| `POST /api/channels/:channelId/notes` | Body `{ name }` (1 to 100 characters). Returns `201 { note }`. At most 200 Notes per Channel (`422 note_limit_reached`). |
+| `GET /api/notes/:noteId` | Returns `{ note, format, updates }`. With `?since=<version>`, only what was saved after that version. |
+| `PATCH /api/notes/:noteId` | Renames the Note. |
+| `DELETE /api/notes/:noteId` | Deletes it with its text. Allowed for the same Members as deleting a Project (`403 note_delete_forbidden` otherwise). |
+| `POST /api/notes/:noteId/updates` | Body `{ format, update }`. Adds one edit and returns `{ note }`. |
+
+- The text is a [Yjs](https://yjs.dev) document, and `update` is a Yjs update in base64. Updates give
+  the same text in whatever order they arrive, so edits to one paragraph merge by character and
+  nobody's save overwrites another's. The server checks that an update is well formed and stores it
+  without reading the text.
+- Every save is a row in `note_updates`. At 200 rows, or when a Note reaches its size limit, the rows
+  are merged into one, which also drops the content of deleted text.
+- Limit: 1 MiB per Note as stored (`422 note_full`). A full Note still accepts deletions.
+- The editor is [Tiptap](https://tiptap.dev). All Blocks are one node type whose kind, indent, and
+  check mark are attributes, because changing an attribute does not disturb someone who is typing in
+  the Block. When a Member deletes or joins a Block while another writes in it, the new words come
+  back as a Block of their own (`src/web/note-rescue.ts`).
+- `format` is the version of what a Note can contain (`NOTE_FORMAT`). An editor removes what it does
+  not know, so a tab from before an upgrade gets `409 note_editor_outdated` and asks for a reload.
+  Raise it with every new node, mark, or attribute.
+- Changes are throttled per Member by `NOTE_WRITE_RATE_LIMIT_*` (default `300 / 60s`).
+- Realtime: `note.updated` goes to the Channel's members with the name, last editor, and new version
+  only. Whoever has the Note open then fetches the new updates.
+- Web: `/channels/:slug/notes` and `/channels/:slug/notes/:noteId`. The editor is downloaded only when
+  a Note is opened. `/` opens a menu of Block types, Markdown shortcuts work while typing and when
+  pasting, and touch screens get a toolbar above the keyboard.
+- Not supported: images and files, tables, other Members' cursors, version history, and finding Notes
+  through Search.
+
 ## Composer media QoL and image Lightbox (v0.2)
 
 - **Clipboard image paste & drag-and-drop uploads:** `src/web/composer-media.ts`,

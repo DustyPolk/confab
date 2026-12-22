@@ -125,6 +125,7 @@ const POLICY_BUCKET_PREFIX: Readonly<Record<RateLimitPolicyName, string>> = {
   pinToggle: "pin_toggle:",
   projectWrite: "project_write:",
   whiteboardWrite: "whiteboard_write:",
+  noteWrite: "note_write:",
   backupStatus: "backup_status:",
 };
 
@@ -284,6 +285,11 @@ export function projectWriteRateLimitBucket(userId: string): string {
 /** Whiteboard mutations, saves of a drawing included, are throttled per Member. */
 export function whiteboardWriteRateLimitBucket(userId: string): string {
   return `${POLICY_BUCKET_PREFIX.whiteboardWrite}${userId}`;
+}
+
+/** Note mutations, saves of the text included, are throttled per Member. */
+export function noteWriteRateLimitBucket(userId: string): string {
+  return `${POLICY_BUCKET_PREFIX.noteWrite}${userId}`;
 }
 
 /** Backup status posts share one window: there is one reporter, the host's backup script. */

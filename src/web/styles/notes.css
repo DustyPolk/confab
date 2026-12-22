@@ -1,0 +1,494 @@
+/* One open Note. The list shares the Project list's table, and the frame
+   around it is in whiteboards.css. */
+
+.note-editor {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.note-scroll {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.note-page {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+  width: 100%;
+  max-width: 780px;
+  margin: 0 auto;
+  padding: 40px 32px 0;
+}
+
+.note-title {
+  flex: 0 0 auto;
+  margin-bottom: var(--space-3);
+  font-size: 32px;
+}
+
+.note-content {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+}
+
+/* Fills the page, so a press anywhere below the text goes to its end */
+.note-text {
+  position: relative;
+  flex: 1 0 auto;
+  padding-bottom: 96px;
+  color: var(--text);
+  font-size: var(--text-lead);
+  font-variant-ligatures: none;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  white-space: break-spaces;
+  outline: none;
+  counter-reset: note-0 note-1 note-2 note-3 note-4 note-5 note-6;
+}
+
+/* Blocks */
+
+.note-block {
+  --indent: 0;
+  position: relative;
+  margin: 0 0 0 calc(var(--indent) * 26px);
+  padding: 3px 0;
+  color: inherit;
+  font: inherit;
+}
+
+.note-block[data-indent="1"] {
+  --indent: 1;
+}
+
+.note-block[data-indent="2"] {
+  --indent: 2;
+}
+
+.note-block[data-indent="3"] {
+  --indent: 3;
+}
+
+.note-block[data-indent="4"] {
+  --indent: 4;
+}
+
+.note-block[data-indent="5"] {
+  --indent: 5;
+}
+
+.note-block[data-indent="6"] {
+  --indent: 6;
+}
+
+.note-block--heading1,
+.note-block--heading2,
+.note-block--heading3 {
+  color: var(--text-strong);
+  font-weight: 650;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+}
+
+.note-block--heading1 {
+  margin-top: 28px;
+  font-size: 26px;
+}
+
+.note-block--heading2 {
+  margin-top: 22px;
+  font-size: 21px;
+}
+
+.note-block--heading3 {
+  margin-top: 16px;
+  font-size: 18px;
+}
+
+.note-text > .note-block:first-child {
+  margin-top: 0;
+}
+
+.note-block--bullet,
+.note-block--number,
+.note-block--todo {
+  padding-left: 26px;
+  list-style: none;
+}
+
+.note-block--bullet > li::before,
+.note-block--number > li::before {
+  position: absolute;
+  left: 0;
+  width: 20px;
+  text-align: center;
+}
+
+.note-block--bullet > li::before {
+  content: "•";
+}
+
+.note-block--bullet:is([data-indent="1"], [data-indent="4"]) > li::before {
+  content: "◦";
+}
+
+.note-block--bullet:is([data-indent="2"], [data-indent="5"]) > li::before {
+  content: "▪";
+}
+
+/* A number counts on through deeper blocks, and starts over after anything else
+   at its own level or above. */
+.note-block[data-indent="0"] {
+  counter-reset: note-1 note-2 note-3 note-4 note-5 note-6;
+}
+
+.note-block[data-indent="0"]:not(.note-block--number) {
+  counter-reset: note-0 note-1 note-2 note-3 note-4 note-5 note-6;
+}
+
+.note-block[data-indent="1"] {
+  counter-reset: note-2 note-3 note-4 note-5 note-6;
+}
+
+.note-block[data-indent="1"]:not(.note-block--number) {
+  counter-reset: note-1 note-2 note-3 note-4 note-5 note-6;
+}
+
+.note-block[data-indent="2"] {
+  counter-reset: note-3 note-4 note-5 note-6;
+}
+
+.note-block[data-indent="2"]:not(.note-block--number) {
+  counter-reset: note-2 note-3 note-4 note-5 note-6;
+}
+
+.note-block[data-indent="3"] {
+  counter-reset: note-4 note-5 note-6;
+}
+
+.note-block[data-indent="3"]:not(.note-block--number) {
+  counter-reset: note-3 note-4 note-5 note-6;
+}
+
+.note-block[data-indent="4"] {
+  counter-reset: note-5 note-6;
+}
+
+.note-block[data-indent="4"]:not(.note-block--number) {
+  counter-reset: note-4 note-5 note-6;
+}
+
+.note-block[data-indent="5"] {
+  counter-reset: note-6;
+}
+
+.note-block[data-indent="5"]:not(.note-block--number) {
+  counter-reset: note-5 note-6;
+}
+
+.note-block[data-indent="6"]:not(.note-block--number) {
+  counter-reset: note-6;
+}
+
+.note-block--number[data-indent="0"] {
+  counter-increment: note-0;
+}
+
+.note-block--number[data-indent="1"] {
+  counter-increment: note-1;
+}
+
+.note-block--number[data-indent="2"] {
+  counter-increment: note-2;
+}
+
+.note-block--number[data-indent="3"] {
+  counter-increment: note-3;
+}
+
+.note-block--number[data-indent="4"] {
+  counter-increment: note-4;
+}
+
+.note-block--number[data-indent="5"] {
+  counter-increment: note-5;
+}
+
+.note-block--number[data-indent="6"] {
+  counter-increment: note-6;
+}
+
+.note-block--number[data-indent="0"] > li::before {
+  content: counter(note-0) ".";
+}
+
+.note-block--number[data-indent="1"] > li::before {
+  content: counter(note-1, lower-alpha) ".";
+}
+
+.note-block--number[data-indent="2"] > li::before {
+  content: counter(note-2, lower-roman) ".";
+}
+
+.note-block--number[data-indent="3"] > li::before {
+  content: counter(note-3) ".";
+}
+
+.note-block--number[data-indent="4"] > li::before {
+  content: counter(note-4, lower-alpha) ".";
+}
+
+.note-block--number[data-indent="5"] > li::before {
+  content: counter(note-5, lower-roman) ".";
+}
+
+.note-block--number[data-indent="6"] > li::before {
+  content: counter(note-6) ".";
+}
+
+.note-block--number > li::before {
+  width: auto;
+  min-width: 20px;
+  text-align: right;
+}
+
+.note-check {
+  position: absolute;
+  top: 3px;
+  left: 0;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 1.55em;
+  user-select: none;
+}
+
+.note-check input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.note-block--todo[data-checked="true"] [data-note-text] {
+  color: var(--text-muted);
+  text-decoration: line-through;
+}
+
+.note-block--quote {
+  margin-block: 4px;
+  padding-left: var(--space-4);
+  border-left: 3px solid var(--text-strong);
+}
+
+.note-block--code {
+  margin-block: 6px;
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-md);
+  background: var(--code-bg);
+  font-family: var(--font-mono);
+  font-size: 14px;
+  line-height: 1.5;
+  white-space: inherit;
+}
+
+.note-block--code code {
+  display: block;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  white-space: inherit;
+}
+
+.note-text a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.note-text :not(pre) > code {
+  padding: 1px 5px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+  color: var(--code-inline-text);
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+}
+
+/* What an empty block is, while the cursor is in it */
+
+.note-block.is-empty::after {
+  position: absolute;
+  top: 3px;
+  left: 0;
+  color: var(--text-subtle);
+  pointer-events: none;
+}
+
+.note-block--text.is-empty::after {
+  content: "Write something, or press / for headings and lists";
+}
+
+.note-block--heading1.is-empty::after {
+  content: "Heading 1";
+}
+
+.note-block--heading2.is-empty::after {
+  content: "Heading 2";
+}
+
+.note-block--heading3.is-empty::after {
+  content: "Heading 3";
+}
+
+.note-block--bullet.is-empty::after,
+.note-block--number.is-empty::after {
+  left: 26px;
+  content: "List";
+}
+
+.note-block--todo.is-empty::after {
+  left: 26px;
+  content: "To-do";
+}
+
+.note-block--quote.is-empty::after {
+  left: var(--space-4);
+  content: "Quote";
+}
+
+/* Toolbar: over the selection with a mouse, above the keyboard on a touch screen */
+
+.note-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.note-tool {
+  flex: 0 0 auto;
+  width: 30px;
+  height: 30px;
+}
+
+.note-tool[aria-pressed="true"] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.note-tool-text {
+  font-size: var(--text-sm);
+  font-weight: var(--weight-bold);
+}
+
+.note-tool-separator {
+  flex: 0 0 auto;
+  width: 1px;
+  height: 18px;
+  margin: 0 var(--space-1);
+  background: var(--border);
+}
+
+.note-link-form {
+  gap: var(--space-1);
+}
+
+.note-link-form .option-search {
+  flex: 1 1 220px;
+  min-width: 0;
+  margin: 0;
+}
+
+.note-link-form .option-search[aria-invalid] {
+  border-color: var(--error);
+}
+
+.note-bubble,
+.note-menu {
+  z-index: var(--z-popover);
+  padding: var(--space-1);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: var(--shadow-lg);
+}
+
+.note-menu {
+  position: fixed;
+  width: 220px;
+  overflow-y: auto;
+  color: var(--text-strong);
+  font-size: var(--text-base);
+}
+
+.note-dock {
+  flex: 0 0 auto;
+  border-top: 1px solid var(--border);
+  background: var(--canvas-bg);
+}
+
+.note-dock[hidden] {
+  display: none;
+}
+
+.note-dock .note-toolbar {
+  overflow-x: auto;
+  padding: 2px var(--space-2);
+  scrollbar-width: none;
+}
+
+.note-dock .note-tool {
+  width: 44px;
+  height: 44px;
+}
+
+@media (max-width: 760px) {
+  .note-page {
+    padding: 20px var(--space-4) 0;
+  }
+
+  .note-title {
+    font-size: 26px;
+  }
+
+  .note-block {
+    margin-left: calc(var(--indent) * 22px);
+  }
+
+  .note-text {
+    padding-bottom: 48px;
+  }
+
+  .note-block--text.is-empty::after {
+    content: "Write something…";
+  }
+}
+
+@media (pointer: coarse) {
+  .note-check {
+    /* A finger needs more room than the box shows. */
+    left: -12px;
+    width: 44px;
+    height: 32px;
+    top: 0;
+  }
+
+  .note-check input {
+    width: 20px;
+    height: 20px;
+  }
+}

@@ -519,6 +519,58 @@ export function WhiteboardIcon({ size = 16, ...props }: IconProps): React.JSX.El
   );
 }
 
+export function NoteIcon({ size = 16, ...props }: IconProps): React.JSX.Element {
+  return (
+    <svg {...iconAttrs(size, props)}>
+      <path d="M5.2 3h6.6L15.5 6.7v9.1a1.2 1.2 0 0 1-1.2 1.2H5.2A1.2 1.2 0 0 1 4 15.8V4.2A1.2 1.2 0 0 1 5.2 3z" />
+      <path d="M7 9.2h5.5M7 12.4h5.5" />
+    </svg>
+  );
+}
+
+export function BulletListIcon({ size = 15, ...props }: IconProps): React.JSX.Element {
+  return (
+    <svg {...iconAttrs(size, props)}>
+      <path d="M8 5h9M8 10h9M8 15h9" />
+      <path d="M3.5 5h.01M3.5 10h.01M3.5 15h.01" strokeWidth={2.75} />
+    </svg>
+  );
+}
+
+export function NumberListIcon({ size = 15, ...props }: IconProps): React.JSX.Element {
+  return (
+    <svg {...iconAttrs(size, props)}>
+      <path d="M9 5h8M9 10h8M9 15h8" />
+      <path d="M2.8 4.2L4.2 3.4V8M2.6 12.6c.6-1 2.4-.7 2.2.6-.1.8-1.3 1.5-2.2 2.6h2.4" strokeWidth={1.4} />
+    </svg>
+  );
+}
+
+export function TodoListIcon({ size = 15, ...props }: IconProps): React.JSX.Element {
+  return (
+    <svg {...iconAttrs(size, props)}>
+      <rect x="3" y="3" width="14" height="14" rx="3" />
+      <path d="M6.6 10.2l2.4 2.4 4.6-5" />
+    </svg>
+  );
+}
+
+export function IndentIcon({ size = 15, ...props }: IconProps): React.JSX.Element {
+  return (
+    <svg {...iconAttrs(size, props)}>
+      <path d="M3 4h14M10 8h7M10 12h7M3 16h14M3.5 7.5L6 10l-2.5 2.5" />
+    </svg>
+  );
+}
+
+export function OutdentIcon({ size = 15, ...props }: IconProps): React.JSX.Element {
+  return (
+    <svg {...iconAttrs(size, props)}>
+      <path d="M3 4h14M10 8h7M10 12h7M3 16h14M6 7.5L3.5 10 6 12.5" />
+    </svg>
+  );
+}
+
 export function SidePeekIcon({ size = 16, ...props }: IconProps): React.JSX.Element {
   return (
     <svg {...iconAttrs(size, props)}>

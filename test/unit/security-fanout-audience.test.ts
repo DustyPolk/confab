@@ -282,6 +282,16 @@ const CASES: readonly AudienceCase[] = [
     staleCandidates: STALE,
   },
   {
+    name: "publishChannelContentEvent for a Note in a private Channel",
+    publish: ({ harness }) =>
+      hub.publishChannelContentEvent(harness.state, {
+        type: "note.updated",
+        payload: { conversationId: SECRET, noteId: "not_1", note: null },
+      }),
+    audience: { "note.updated": ["alice", "bob"] },
+    staleCandidates: STALE,
+  },
+  {
     name: "publishConversationUpdated for every member of a private Channel",
     publish: ({ harness }) => hub.publishConversationUpdated(harness.state, SECRET),
     audience: { "conversation.updated": ["alice", "bob"] },

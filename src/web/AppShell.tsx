@@ -214,12 +214,17 @@ export function AppShell({
       ? generalChannel.slug
       : route.kind === "channel" ||
           route.kind === "channel_projects" ||
-          route.kind === "channel_whiteboards"
+          route.kind === "channel_whiteboards" ||
+          route.kind === "channel_notes"
         ? route.slug
         : null;
-  // The Channel's Projects or Whiteboards, open in place of its Messages.
+  // The Channel's Projects, Whiteboards, or Notes, open in place of its Messages.
   const channelContentRoute =
-    route.kind === "channel_projects" || route.kind === "channel_whiteboards" ? route : null;
+    route.kind === "channel_projects" ||
+    route.kind === "channel_whiteboards" ||
+    route.kind === "channel_notes"
+      ? route
+      : null;
   const isNamedChannelRoute = route.kind === "channel" || channelContentRoute !== null;
   const activeChannelSlug = channelSlug;
 
@@ -488,7 +493,7 @@ export function AppShell({
     sidebarStore.clearLiveThreadReplies(activeConversationId);
   }, [sidebarStore, activeConversationId, initialThreadRootId]);
 
-  // Projects and Whiteboards hide the Messages, so new ones there must still alert.
+  // Projects, Whiteboards, and Notes hide the Messages, so new ones there must still alert.
   const visibleConversationId = channelContentRoute !== null ? null : activeConversationId;
   const alertRefs = useRef({
     currentUserId: session.user.id,

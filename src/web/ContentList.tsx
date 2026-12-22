@@ -1,6 +1,7 @@
 import { useRef, useState, type ReactNode } from "react";
 
 import { ApiRequestError } from "./api";
+import type { ContentNoun } from "./ContentHeading";
 import { PlusIcon } from "./Icons";
 
 export interface ContentColumn {
@@ -9,7 +10,7 @@ export interface ContentColumn {
 }
 
 export interface ContentListProps<T> {
-  noun: "project" | "whiteboard";
+  noun: ContentNoun;
   title: string;
   icon: ReactNode;
   columns: readonly ContentColumn[];
@@ -24,7 +25,7 @@ export interface ContentListProps<T> {
   onSignedOut: () => void;
 }
 
-/** A Channel's Projects or Whiteboards as a table, with a row that adds one. */
+/** A Channel's Projects, Whiteboards, or Notes as a table, with a row that adds one. */
 export function ContentList<T>({
   noun,
   title,

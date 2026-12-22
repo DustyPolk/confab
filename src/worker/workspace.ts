@@ -256,6 +256,26 @@ import {
   type SavePushSubscriptionInput,
 } from "./domain/push";
 import {
+  createNote as createNoteInTransaction,
+  deleteNote as deleteNoteInTransaction,
+  getNote as getNoteInTransaction,
+  listNotes as listNotesInTransaction,
+  renameNote as renameNoteInTransaction,
+  saveNote as saveNoteInTransaction,
+  type CreateNoteInput,
+  type CreateNoteResult,
+  type DeleteNoteResult,
+  type GetNoteInput,
+  type GetNoteResult,
+  type ListNotesInput,
+  type ListNotesResult,
+  type NoteRefInput,
+  type RenameNoteInput,
+  type RenameNoteResult,
+  type SaveNoteInput,
+  type SaveNoteResult,
+} from "./domain/notes";
+import {
   createWhiteboard as createWhiteboardInTransaction,
   deleteWhiteboard as deleteWhiteboardInTransaction,
   getWhiteboard as getWhiteboardInTransaction,
@@ -473,6 +493,28 @@ function projectSavedEffects(
   };
 }
 
+/** Post-commit effects of a created, renamed, or written in Note. */
+function noteSavedEffects(
+  result: CreateNoteResult | RenameNoteResult | SaveNoteResult,
+): WorkspacePostCommitEffects {
+  return {
+    publishRealtime:
+      result.status === "ok"
+        ? [
+            {
+              kind: "note.updated",
+              payload: {
+                conversationId: result.note.conversationId,
+                noteId: result.note.id,
+                note: result.note,
+              },
+            },
+          ]
+        : undefined,
+    maintenance: "ensure_alarm",
+  };
+}
+
 /** Post-commit effects of a created, renamed, or drawn on Whiteboard. */
 function whiteboardSavedEffects(
   result: CreateWhiteboardResult | RenameWhiteboardResult | SaveElementsResult,
@@ -626,6 +668,9 @@ export class Workspace extends DurableObject<Env> {
           type: "whiteboard.updated",
           payload: effect.payload,
         });
+        return;
+      case "note.updated":
+        publishChannelContentEvent(this.ctx, { type: "note.updated", payload: effect.payload });
         return;
       case "notification-preference.updated":
         publishNotificationPreferenceUpdated(
@@ -1814,6 +1859,64 @@ export class Workspace extends DurableObject<Env> {
 
   private whiteboardWriteLimit(): RateLimitConfig {
     return resolveRateLimit(this.env, "whiteboardWrite");
+  }
+
+  /** Lists a Channel's Notes, oldest first. */
+  async listNotes(input: ListNotesInput): Promise<ListNotesResult> {
+    return this.runner.run((sql) => listNotesInTransaction(sql, input));
+  }
+
+  /** Reads a Note's text, or only what was stored since a version. */
+  async getNote(input: GetNoteInput): Promise<GetNoteResult> {
+    return this.runner.run((sql) => getNoteInTransaction(sql, input));
+  }
+
+  async createNote(input: CreateNoteInput): Promise<CreateNoteResult> {
+    return this.runner.run(
+      (sql, nowMs) => createNoteInTransaction(sql, input, this.noteWriteLimit(), nowMs),
+      noteSavedEffects,
+    );
+  }
+
+  async renameNote(input: RenameNoteInput): Promise<RenameNoteResult> {
+    return this.runner.run(
+      (sql, nowMs) => renameNoteInTransaction(sql, input, this.noteWriteLimit(), nowMs),
+      noteSavedEffects,
+    );
+  }
+
+  /** Stores what a Member wrote. */
+  async saveNote(input: SaveNoteInput): Promise<SaveNoteResult> {
+    return this.runner.run(
+      (sql, nowMs) => saveNoteInTransaction(sql, input, this.noteWriteLimit(), nowMs),
+      noteSavedEffects,
+    );
+  }
+
+  async deleteNote(input: NoteRefInput): Promise<DeleteNoteResult> {
+    return this.runner.run(
+      (sql, nowMs) => deleteNoteInTransaction(sql, input, this.noteWriteLimit(), nowMs),
+      (result) => ({
+        publishRealtime:
+          result.status === "ok"
+            ? [
+                {
+                  kind: "note.updated",
+                  payload: {
+                    conversationId: result.conversationId,
+                    noteId: result.noteId,
+                    note: null,
+                  },
+                },
+              ]
+            : undefined,
+        maintenance: "ensure_alarm",
+      }),
+    );
+  }
+
+  private noteWriteLimit(): RateLimitConfig {
+    return resolveRateLimit(this.env, "noteWrite");
   }
 
   /** Lists main-timeline root Messages newest-first for a Conversation member. */

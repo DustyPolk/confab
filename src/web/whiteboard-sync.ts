@@ -14,24 +14,12 @@ import {
   type WhiteboardDetailResponse,
   type WhiteboardElement,
 } from "../shared/whiteboards";
-import { ApiRequestError } from "./transport";
+import { ContentSync, type ContentSyncOptions } from "./content-sync";
 
-/** Pause between two saves while someone draws. */
-export const SAVE_INTERVAL_MS = 400;
-const FIRST_RETRY_MS = 2_000;
-const LAST_RETRY_MS = 30_000;
 /** Room for `{"elements":[]}` around the elements of one request. */
 const BATCH_BYTES = MAX_WHITEBOARD_SAVE_BYTES - 1_024;
 
-export type SyncStatus =
-  | { kind: "saved" }
-  | { kind: "saving" }
-  /** The last attempt failed in a way that may pass, and will be repeated. */
-  | { kind: "retrying" }
-  /** The server will not take this drawing as it is. */
-  | { kind: "refused"; message: string };
-
-export interface WhiteboardSyncOptions {
+export interface WhiteboardSyncOptions extends ContentSyncOptions {
   /** Every element in the editor, deleted ones included. */
   readScene: () => readonly WhiteboardElement[];
   /**
@@ -44,9 +32,6 @@ export interface WhiteboardSyncOptions {
   ) => void;
   load: (since: number | null) => Promise<WhiteboardDetailResponse>;
   save: (elements: readonly WhiteboardElement[]) => Promise<SaveWhiteboardElementsResponse>;
-  onStatus: (status: SyncStatus) => void;
-  /** The session ended, or the Whiteboard is gone or closed to this Member. */
-  onLost: (error: ApiRequestError) => void;
 }
 
 type Revision = Pick<WhiteboardElement, "version" | "versionNonce">;
@@ -77,39 +62,22 @@ export function toBatches(elements: readonly WhiteboardElement[]): {
   return { batches, tooLarge };
 }
 
-export class WhiteboardSync {
+export class WhiteboardSync extends ContentSync {
   /** What the server is known to hold, per element. */
   private readonly stored = new Map<string, Revision>();
-  /** The Whiteboard version that the editor has caught up with. */
-  private version: number;
-  private announcedVersion: number;
   private reloadAll = false;
-  private timer: ReturnType<typeof setTimeout> | null = null;
-  private running = false;
-  private again = false;
-  private stopped = false;
-  private retryMs = FIRST_RETRY_MS;
 
   constructor(
     private readonly options: WhiteboardSyncOptions,
     initial: WhiteboardDetailResponse,
   ) {
-    this.version = initial.whiteboard.version;
-    this.announcedVersion = this.version;
+    super(options, initial.whiteboard.version);
     this.remember(initial.elements);
   }
 
   /** Call on every change in the editor. Cheap when nothing was drawn. */
   sceneChanged(): void {
-    this.schedule(SAVE_INTERVAL_MS);
-  }
-
-  /** Call when an event announces a version of this Whiteboard. */
-  versionAnnounced(version: number): void {
-    this.announcedVersion = Math.max(this.announcedVersion, version);
-    if (this.announcedVersion > this.version) {
-      this.runNow();
-    }
+    this.changed();
   }
 
   /** Call after a lost connection: events may have been missed. */
@@ -123,13 +91,7 @@ export class WhiteboardSync {
     return this.unsaved().length > 0;
   }
 
-  /** Sends what is left and stops. */
-  stop(): void {
-    if (this.stopped) {
-      return;
-    }
-    this.stopped = true;
-    this.clearTimer();
+  protected sendRemaining(): void {
     for (const batch of toBatches(this.unsaved()).batches) {
       this.options.save(batch).catch(() => undefined);
     }
@@ -152,57 +114,7 @@ export class WhiteboardSync {
     return this.options.readScene().filter((element) => this.isUnsaved(element));
   }
 
-  private clearTimer(): void {
-    if (this.timer !== null) {
-      clearTimeout(this.timer);
-      this.timer = null;
-    }
-  }
-
-  private schedule(delayMs: number): void {
-    if (this.stopped || this.timer !== null) {
-      return;
-    }
-    this.timer = setTimeout(() => {
-      this.timer = null;
-      void this.run();
-    }, delayMs);
-  }
-
-  private runNow(): void {
-    this.clearTimer();
-    void this.run();
-  }
-
-  /** One exchange at a time, so answers cannot overtake each other. */
-  private async run(): Promise<void> {
-    if (this.stopped) {
-      return;
-    }
-    if (this.running) {
-      this.again = true;
-      return;
-    }
-    this.running = true;
-    this.again = false;
-    let retry = false;
-    try {
-      await this.exchange();
-      this.retryMs = FIRST_RETRY_MS;
-    } catch (caught) {
-      retry = this.handleFailure(caught);
-    }
-    this.running = false;
-    if (retry) {
-      this.clearTimer();
-      this.schedule(this.retryMs);
-      this.retryMs = Math.min(this.retryMs * 2, LAST_RETRY_MS);
-    } else if (this.again) {
-      this.schedule(0);
-    }
-  }
-
-  private async exchange(): Promise<void> {
+  protected async exchange(): Promise<void> {
     const { batches, tooLarge } = toBatches(this.unsaved());
     if (batches.length > 0) {
       this.options.onStatus({ kind: "saving" });
@@ -220,11 +132,7 @@ export class WhiteboardSync {
       if (newer.length > 0) {
         this.options.mergeIntoScene(newer, null);
       }
-      this.announcedVersion = Math.max(this.announcedVersion, whiteboard.version);
-      // One step ahead is this save. A larger step means others drew as well.
-      if (whiteboard.version === this.version + 1) {
-        this.version = whiteboard.version;
-      }
+      this.savedAs(whiteboard.version);
     }
     if (this.reloadAll || this.announcedVersion > this.version) {
       await this.catchUp();
@@ -259,31 +167,5 @@ export class WhiteboardSync {
     this.remember(detail.elements);
     this.version = Math.max(this.version, detail.whiteboard.version);
     this.announcedVersion = Math.max(this.announcedVersion, this.version);
-  }
-
-  /** Returns whether to try again. */
-  private handleFailure(caught: unknown): boolean {
-    if (this.stopped) {
-      return false;
-    }
-    if (caught instanceof ApiRequestError) {
-      if ([401, 403, 404].includes(caught.status)) {
-        this.stopped = true;
-        this.clearTimer();
-        this.options.onLost(caught);
-        return false;
-      }
-      if (caught.status === 413 || caught.status === 422) {
-        this.options.onStatus({
-          kind: "refused",
-          message: Object.values(caught.fields ?? {})[0] ?? caught.message,
-        });
-        return false;
-      }
-    } else {
-      console.error("Whiteboard sync failed.", caught);
-    }
-    this.options.onStatus({ kind: "retrying" });
-    return true;
   }
 }

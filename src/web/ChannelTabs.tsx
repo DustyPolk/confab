@@ -1,14 +1,19 @@
-import { channelProjectsPath, channelWhiteboardsPath, handleSpaLinkClick } from "./router";
+import {
+  channelNotesPath,
+  channelProjectsPath,
+  channelWhiteboardsPath,
+  handleSpaLinkClick,
+} from "./router";
 
 export interface ChannelTabsProps {
   slug: string;
   /** Path of the Channel's Messages (`/` for `#general`). */
   messagesPath: string;
-  active: "messages" | "projects" | "whiteboards";
+  active: "messages" | "notes" | "projects" | "whiteboards";
   onNavigate: (path: string) => void;
 }
 
-/** Switches one Channel between its Messages, Projects, and Whiteboards. */
+/** Switches one Channel between its Messages, Notes, Projects, and Whiteboards. */
 export function ChannelTabs({
   slug,
   messagesPath,
@@ -17,6 +22,7 @@ export function ChannelTabs({
 }: ChannelTabsProps): React.JSX.Element {
   const tabs = [
     { key: "messages", label: "Messages", path: messagesPath },
+    { key: "notes", label: "Notes", path: channelNotesPath(slug) },
     { key: "projects", label: "Projects", path: channelProjectsPath(slug) },
     { key: "whiteboards", label: "Whiteboards", path: channelWhiteboardsPath(slug) },
   ] as const;

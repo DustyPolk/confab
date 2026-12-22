@@ -24,7 +24,8 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 - `status.json` is now version 2. The scripts read a version 1 file and keep its history. A release
   before this one cannot read version 2 and starts a new history.
 - Backup status for Admins is off until you set it up (`docs/deployment.md`, "Backup status for
-  Admins"). The database migrates to schema 28 (Migration 28 adds the `backup_status` table).
+  Admins"). The database migrates to schema 28 (Migration 28 adds the `backup_status` table)
+  and then to schema 29 (Migration 29 adds the `notes` and `note_updates` tables).
 - workerd is now `1.20261217.1`. A snapshot taken before this upgrade restores with the image it
   records, so keep that image; `--allow-image-mismatch` does not accept a different workerd version.
 
@@ -66,6 +67,12 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   `PUSH_NOTIFICATIONS=true` and turn on the `compose.email.yaml` override, which gives workerd a
   route out. `PUSH_EXTRA_HOSTS` accepts a self-hosted push service. Migration 26 adds the
   `push_server_key` and `push_subscriptions` tables. See ADR 0011.
+- Notes in Channels. Every Channel has a Notes tab with shared pages: headings, bulleted, numbered,
+  and to-do lists, quotes, code, and links, with a `/` menu and Markdown shortcuts. Members can write
+  in the same paragraph at the same time, and writing done during a lost connection is saved when it
+  returns. Access follows the Channel, as for Projects. Images, tables, other Members' cursors,
+  version history, and Search over Notes are not supported. New settings:
+  `NOTE_WRITE_RATE_LIMIT_MAX` (300) and `NOTE_WRITE_RATE_LIMIT_WINDOW_SECONDS` (60).
 - Phone, foldable, and tablet support. The web app is laid out for every page size from 360 px wide,
   including iPhone Duo closed, open, and on its side, and iPad. Phones get one header bar instead of
   two and a one-row composer that stays above the keyboard. The Channels and direct messages are a
