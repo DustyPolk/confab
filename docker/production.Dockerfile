@@ -39,7 +39,7 @@ LABEL org.opencontainers.image.title="confab" \
       org.opencontainers.image.url="https://github.com/DustyPolk/confab" \
       org.opencontainers.image.licenses="MIT" \
       org.opencontainers.image.description="Self-hosted Confab production image" \
-      org.opencontainers.image.version="0.4.0-beta.1" \
+      org.opencontainers.image.version="0.5.0-beta.1" \
       org.confab.workerd-version="1.20261217.1"
 
 WORKDIR /app
