@@ -1833,6 +1833,7 @@ describe("message.updated and message.deleted fanout", () => {
               event.type !== "user.updated" &&
               event.type !== "presence.snapshot" &&
               event.type !== "presence.updated" &&
+              event.type !== "admin-reset.updated" &&
               event.payload.conversationId !== admin.session.generalChannel.id,
           ),
         ).toEqual([]);
@@ -1925,6 +1926,7 @@ describe("message.updated and message.deleted fanout", () => {
               event.type !== "user.updated" &&
               event.type !== "presence.snapshot" &&
               event.type !== "presence.updated" &&
+              event.type !== "admin-reset.updated" &&
               event.payload.conversationId !== admin.session.generalChannel.id,
           ),
         ).toEqual([]);

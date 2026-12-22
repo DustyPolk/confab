@@ -117,7 +117,7 @@
     border-bottom: 1px solid var(--border-subtle);
   }
 
-  .phone-back ~ .slack-frame .conversation-header {
+  .phone-back ~ .shell-main .conversation-header {
     padding-left: 44px;
   }
 

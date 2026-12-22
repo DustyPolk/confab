@@ -138,12 +138,13 @@ describe("Admin password-reset link creation", () => {
       expect(Date.parse(body.reset.expiresAt) - Date.parse(body.reset.createdAt)).toBe(SEVEN_DAYS_MS);
 
       // The raw token appears once, in the URL fragment only.
-      expect(body.resetUrl.startsWith(`${app.baseUrl}/reset#`)).toBe(true);
-      const link = new URL(body.resetUrl);
+      const resetUrl = body.resetUrl ?? "";
+      expect(resetUrl.startsWith(`${app.baseUrl}/reset#`)).toBe(true);
+      const link = new URL(resetUrl);
       expect(link.origin).toBe(app.baseUrl);
       expect(link.pathname).toBe("/reset");
       expect(link.search).toBe("");
-      const token = extractResetToken(body.resetUrl);
+      const token = extractResetToken(resetUrl);
       expect(token).toMatch(RESET_TOKEN_PATTERN);
       expect(link.hash).toBe(`#${token}`);
       const tokenHash = sha256Hex(token);

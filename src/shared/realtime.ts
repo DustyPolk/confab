@@ -9,6 +9,7 @@
  */
 import {
   isNotificationPreferenceLevel,
+  type AdminResetNotice,
   type ConversationReadState,
   type ConversationSummary,
   type MemberDirectoryEntry,
@@ -251,6 +252,15 @@ export interface NotificationPreferenceUpdatedPayload {
   level: NotificationPreferenceLevel;
 }
 
+/**
+ * `admin-reset.updated` tells one Member about the pending password reset link
+ * an Admin made for them, or with null that there is none any more. Delivered
+ * only to that Member's own open sockets, and never carries the link.
+ */
+export interface AdminResetUpdatedPayload {
+  reset: AdminResetNotice | null;
+}
+
 export type MessageCreatedEvent = RealtimeEventEnvelope<"message.created", MessageCreatedPayload>;
 export type MessageUpdatedEvent = RealtimeEventEnvelope<"message.updated", MessageUpdatedPayload>;
 export type MessageDeletedEvent = RealtimeEventEnvelope<"message.deleted", MessageDeletedPayload>;
@@ -297,6 +307,10 @@ export type NotificationPreferenceUpdatedEvent = RealtimeEventEnvelope<
   "notification-preference.updated",
   NotificationPreferenceUpdatedPayload
 >;
+export type AdminResetUpdatedEvent = RealtimeEventEnvelope<
+  "admin-reset.updated",
+  AdminResetUpdatedPayload
+>;
 export type SessionRevokedEvent = RealtimeEventEnvelope<"session.revoked", SessionRevokedPayload>;
 
 /** Event types known to this build. */
@@ -314,6 +328,7 @@ export type RealtimeEvent =
   | ChannelMembersUpdatedEvent
   | ChannelContentEvent
   | NotificationPreferenceUpdatedEvent
+  | AdminResetUpdatedEvent
   | SessionRevokedEvent;
 export type RealtimeEventType = RealtimeEvent["type"];
 
@@ -582,6 +597,11 @@ export function buildNotificationPreferenceUpdatedEvent(
   };
 }
 
+/** Builds the `admin-reset.updated` envelope for the Member the link is for. */
+export function buildAdminResetUpdatedEvent(reset: AdminResetNotice | null): AdminResetUpdatedEvent {
+  return { type: "admin-reset.updated", payload: { reset } };
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -655,6 +675,21 @@ const PRESENCE_UPDATED_PAYLOAD_KEYS = ["status", "userId"] as const;
 const PIN_UPDATED_PAYLOAD_KEYS = ["action", "conversationId", "messageId", "pinCount"] as const;
 const CHANNEL_MEMBERS_UPDATED_PAYLOAD_KEYS = ["conversationId"] as const;
 const NOTIFICATION_PREFERENCE_UPDATED_PAYLOAD_KEYS = ["conversationId", "level"] as const;
+
+function isAdminResetNotice(value: unknown): value is AdminResetNotice {
+  return (
+    isRecord(value) &&
+    hasExactKeys(value, ["id", "createdBy", "createdAt", "expiresAt"]) &&
+    typeof value.id === "string" &&
+    typeof value.createdAt === "string" &&
+    typeof value.expiresAt === "string" &&
+    isRecord(value.createdBy) &&
+    hasExactKeys(value.createdBy, ["id", "handle", "displayName"]) &&
+    typeof value.createdBy.id === "string" &&
+    typeof value.createdBy.handle === "string" &&
+    typeof value.createdBy.displayName === "string"
+  );
+}
 
 function isUniqueNonEmptyStringList(value: unknown): value is string[] {
   if (!Array.isArray(value)) {
@@ -1104,6 +1139,13 @@ export function parseRealtimeEvent(raw: unknown): RealtimeEvent | null {
       type: "notification-preference.updated",
       payload: { conversationId: payload.conversationId, level: payload.level },
     };
+  }
+
+  if (raw.type === "admin-reset.updated") {
+    return hasExactKeys(payload, ["reset"]) &&
+      (payload.reset === null || isAdminResetNotice(payload.reset))
+      ? { type: "admin-reset.updated", payload: { reset: payload.reset } }
+      : null;
   }
 
   if (raw.type === "session.revoked") {

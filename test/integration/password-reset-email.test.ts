@@ -5,7 +5,6 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   acceptPasswordReset,
   completeFirstRunSetup,
-  createPasswordReset,
   extractResetToken,
   inspectPasswordReset,
   joinViaInvite,
@@ -105,6 +104,13 @@ describe("self-service password reset by email", () => {
       },
       { timeoutMs: 10_000, intervalMs: 25, description: `${String(count)} reset mail(s) to ${email}` },
     );
+  }
+
+  /** With email on an Admin's reset link reaches only the Member's mailbox. */
+  async function issueAsAdmin(admin: HttpClient, userId: string, email: string): Promise<{ token: string }> {
+    expect((await admin.post(`/api/admin/members/${userId}/password-resets`)).status).toBe(201);
+    const [mail] = await waitForResetMails(email);
+    return { token: extractResetToken(linkInMail(mail ?? failMissing())) };
   }
 
   async function waitForOutcomes(app: RunningApp, outcome: string, count: number): Promise<void> {
@@ -364,9 +370,9 @@ describe("self-service password reset by email", () => {
       const stack = await mailStack();
       const member = await join(stack, "admin.link");
       const userId = member.response.json<AuthSessionResponse>().user.id;
-      const issued = await createPasswordReset(stack.admin, userId);
+      const issued = await issueAsAdmin(stack.admin, userId, member.email);
       expect((await request(stack.visitor, member.email)).status).toBe(202);
-      await waitForResetMails(member.email);
+      const [, selfService] = await waitForResetMails(member.email, 2);
 
       const inspected = await inspectPasswordReset(stack.visitor, issued.token);
       expect(inspected.status).toBe(200);
@@ -375,7 +381,6 @@ describe("self-service password reset by email", () => {
 
       const accepted = await acceptPasswordReset(stack.visitor, issued.token, uniquePassword("admin-link"));
       expect(accepted.status).toBe(200);
-      const [selfService] = await waitForResetMails(member.email);
       expect((await inspectPasswordReset(stack.visitor, extractResetToken(linkInMail(selfService ?? failMissing())))).status).toBe(404);
     });
 
@@ -383,9 +388,9 @@ describe("self-service password reset by email", () => {
       const stack = await mailStack();
       const member = await join(stack, "admin.visible");
       const userId = member.response.json<AuthSessionResponse>().user.id;
-      const issued = await createPasswordReset(stack.admin, userId);
+      const issued = await issueAsAdmin(stack.admin, userId, member.email);
       expect((await request(stack.visitor, member.email)).status).toBe(202);
-      await waitForResetMails(member.email);
+      await waitForResetMails(member.email, 2);
 
       const listed = (await stack.admin.get("/api/admin/members")).json<AdminMemberListResponse>().members.find((entry) => entry.id === userId);
       expect(listed?.passwordReset).toMatchObject({ status: "pending", createdBy: { id: userId } });

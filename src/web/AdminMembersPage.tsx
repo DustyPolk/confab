@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import type {
   AuthSessionResponse,
+  EmailDelivery,
   InviteSummary,
   MemberDirectoryEntry,
   MemberSummary,
@@ -12,6 +13,7 @@ import type {
 } from "../shared/api";
 import {
   ApiRequestError,
+  cancelPasswordReset,
   createPasswordReset,
   fetchAdminMembers,
   fetchInvites,
@@ -23,6 +25,7 @@ import { copyToClipboard } from "./context-menu/menu-clipboard";
 import { buildMemberMenu } from "./context-menu/menus/member";
 import { useContextMenuTargets } from "./context-menu/use-context-menu-targets";
 import { isLastActiveAdmin, memberAdminCapabilities } from "./member-capabilities";
+import { describeEmailFailure } from "./email-delivery";
 import { DeactivateMemberDialog } from "./DeactivateMemberDialog";
 import { UserAvatar } from "./UserAvatar";
 import { MemberPicker } from "./MemberPicker";
@@ -56,7 +59,9 @@ interface BusyAction {
 
 interface CreatedReset {
   reset: PasswordResetSummary;
-  resetUrl: string;
+  /** Null with email on: the link goes only to the Member. */
+  resetUrl: string | null;
+  delivery: EmailDelivery;
   member: MemberDirectoryEntry;
 }
 
@@ -112,8 +117,9 @@ function ResetStatus({
  * Admin Member management: lists every Member (active and deactivated) with
  * email, role, status, timestamps, Avatar, and latest password-reset metadata;
  * promotes/demotes, deactivates/reactivates with clear last-Admin protection
- * errors; generates and copies one-time reset links through the reusable
- * MemberPicker; and summarizes pending invitations. Emails are shown only on
+ * errors; starts password resets through the reusable MemberPicker (emailed to
+ * the Member and never shown here with email on, shown once to copy with email
+ * off) and cancels pending ones; and summarizes pending invitations. Emails are shown only on
  * this Admin screen (the server rejects non-Admins and picker data never
  * includes emails).
  */
@@ -124,6 +130,7 @@ export function AdminMembersPage({
   onNavigate,
 }: AdminMembersPageProps): React.JSX.Element {
   const { resolveUser } = useUserIdentity();
+  const { emailEnabled } = session;
   const [invites, setInvites] = useState<InviteSummary[] | null>(null);
   const [invitesError, setInvitesError] = useState<string | null>(null);
   const [invitesAttempt, setInvitesAttempt] = useState(0);
@@ -131,6 +138,7 @@ export function AdminMembersPage({
   const [selectedMember, setSelectedMember] = useState<MemberDirectoryEntry | null>(null);
   const [generatingReset, setGeneratingReset] = useState(false);
   const [resetError, setResetError] = useState<string | null>(null);
+  const [cancellingResetId, setCancellingResetId] = useState<string | null>(null);
   const [resetCreated, setResetCreated] = useState<CreatedReset | null>(null);
   const [resetCopied, setResetCopied] = useState(false);
   const [resetCopyError, setResetCopyError] = useState<string | null>(null);
@@ -205,16 +213,14 @@ export function AdminMembersPage({
     };
   }, [invitesAttempt, onSignedOut, refreshSession]);
 
-  async function handleGenerateReset(event: React.FormEvent<HTMLFormElement>): Promise<void> {
-    event.preventDefault();
+  async function startReset(member: MemberDirectoryEntry | null): Promise<void> {
     if (generatingReset) {
       return;
     }
-    if (selectedMember === null) {
+    if (member === null) {
       setResetError("Choose a Member first.");
       return;
     }
-    const member = selectedMember;
     setGeneratingReset(true);
     setResetError(null);
     setActionError(null);
@@ -223,7 +229,12 @@ export function AdminMembersPage({
     setResetCopyError(null);
     try {
       const result = await createPasswordReset(member.id);
-      setResetCreated({ reset: result.reset, resetUrl: result.resetUrl, member });
+      setResetCreated({
+        reset: result.reset,
+        resetUrl: result.resetUrl,
+        delivery: result.delivery,
+        member,
+      });
       setSelectedMember(null);
       changeMembers((current) =>
         current.map((entry) =>
@@ -246,15 +257,68 @@ export function AdminMembersPage({
           retryMembers();
         }
       } else {
-        setResetError("Could not generate a reset link. Please try again.");
+        setResetError("Could not start the reset. Please try again.");
       }
     } finally {
       setGeneratingReset(false);
     }
   }
 
+  async function handleCancelReset(member: MemberSummary, resetId: string): Promise<void> {
+    if (cancellingResetId !== null) {
+      return;
+    }
+    setCancellingResetId(resetId);
+    setActionError(null);
+    try {
+      const result = await cancelPasswordReset(member.id, resetId);
+      changeMembers((current) =>
+        current.map((entry) => (entry.id === member.id ? result.member : entry)),
+      );
+      if (resetCreated?.reset.id === resetId) {
+        dismissReset();
+      }
+    } catch (error) {
+      if (!(error instanceof ApiRequestError)) {
+        setActionError("Could not cancel the reset link. Please try again.");
+      } else if (error.status === 401) {
+        onSignedOut();
+      } else {
+        setActionError(error.message);
+        if (error.status === 403) {
+          void refreshSession();
+        }
+        if (error.status === 404 || error.status === 409) {
+          retryMembers();
+        }
+      }
+    } finally {
+      setCancellingResetId(null);
+    }
+  }
+
+  function renderCancelReset(
+    member: MemberSummary,
+    reset: PasswordResetSummary | null,
+  ): React.JSX.Element | null {
+    if (reset?.status !== "pending") {
+      return null;
+    }
+    return (
+      <button
+        className="button button--ghost"
+        type="button"
+        aria-label={`Cancel reset link for ${resolveUser(member).displayName}`}
+        disabled={cancellingResetId !== null}
+        onClick={() => void handleCancelReset(member, reset.id)}
+      >
+        {cancellingResetId === reset.id ? "Cancelling…" : "Cancel link"}
+      </button>
+    );
+  }
+
   async function handleCopyResetLink(): Promise<void> {
-    if (resetCreated === null) {
+    if (resetCreated === null || resetCreated.resetUrl === null) {
       return;
     }
     try {
@@ -417,15 +481,17 @@ export function AdminMembersPage({
       <section className="admin-section" aria-labelledby="member-reset-heading">
         <h3 id="member-reset-heading">Password reset link</h3>
         <p className="muted">
-          Pick an active Member to generate a single-use link that expires after 7 days. Deliver it
-          out of band; it is shown only once.
+          {emailEnabled
+            ? "Pick an active Member to email them a single-use link that expires after 7 days. Only they see the link."
+            : "Pick an active Member to generate a single-use link that expires after 7 days. It is shown to you once, for you to pass on. The Member sees that you made it and can cancel it."}
         </p>
         <form
           className="admin-form member-reset-form"
           noValidate
           aria-busy={generatingReset}
           onSubmit={(event) => {
-            void handleGenerateReset(event);
+            event.preventDefault();
+            void startReset(selectedMember);
           }}
         >
           {resetError !== null ? (
@@ -449,13 +515,29 @@ export function AdminMembersPage({
               type="submit"
               disabled={generatingReset || selectedMember === null}
             >
-              {generatingReset ? "Generating…" : "Generate reset link"}
+              {emailEnabled
+                ? generatingReset
+                  ? "Sending…"
+                  : "Email reset link"
+                : generatingReset
+                  ? "Generating…"
+                  : "Generate reset link"}
             </button>
           </div>
         </form>
       </section>
 
-      {resetCreated !== null ? (
+      {resetCreated !== null && resetCreated.resetUrl === null ? (
+        <EmailedReset
+          displayName={resolveUser(resetCreated.member).displayName}
+          delivery={resetCreated.delivery}
+          busy={generatingReset}
+          onRetry={() => void startReset(resetCreated.member)}
+          onDismiss={dismissReset}
+        />
+      ) : null}
+
+      {resetCreated !== null && resetCreated.resetUrl !== null ? (
         <section className="invite-created" aria-labelledby="reset-created-heading">
           <h3 id="reset-created-heading">Password reset link created</h3>
           <p className="invite-created-note">
@@ -574,13 +656,15 @@ export function AdminMembersPage({
                         {formatTimestamp(member.createdAt)}
                       </p>
                       <p className="member-card-reset">
-                        Password reset: <ResetStatus reset={member.passwordReset} />
+                        Password reset: <ResetStatus reset={member.passwordReset} />{" "}
+                        {renderCancelReset(member, member.passwordReset)}
                       </p>
                       {member.adminIssuedReset !== null &&
                       member.adminIssuedReset.id !== member.passwordReset?.id &&
                       member.adminIssuedReset.status === "pending" ? (
                         <p className="member-card-reset">
-                          Admin-issued link: <ResetStatus reset={member.adminIssuedReset} />
+                          Admin-issued link: <ResetStatus reset={member.adminIssuedReset} />{" "}
+                          {renderCancelReset(member, member.adminIssuedReset)}
                         </p>
                       ) : null}
                       {isLastActiveAdmin(member, activeAdminCount) ? (
@@ -690,5 +774,51 @@ export function AdminMembersPage({
         />
       ) : null}
     </div>
+  );
+}
+
+/** What became of a reset that was emailed. It never has the link to show. */
+function EmailedReset({
+  displayName,
+  delivery,
+  busy,
+  onRetry,
+  onDismiss,
+}: {
+  displayName: string;
+  delivery: EmailDelivery;
+  busy: boolean;
+  onRetry: () => void;
+  onDismiss: () => void;
+}): React.JSX.Element {
+  const failure = delivery.status === "failed" ? describeEmailFailure(delivery.reason) : null;
+  return (
+    <section
+      className={failure === null ? "invite-created" : "invite-created invite-created--failed"}
+      aria-labelledby="reset-emailed-heading"
+    >
+      <h3 id="reset-emailed-heading">
+        {failure === null ? "Password reset link emailed" : "The reset email was not sent"}
+      </h3>
+      {failure === null ? (
+        <p className="invite-created-note" role="status">
+          Emailed to {displayName}. Only they can see the link.
+        </p>
+      ) : (
+        <p className="invite-created-note" role="alert">
+          {failure.summary} {failure.hint}
+        </p>
+      )}
+      <div className="form-actions">
+        {failure !== null ? (
+          <button className="button button--primary" type="button" disabled={busy} onClick={onRetry}>
+            {busy ? "Sending…" : "Try again"}
+          </button>
+        ) : null}
+        <button className="button button--ghost" type="button" onClick={onDismiss}>
+          Dismiss
+        </button>
+      </div>
+    </section>
   );
 }

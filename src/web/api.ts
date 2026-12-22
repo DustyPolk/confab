@@ -12,6 +12,9 @@ import type {
   ConversationReadResponse,
   CreateInviteResponse,
   CreateChannelResponse,
+  CancelAdminResetResponse,
+  CancelPasswordResetResponse,
+  AdminResetNoticeResponse,
   CreatePasswordResetResponse,
   InviteInspectResponse,
   InviteListResponse,
@@ -742,6 +745,30 @@ export function createPasswordReset(userId: string): Promise<CreatePasswordReset
   return requestJson<CreatePasswordResetResponse>(
     `/api/admin/members/${encodeURIComponent(userId)}/password-resets`,
     { method: "POST" },
+  );
+}
+
+/** DELETE /api/admin/members/:userId/password-resets/:resetId — cancels a pending reset link. */
+export function cancelPasswordReset(
+  userId: string,
+  resetId: string,
+): Promise<CancelPasswordResetResponse> {
+  return requestJson<CancelPasswordResetResponse>(
+    `/api/admin/members/${encodeURIComponent(userId)}/password-resets/${encodeURIComponent(resetId)}`,
+    { method: "DELETE" },
+  );
+}
+
+/** GET /api/auth/me/admin-reset — the pending reset link an Admin made for the signed-in Member. */
+export function fetchAdminResetNotice(signal?: AbortSignal): Promise<AdminResetNoticeResponse> {
+  return requestJson<AdminResetNoticeResponse>("/api/auth/me/admin-reset", { method: "GET", signal });
+}
+
+/** DELETE /api/auth/me/admin-reset/:resetId — the Member cancels that link. */
+export function cancelAdminReset(resetId: string): Promise<CancelAdminResetResponse> {
+  return requestJson<CancelAdminResetResponse>(
+    `/api/auth/me/admin-reset/${encodeURIComponent(resetId)}`,
+    { method: "DELETE" },
   );
 }
 

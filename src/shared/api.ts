@@ -817,7 +817,7 @@ export interface RemoveChannelMemberResponse {
 
 /**
  * Password-reset link metadata. Never includes raw reset tokens or token
- * hashes; the one-time reset URL is returned only by creation. Status is
+ * hashes; only creation returns the one-time URL, and only with email off. Status is
  * derived from the timestamps.
  */
 export interface PasswordResetSummary {
@@ -869,10 +869,38 @@ export interface UpdateMemberResponse {
   member: MemberSummary;
 }
 
-/** Response of POST /api/admin/members/:userId/password-resets; the only raw-token response. */
+/**
+ * Response of POST /api/admin/members/:userId/password-resets. With email on the
+ * link goes only to the Member's address, so `resetUrl` is null whether or not
+ * the send worked. With email off `resetUrl` carries it, for the Admin to pass on.
+ */
 export interface CreatePasswordResetResponse {
   reset: PasswordResetSummary;
-  resetUrl: string;
+  resetUrl: string | null;
+  delivery: EmailDelivery;
+}
+
+/** Response of DELETE /api/admin/members/:userId/password-resets/:resetId. */
+export interface CancelPasswordResetResponse {
+  member: MemberSummary;
+}
+
+/** The pending reset link an Admin made for the signed-in Member, as their warning shows it. */
+export interface AdminResetNotice {
+  id: string;
+  createdBy: AdminActor;
+  createdAt: string;
+  expiresAt: string;
+}
+
+/** Response of GET /api/auth/me/admin-reset. */
+export interface AdminResetNoticeResponse {
+  reset: AdminResetNotice | null;
+}
+
+/** Response of DELETE /api/auth/me/admin-reset/:resetId. */
+export interface CancelAdminResetResponse {
+  cancelled: true;
 }
 
 /** Response of POST /api/password-resets/inspect for a valid pending reset link. */

@@ -45,6 +45,8 @@ import {
   handleAdminInvitesList,
   handleInviteAccept,
   handleInviteInspect,
+  handleAdminResetCancel,
+  handleAdminResetNoticeGet,
   handlePasswordResetAccept,
   handlePasswordResetInspect,
 } from "./routes/invites";
@@ -100,6 +102,7 @@ import { handleHealth, handleRealtime } from "./routes/system";
 import {
   handleAdminEmailTest,
   handleAdminMemberPasswordReset,
+  handleAdminMemberPasswordResetCancel,
   handleAdminMemberUpdate,
   handleAdminMembersList,
   handleMembersList,
@@ -125,6 +128,11 @@ const API_ROUTES = defineRoutes<Env, ExecutionContext, AuthContext>((r) => [
   r.admin("GET", "/api/admin/members", handleAdminMembersList),
   r.admin("PATCH", "/api/admin/members/:userId", handleAdminMemberUpdate),
   r.admin("POST", "/api/admin/members/:userId/password-resets", handleAdminMemberPasswordReset),
+  r.admin(
+    "DELETE",
+    "/api/admin/members/:userId/password-resets/:resetId",
+    handleAdminMemberPasswordResetCancel,
+  ),
 
   // Auth, Profile & Avatars
   r.public("POST", "/api/auth/login", handleAuthLogin),
@@ -142,6 +150,8 @@ const API_ROUTES = defineRoutes<Env, ExecutionContext, AuthContext>((r) => [
   r.public("POST", "/api/password-resets/request", handlePasswordResetRequest),
   r.public("POST", "/api/password-resets/inspect", handlePasswordResetInspect),
   r.public("POST", "/api/password-resets/accept", handlePasswordResetAccept),
+  r.member("GET", "/api/auth/me/admin-reset", handleAdminResetNoticeGet),
+  r.member("DELETE", "/api/auth/me/admin-reset/:resetId", handleAdminResetCancel),
   r.admin("GET", "/api/admin/invites", handleAdminInvitesList),
   r.admin("POST", "/api/admin/invites", handleAdminInviteCreate),
   r.admin("POST", "/api/admin/invites/:inviteId/resend", handleAdminInviteResend),
