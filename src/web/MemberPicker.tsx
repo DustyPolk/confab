@@ -61,7 +61,7 @@ export function MemberPicker({
     members === undefined ? loadMembers : null,
     ignoreEvent,
     { onSignedOut: onUnauthorized, onAccessLost: async () => {} },
-    { quietReconnect: true, keepOnAccessLost: true },
+    { keepContent: true },
   );
   const loaded = members ?? directory.value;
   const loadError = directory.error;

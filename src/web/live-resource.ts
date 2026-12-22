@@ -15,20 +15,23 @@ export interface LiveResourceSnapshot<T> {
   readonly gone: boolean;
 }
 
-export interface LiveResourceOptions<T> {
+/** What a screen does when a request shows that the session or access has ended. */
+export interface AccessEndHandlers {
+  onSignedOut: () => void;
+  onAccessLost: () => Promise<void>;
+}
+
+export interface LiveResourceOptions<T> extends AccessEndHandlers {
   realtime: WebRealtimePort;
   load: (signal: AbortSignal) => Promise<T>;
   /** The value after an event, or null when the event says it no longer exists. */
   applyEvent: (value: T, event: RealtimeEvent) => T | null;
-  onSignedOut: () => void;
-  onAccessLost: () => Promise<void>;
-  /** After a reconnect, `refresh` instead of `retry`. */
-  quietReconnect?: boolean;
   /**
-   * Treat a 403 or 404 like any other failure, besides reporting it: a load
-   * shows the server's message and keeps its content, instead of ending in `gone`.
+   * Keep what is on screen through trouble. A reconnect does a `refresh` instead
+   * of a `retry`, and a 403 or 404 is, besides being reported, like any other
+   * failure: a load shows the server's message instead of ending in `gone`.
    */
-  keepOnAccessLost?: boolean;
+  keepContent?: boolean;
 }
 
 export interface LiveResourceStore<T> {
@@ -87,7 +90,7 @@ export function createLiveResource<T>(options: LiveResourceOptions<T>): LiveReso
     }
     const accessLost =
       caught instanceof ApiRequestError && (caught.status === 403 || caught.status === 404);
-    if (accessLost && options.keepOnAccessLost !== true) {
+    if (accessLost && options.keepContent !== true) {
       publish({ value: null, error: null, gone: true });
     } else if (!quiet || !loaded || snapshot.value === null) {
       publish({
@@ -147,7 +150,7 @@ export function createLiveResource<T>(options: LiveResourceOptions<T>): LiveReso
       }
       const stops = [
         realtime.subscribe(handleEvent),
-        realtime.onReconnect(options.quietReconnect === true ? refresh : retry),
+        realtime.onReconnect(options.keepContent === true ? refresh : retry),
       ];
       disconnect = () => stops.forEach((stop) => stop());
       retry();

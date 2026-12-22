@@ -165,7 +165,7 @@ export function AdminMembersPage({
     loadMembers,
     ignoreEvent,
     { onSignedOut, onAccessLost: refreshSession },
-    { quietReconnect: true, keepOnAccessLost: true },
+    { keepContent: true },
   );
 
   useEffect(() => {

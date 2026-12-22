@@ -75,7 +75,7 @@ function pinEvent(action: "pinned" | "unpinned", messageId: string): RealtimeEve
 }
 
 /** Pins of one Conversation, with every request held until the test answers it. */
-function openPins(options: { quietReconnect?: boolean; keepOnAccessLost?: boolean } = {}) {
+function openPins(options: { keepContent?: boolean } = {}) {
   const { realtime } = createInMemoryWebTransport();
   const requests: Array<Deferred<ConversationPinsResponse>> = [];
   const onSignedOut = vi.fn();
@@ -274,8 +274,8 @@ describe("live resource", () => {
       expect(pins.resource.getSnapshot().gone).toBe(true);
     });
 
-    it("is what a reconnect does when asked to be quiet", async () => {
-      const pins = openPins({ quietReconnect: true });
+    it("is what a reconnect does when asked to keep its content", async () => {
+      const pins = openPins({ keepContent: true });
       await pins.answer(0, pin("msg_1", "one"));
       pins.realtime.emitReconnect();
       await pins.refuse(1, 500, "Server trouble");
@@ -286,9 +286,9 @@ describe("live resource", () => {
     });
   });
 
-  describe("asked to keep its content when access is lost", () => {
+  describe("asked to keep its content, when access is lost", () => {
     it.each([403, 404])("shows the server's message when a load ends in %i", async (status) => {
-      const pins = openPins({ keepOnAccessLost: true });
+      const pins = openPins({ keepContent: true });
       await pins.refuse(0, status, "You cannot see these Pins.");
       expect(pins.resource.getSnapshot()).toEqual({
         value: null,
@@ -299,7 +299,7 @@ describe("live resource", () => {
     });
 
     it.each([403, 404])("changes nothing on screen when a refresh ends in %i", async (status) => {
-      const pins = openPins({ keepOnAccessLost: true });
+      const pins = openPins({ keepContent: true });
       await pins.answer(0, pin("msg_1", "one"));
       pins.resource.refresh();
       await pins.refuse(1, status);

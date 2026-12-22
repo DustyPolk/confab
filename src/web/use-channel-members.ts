@@ -2,10 +2,10 @@ import { useEffect, useMemo, useSyncExternalStore } from "react";
 
 import {
   createChannelMembersStore,
-  type ChannelMembersHandlers,
   type ChannelMembersSnapshot,
   type ChannelMembersStore,
 } from "./channel-members";
+import type { AccessEndHandlers } from "./live-resource";
 import { useWebTransport } from "./realtime";
 
 export interface OpenChannelMembers extends ChannelMembersSnapshot {
@@ -18,7 +18,7 @@ const noSubscription = (): (() => void) => () => undefined;
 /** Keeps the member list of the open Channel; null until a joined Channel is open. */
 export function useChannelMembers(
   channelId: string | null,
-  { onSignedOut, onAccessLost }: ChannelMembersHandlers,
+  { onSignedOut, onAccessLost }: AccessEndHandlers,
 ): OpenChannelMembers | null {
   const transport = useWebTransport();
   const store = useMemo(

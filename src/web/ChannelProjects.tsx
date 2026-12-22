@@ -6,7 +6,7 @@ import { ProjectIcon, StatusIcon, TableIcon, TitleIcon, UsersIcon } from "./Icon
 import { ProjectView } from "./ProjectView";
 import { channelProjectsPath, handleSpaLinkClick } from "./router";
 import { PersonLabel } from "./TaskFieldControls";
-import type { ChannelContentHandlers } from "./use-live-resource";
+import type { AccessEndHandlers } from "./live-resource";
 import { useProjectList } from "./use-projects";
 
 export interface ProjectsRoute {
@@ -14,7 +14,7 @@ export interface ProjectsRoute {
   view: ProjectViewMode;
 }
 
-export interface ChannelProjectsProps extends ChannelContentHandlers {
+export interface ChannelProjectsProps extends AccessEndHandlers {
   channel: ChannelSummary;
   session: AuthSessionResponse;
   members: readonly MemberDirectoryEntry[] | null;

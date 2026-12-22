@@ -1,19 +1,15 @@
-/** Loading for the screens inside a Channel, kept live by realtime events. */
+/** The React hook for a live resource, for any screen that loads something and keeps it live. */
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 
 import type { RealtimeEvent } from "../shared/realtime";
 import {
   createLiveResource,
+  type AccessEndHandlers,
   type LiveResourceOptions,
   type LiveResourceSnapshot,
   type LiveResourceStore,
 } from "./live-resource";
 import { useWebTransport } from "./realtime";
-
-export interface ChannelContentHandlers {
-  onSignedOut: () => void;
-  onAccessLost: () => Promise<void>;
-}
 
 export type LiveResource<T> = LiveResourceSnapshot<T> &
   Pick<LiveResourceStore<T>, "retry" | "refresh" | "change">;
@@ -28,11 +24,8 @@ const loadNothing = (): Promise<never> => Promise.reject(new Error("Nothing to l
 export function useLiveResource<T>(
   load: ((signal: AbortSignal) => Promise<T>) | null,
   applyEvent: (value: T, event: RealtimeEvent) => T | null,
-  handlers: ChannelContentHandlers,
-  {
-    quietReconnect = false,
-    keepOnAccessLost = false,
-  }: Pick<LiveResourceOptions<T>, "quietReconnect" | "keepOnAccessLost"> = {},
+  handlers: AccessEndHandlers,
+  { keepContent = false }: Pick<LiveResourceOptions<T>, "keepContent"> = {},
 ): LiveResource<T> {
   const { realtime } = useWebTransport();
   const handlersRef = useRef(handlers);
@@ -46,10 +39,9 @@ export function useLiveResource<T>(
         applyEvent,
         onSignedOut: () => handlersRef.current.onSignedOut(),
         onAccessLost: () => handlersRef.current.onAccessLost(),
-        quietReconnect,
-        keepOnAccessLost,
+        keepContent,
       }),
-    [realtime, load, applyEvent, quietReconnect, keepOnAccessLost],
+    [realtime, load, applyEvent, keepContent],
   );
   useEffect(() => {
     if (load !== null) {
