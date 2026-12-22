@@ -69,6 +69,8 @@ them if you change deployment, ingress, backup, or restore code.
 
 - [GLOSSARY.md](GLOSSARY.md) defines the domain terms used in code and docs. Use them in new code.
 - [docs/adr/](docs/adr/) records architecture decisions.
+- [docs/security-model.md](docs/security-model.md) holds the security rules every change must keep.
+- [docs/performance.md](docs/performance.md) holds the speed limits.
 - [docs/agents/](docs/agents/) describes how issues and triage labels are organized.
 - [docs/v1-feature-reference.md](docs/v1-feature-reference.md) is the API and feature reference.
 
@@ -86,6 +88,8 @@ to contribute.
 
 - Keep each pull request small and focused on one change.
 - Describe what changed and why, and say how you verified it.
+- Keep the rules in [docs/security-model.md](docs/security-model.md) and the limits in
+  [docs/performance.md](docs/performance.md). An exception needs the maintainer's approval first.
 - Make sure `pnpm check` passes, and run the other suites that cover the code you touched.
 
 ## Commit style

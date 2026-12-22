@@ -1,0 +1,75 @@
+# Security model
+
+The rules that every change to Confab must keep. [SECURITY.md](../SECURITY.md) describes the
+protections in detail and how to report a problem. This page says what must stay true.
+
+## Who we defend against
+
+| Who | What they must not be able to do |
+| --- | --- |
+| A stranger on the internet | Sign in, read anything, or learn who has an account |
+| A Member | See or change more than their Memberships allow, or take the Workspace down for others |
+| An Admin | Read a private Channel or DM they are not in |
+
+We trust whoever runs the server (the operator). They can read the database, the files, and every
+backup. So Confab has no end-to-end encryption, and must not suggest that it does.
+
+We don't defend against someone who controls a Member's unlocked device or browser. We limit what
+they find there (rule S13).
+
+## When security and speed conflict
+
+Security wins. A permission check is never skipped, delayed, or answered from a cache to save time.
+An exception needs the maintainer's approval and an ADR that says what is given up.
+
+## Rules
+
+A rule's number never changes and is never reused. **Checked by** names the tests that fail when the
+rule is broken. **Gap** names the ticket for a part that is not true yet; a rule with a gap is still a
+rule, and new code must keep it.
+
+| Rule | What must be true | Checked by | Gap |
+| --- | --- | --- | --- |
+| S1 | Every API route declares who may call it: anyone, a Member, or an Admin. | `test/unit/router.test.ts` | |
+| S2 | The server decides access from current membership, in the same transaction as the read or write. What the web app hides is never the protection. | `test/integration/security-authz-audit.test.ts`, `test/integration/channel-content-access.test.ts` | |
+| S3 | An Admin has no way into a private Channel or DM they are not in, directly or by taking over an account. | `test/integration/security-authz-audit.test.ts` | `.scratch/speed-and-security/issues/02-admin-resets-go-to-the-member.md` |
+| S4 | Something a person can't access answers exactly like something that doesn't exist. The one known exception is a taken Channel name (SECURITY.md, "Known limits"). | `test/integration/http-hardening.test.ts`, `test/integration/channel-content-access.test.ts` | |
+| S5 | Realtime events, push notifications, search, and Mentions follow the same access rule as opening the Conversation. | `test/unit/security-fanout-audience.test.ts`, `test/unit/search-access-parity.test.ts`, `test/integration/push.test.ts` | |
+| S6 | Passwords are stored only as slow, salted hashes. Session, Invite, reset, and setup tokens are 256 random bits, stored only as hashes, and never put in a path or query string. | `test/unit/password.test.ts`, `test/unit/tokens.test.ts`, `test/integration/password-resets.test.ts` | |
+| S7 | A session lives on the server, ends the moment it is revoked, and lasts at most 90 days. A Member can see and end their own sessions. | `test/unit/session.test.ts`, `test/integration/auth.test.ts` | `.scratch/speed-and-security/issues/03-sessions-end-after-90-days.md` |
+| S8 | The session cookie can't be read by scripts or sent over plain HTTP in production. Every request that changes something must come from exactly `APP_URL`. | `test/integration/browser-surface-security.test.ts` | |
+| S9 | Every request body has a size limit. Every route that writes, sends, or searches has a rate limit. | `test/unit/http-body.test.ts`, `test/unit/rate-limit.test.ts` | `.scratch/speed-and-security/issues/04-every-write-has-a-rate-limit.md` |
+| S10 | Nothing a person writes or uploads runs as code. No raw HTML, no inline scripts, and uploads are served in a sandbox. | `test/browser/security-xss.spec.ts`, `test/integration/browser-surface-security.test.ts` | |
+| S11 | The browser loads nothing from other hosts. The server contacts only the operator's mail host and known push services, and only when turned on. | `test/browser/smoke.spec.ts`, `test/integration/push.test.ts`, `test/unit/mail-config.test.ts` | |
+| S12 | Logs hold a fixed set of fields: never Message text, passwords, cookies, or tokens. The one exception is the first-run setup token, while setup is open. | `test/unit/logging.test.ts`, `test/integration/logging.test.ts` | |
+| S13 | A device keeps only what the [Device copy](#the-device-copy) section allows, and wipes it when that section says. | | `.scratch/speed-and-security/issues/07-open-from-the-device-copy.md` |
+| S14 | Production containers run without root, with no spare privileges, with memory and process limits, from images pinned by digest. | | `.scratch/speed-and-security/issues/05-tighten-the-production-containers.md` |
+
+## The Device copy
+
+Not built yet. When it is, these limits are part of rule S13. [ADR-0012](adr/0012-recent-messages-kept-on-the-device.md)
+says why it exists.
+
+- **Kept:** the sidebar, people's names, and the newest 50 Messages of each of the 30 most recently
+  opened Conversations, private Channels and DMs included.
+- **Never kept:** Attachment files, Notes, Whiteboards, Projects, search results, passwords, or tokens.
+- **All of it is wiped** at sign-out (even if the server can't be reached), when the server says the
+  session has ended, when a different Member signs in, and when Confab opens more than 7 days after
+  the server last answered.
+- **One Conversation is wiped** when the Member loses access to it, or 7 days after the server last
+  refreshed it. That also bounds how long a deleted Message can stay on a device that missed the deletion.
+- **Nothing is kept** when the Member chose "Don't keep Messages on this device" at sign-in.
+- **It is only for display.** The server still checks every request. Nothing in the copy grants access.
+
+It may show before the server answers. So someone who was just removed can briefly see Messages
+already on their device, and keeps seeing them while it is offline, for at most 7 days.
+
+## Changing Confab
+
+1. Read the rules that your change touches. A new route touches at least S1, S2, S4, and S9.
+2. Add or extend a test under **Checked by**.
+3. If the change can't keep a rule, stop and ask. Don't add a gap to get a change merged.
+4. When you close a gap, clear its cell and name the test that now checks it.
+
+`test/unit/security-model.test.ts` fails when a rule has neither a test nor a gap, when a test or
+ticket it names is missing, or when a gap's ticket is already done.
