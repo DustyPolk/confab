@@ -1545,7 +1545,7 @@ like email they need a route out of the internal network. To turn them on:
    ```
 
 3. Recreate the stack from the repository directory: `docker compose up -d`.
-4. Each Member turns it on per device, under Your profile, Notifications, and can press
+4. Each Member turns it on per device, under Notifications in the Account menu (**You** on a phone), and can press
    "Send test". On iPhone and iPad (iOS 16.4 or later) they first open Confab in Safari, tap Share,
    then Add to Home Screen, and sign in to the app that creates.
 

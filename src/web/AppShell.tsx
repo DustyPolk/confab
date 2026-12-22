@@ -35,6 +35,7 @@ import { ChannelPage } from "./ChannelPage";
 import { DirectMessagePage } from "./DirectMessagePage";
 import {
   AtSignIcon,
+  BellIcon,
   BellOffIcon,
   ChevronDownIcon,
   ChevronLeftIcon,
@@ -62,7 +63,7 @@ import { LeaveChannelConfirm } from "./LeaveChannelConfirm";
 import { NewDirectMessagePage } from "./NewDirectMessagePage";
 import { createDefaultPushBrowser, listenForNotificationOpen, pushApi } from "./push-dom";
 import { createPushStore } from "./push-store";
-import { ProfileDialog } from "./ProfileDialog";
+import { ProfileDialog, type ProfileTab } from "./ProfileDialog";
 import { SearchPage } from "./SearchPage";
 import { UserAvatar } from "./UserAvatar";
 import { QuickSwitcher } from "./QuickSwitcher";
@@ -276,7 +277,7 @@ export function AppShell({
 
   const [signingOut, setSigningOut] = useState(false);
   const [signOutError, setSignOutError] = useState<string | null>(null);
-  const [profileOpen, setProfileOpen] = useState(false);
+  const [profileTab, setProfileTab] = useState<ProfileTab | null>(null);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [quickSwitcherOpen, setQuickSwitcherOpen] = useState(false);
   const [channelsExpanded, setChannelsExpanded] = useState(true);
@@ -699,7 +700,7 @@ export function AppShell({
   }
 
   const closeProfile = useCallback((): void => {
-    setProfileOpen(false);
+    setProfileTab(null);
     (accountButtonRef.current?.offsetParent == null ? youTabRef : accountButtonRef).current?.focus();
   }, []);
 
@@ -1458,11 +1459,23 @@ export function AppShell({
             className="slack-account-menu-btn"
             onClick={() => {
               setAccountMenuOpen(false);
-              setProfileOpen(true);
+              setProfileTab("profile");
             }}
           >
             <UserIcon size={15} />
             <span>Profile &amp; password</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="slack-account-menu-btn"
+            onClick={() => {
+              setAccountMenuOpen(false);
+              setProfileTab("notifications");
+            }}
+          >
+            <BellIcon size={15} />
+            <span>Notifications</span>
           </button>
 
           {/* Wide screens list these in the sidebar */}
@@ -1511,8 +1524,9 @@ export function AppShell({
         />
       ) : null}
 
-      {profileOpen ? (
+      {profileTab !== null ? (
         <ProfileDialog
+          initialTab={profileTab}
           session={session}
           alertController={alertController}
           pushStore={pushStore}

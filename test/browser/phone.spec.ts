@@ -84,6 +84,10 @@ test("uses the whole app by touch on a phone", async ({ page }) => {
     await tap(page, tabs.getByRole("link", { name: "Search" }));
     await expect(page.getByTestId("search-query-input")).toBeVisible();
     await tap(page, tabs.getByRole("button", { name: "You" }));
+    await tap(page, page.getByRole("menuitem", { name: "Notifications" }));
+    await expect(page.getByTestId("push-setting")).toBeInViewport();
+    await tap(page, page.getByRole("button", { name: "Close" }));
+    await tap(page, tabs.getByRole("button", { name: "You" }));
     await tap(page, page.getByRole("menuitem", { name: "Members" }));
     await expect(page.getByRole("heading", { name: "Members", exact: true })).toBeVisible();
     await tap(page, back);

@@ -4,7 +4,7 @@ import type { AuthSessionResponse } from "../../src/shared/api";
 import type { PushSubscriptionInput } from "../../src/shared/push";
 import { completeFirstRunSetup, joinViaInvite, sendDirectMessage, uniquePassword, type RunningApp } from "../harness";
 import { startFakePushService } from "../harness/push-service";
-import { monitorPage, openProfileDialog, signInThroughUi, withApp } from "./support";
+import { monitorPage, openAccountMenu, openProfileDialog, signInThroughUi, withApp } from "./support";
 
 // The full browser in headless mode: the default headless shell denies every notification permission.
 test.use({ channel: "chromium" });
@@ -110,8 +110,8 @@ test("turns push on, receives a message while closed, and opens the DM from the 
 
       // It stays on after a reload.
       await page.reload();
-      await openProfileDialog(page);
-      await page.getByTestId("profile-tab-notifications").click();
+      await (await openAccountMenu(page)).getByRole("menuitem", { name: "Notifications" }).click();
+      await expect(page.getByRole("tab", { name: "Notifications" })).toBeFocused();
       await expect(setting).toHaveAttribute("data-push-status", "on");
       await page.keyboard.press("Escape");
 
