@@ -26,6 +26,7 @@ import {
   TitleIcon,
   UsersIcon,
 } from "./Icons";
+import { isPhoneLayout, usePhoneLayout } from "./phone-layout";
 import { ProjectCharts } from "./ProjectCharts";
 import { isSamePlace, type ProjectState } from "./project-state";
 import { deleteProject } from "./projects-api";
@@ -34,6 +35,7 @@ import {
   AssigneeField,
   DueDateField,
   DueDateLabel,
+  MoveField,
   PersonLabel,
   PriorityField,
   PriorityTag,
@@ -156,6 +158,16 @@ export function ProjectView({
       });
     });
   }
+  /** Puts the cursor in the board column that fills a phone's screen, or else in the first field. */
+  function startTask(): void {
+    const middle = window.innerWidth / 2;
+    const column = [...document.querySelectorAll(".task-column")].find((element) => {
+      const { left, right } = element.getBoundingClientRect();
+      return left <= middle && middle < right;
+    });
+    const inColumn = isPhoneLayout() ? column?.querySelector<HTMLInputElement>(".task-add input") : null;
+    (inColumn ?? newTask.current)?.focus();
+  }
   const viewProps: TaskViewProps = {
     state,
     members,
@@ -207,16 +219,17 @@ export function ProjectView({
               }
             >
               {icon}
-              {label}
+              <span>{label}</span>
             </button>
           ))}
           <button
             type="button"
             className="button button--primary project-new"
             aria-label={view === "charts" ? "New chart" : "New task"}
-            onClick={view === "charts" ? addChart : () => newTask.current?.focus()}
+            onClick={view === "charts" ? addChart : startTask}
           >
-            New
+            <PlusIcon size={24} />
+            <span>New</span>
           </button>
         </div>
       </div>
@@ -460,6 +473,7 @@ function TaskBoard({
   const [place, setPlace] = useState<DropPlace | null>(null);
 
   const board = useRef<HTMLDivElement>(null);
+  const isPhone = usePhoneLayout();
 
   /** The place at a height in a column: before the first card whose middle is below it. */
   function placeAt(column: HTMLElement, y: number, status: TaskStatus): DropPlace {
@@ -585,6 +599,16 @@ function TaskBoard({
                     {task.assignee !== null ? <PersonLabel person={task.assignee} /> : null}
                     <PriorityTag priority={task.priority} />
                     <DueDateLabel task={task} />
+                    {/* The next column is off the screen, so a card can also be moved without dragging. */}
+                    {isPhone ? (
+                      <div className="task-card-move" onClick={(event) => event.stopPropagation()}>
+                        <MoveField
+                          label={`Move ${task.title}`}
+                          value={task.status}
+                          onChange={(next) => onEdit(task.id, { status: next })}
+                        />
+                      </div>
+                    ) : null}
                   </li>
                 ))}
               </ul>

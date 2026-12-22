@@ -68,8 +68,9 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   including iPhone Duo closed, open, and on its side, and iPad. Phones get one header bar instead of
   two and a one-row composer that stays above the keyboard. The Channels and direct messages are a
   Home screen of their own, with Home, Mentions, Search, and You in a bar at the bottom and a back
-  arrow on everything opened from there. Menus open as sheets at the bottom, and Projects and
-  Whiteboards are lists that fit the width. New Projects, Whiteboards, and Tasks have an Add or
+  arrow on everything opened from there. Menus open as sheets at the bottom. An open Whiteboard
+  fills the screen. An open Project has one bar, its board shows one column at a time with a Move
+  button on each card, and its table is a list. New Projects, Whiteboards, and Tasks have an Add or
   Create button, because the Done button of a phone's keyboard does not submit. Threads, Pins,
   Members, and Tasks fill the screen. Touch screens get larger targets, a Message actions button in
   place of the hover bar (press and hold still works), and board cards that move after a short

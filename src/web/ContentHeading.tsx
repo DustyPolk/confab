@@ -1,6 +1,8 @@
 import { useState, type ReactNode } from "react";
 
-import { PencilIcon, TrashIcon } from "./Icons";
+import { useContextMenuController } from "./context-menu/ContextMenuProvider";
+import { ChevronDownIcon, PencilIcon, TrashIcon } from "./Icons";
+import { usePhoneLayout } from "./phone-layout";
 
 /** The name of an open Project or Whiteboard, with renaming and deleting in place. */
 export function ContentHeading({
@@ -26,6 +28,8 @@ export function ContentHeading({
   const [draft, setDraft] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
+  const menu = useContextMenuController();
+  const isPhone = usePhoneLayout();
 
   async function run(work: () => Promise<boolean>, done: () => void): Promise<void> {
     setBusy(true);
@@ -94,6 +98,53 @@ export function ContentHeading({
         >
           Cancel
         </button>
+      </div>
+    );
+  }
+  if (isPhone) {
+    return (
+      <div className="project-heading">
+        <h3 id="content-heading" className="projects-title">
+          <button
+            type="button"
+            className="content-menu-button"
+            aria-haspopup="menu"
+            onClick={(event) => {
+              const { left, bottom } = event.currentTarget.getBoundingClientRect();
+              menu.open({
+                x: left,
+                y: bottom,
+                origin: "pointer",
+                // Renaming moves the focus to its own field.
+                restoreFocusTo: null,
+                items: [
+                  {
+                    kind: "action",
+                    id: "rename",
+                    label: `Rename ${noun}`,
+                    icon: "pencil",
+                    onSelect: () => setDraft(name),
+                  },
+                  ...(canDelete
+                    ? [
+                        {
+                          kind: "action" as const,
+                          id: "delete",
+                          label: `Delete ${noun}`,
+                          icon: "trash" as const,
+                          danger: true,
+                          onSelect: () => setConfirming(true),
+                        },
+                      ]
+                    : []),
+                ],
+              });
+            }}
+          >
+            <span>{name}</span>
+            <ChevronDownIcon />
+          </button>
+        </h3>
       </div>
     );
   }
