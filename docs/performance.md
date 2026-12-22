@@ -6,25 +6,28 @@ but raising it is not a goal.
 
 ## The limits
 
-Times are medians, from the action to the first frame that shows the result.
+Times are medians, from the action until the first frame that shows the result has been painted.
 
-| Action | Laptop | Slow phone | Laptop, 2026-12-22 | Slow phone, 2026-12-22 |
+| Action | Laptop | Slow phone | Laptop, today | Slow phone, today |
 | --- | --- | --- | --- | --- |
-| Switch to a Conversation opened before | 50 ms | 100 ms | 95 ms | 423 ms |
-| Reopen Confab until Messages show | 150 ms | 300 ms | 370 ms | 1,036 ms |
-| Your own Message shows after Enter | next frame | next frame | 7 ms | 32 ms |
-| A typed character shows | next frame | next frame | not measured | not measured |
+| Switch to a Conversation opened before | 50 ms | 100 ms | 95 ms | 335 ms |
+| Reopen Confab until Messages show | 150 ms | 300 ms | 354 ms | 944 ms |
+| Your own Message shows after Enter | next frame | next frame | 21 ms | 79 ms |
+| A typed character shows | next frame | next frame | 8 ms | 44 ms |
 
 "Next frame" means within 16 ms on the laptop and 33 ms on the slow phone.
 
-**How it was measured:** headless Chromium against the production build, four Channels of 60 Messages.
+**How it is measured:** headless Chromium against the production build, four Channels of 60 Messages.
 "Laptop" adds 50 ms to every request. "Slow phone" adds 100 ms and makes the processor four times
 slower. The slow phone is a stand-in, not a real one. Check a real iPhone before you call the phone
 limits met.
 
+An earlier measurement gave 7 ms and 32 ms for sending. It stopped just before the frame was painted.
+A sent Message already shows in the very next frame, and the rest of the time is spent painting it.
+
 **Where the time goes today**
 
-- Reopening makes four requests one after another: setup status, session, Conversations, Messages.
+- Reopening takes four steps that wait for each other: setup status, session, Conversations, Messages.
 - Switching forgets the Conversation you left. Coming back requests the Messages again, along with
   every Channel, the member list, and the Pins.
 - On the slow phone about 100 ms of a 423 ms switch is the network. The rest appears to be rendering,
@@ -36,5 +39,46 @@ limits met.
 - A pull request that adds a request to opening or switching says why.
 - Security comes first: see [security-model.md](security-model.md).
 
-The check that enforces this is not built yet:
-`.scratch/speed-and-security/issues/01-a-speed-check-on-every-pull-request.md`.
+## The speed check
+
+`pnpm check:speed` builds Confab, takes every measurement above, and fails when one is over its limit.
+CI runs it on every pull request. The failure names the journey, the limit, and the result. The
+limits are in `test/browser/speed/limits.ts`.
+
+It also counts API requests, in total and in steps that wait for each other before Messages show.
+These don't depend on how fast the machine is, so they are exact. A lower count fails too, until the
+limit is lowered with it.
+
+| Journey | Requests | Steps |
+| --- | --- | --- |
+| Reopen Confab until Messages show | 8 | 4 |
+| Switch to a Conversation opened before | 5 | 1 |
+
+Times vary from run to run and from machine to machine, so each has an allowance on top of its limit.
+The limit is the middle of the medians of the runs. The allowance is twice the distance from there to
+the slowest run, rounded up to 5 ms.
+
+**The times on this page are provisional.** They come from 20 runs on a shared development machine
+with four processors on 2026-12-22, and still have to be replaced by runs on the CI runners. The
+machine was slower during the second ten runs: with allowances from the first ten alone, five of the
+second ten failed.
+
+| Journey | Medians of the runs | Limit | Allowance |
+| --- | --- | --- | --- |
+| Reopen, laptop | 329 to 364 ms | 354 ms | 20 ms |
+| Switch, laptop | 87 to 103 ms | 95 ms | 20 ms |
+| Send, laptop | 18 to 25 ms | 21 ms | 10 ms |
+| Type, laptop | 6 to 12 ms | 8 ms | 10 ms |
+| Reopen, slow phone | 862 to 1,081 ms | 944 ms | 275 ms |
+| Switch, slow phone | 274 to 395 ms | 335 ms | 125 ms |
+| Send, slow phone | 58 to 92 ms | 79 ms | 30 ms |
+| Type, slow phone | 33 to 54 ms | 44 ms | 25 ms |
+
+To set them again after a change that makes Confab faster, or on a new kind of runner:
+
+1. Start the CI workflow by hand on the branch with ten runs, each on its own runner:
+   `gh workflow run ci.yml --ref <branch> -f 'speed_runs=[1,2,3,4,5,6,7,8,9,10]'`. The logs of the
+   speed jobs have every sample and every median. On your own machine, use
+   `pnpm check:speed --repeat-each=10`.
+2. Work out the limits and allowances as above. Change `limits.ts` and this page together.
+3. Run it ten times again. All ten must pass.
