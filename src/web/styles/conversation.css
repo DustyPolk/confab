@@ -774,7 +774,7 @@
 .message-action--danger {
   border-color: var(--error);
   background: var(--error-solid);
-  color: var(--on-fill);
+  color: var(--error-solid-text);
 }
 
 .message-action--danger:hover:not(:disabled) {
@@ -1083,7 +1083,7 @@
   border: 0;
   border-radius: var(--radius-md);
   background: var(--sidebar-badge-mention);
-  color: var(--on-fill);
+  color: var(--sidebar-badge-mention-text);
   font: inherit;
   font-size: var(--text-xs);
   font-weight: var(--weight-medium);
