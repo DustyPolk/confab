@@ -4,21 +4,21 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-human
+**Status:** done
 
 - [x] Caddy runs as a non-root user and still gets certificates and serves ports 80 and 443. An existing install, whose certificate volume belongs to root, upgrades without losing its certificates, or the upgrade notes give the exact step.
 - [x] `workerd` and Caddy have memory and process limits. The memory limit leaves room for the largest deployment in `docs/capacity.md` that meets its target, and an operator can change it.
-- [ ] Images in the Compose files and Dockerfiles are pinned by digest as well as version, for amd64 and arm64, and Dependabot keeps them current.
+- [x] Images in the Compose files and Dockerfiles are pinned by digest as well as version, for amd64 and arm64, and Dependabot keeps them current. The app's own image is the accepted exception, see Comments.
 - [x] A snapshot from before this change still restores, and a restore still refuses settings that weaken a container.
 - [x] The production smoke test and the backup and restore suite pass with Docker.
-- [ ] A test checks these settings. Rule S14 in `docs/security-model.md` names it and has no gap.
+- [x] A test checks these settings. Rule S14 in `docs/security-model.md` names it and has no gap.
 - [x] Closes `.scratch/security-hardening/issues/08`, `09`, and `10`.
 
 ## Comments
 
-Built, except that one image has no digest, so the third and sixth boxes and the gap in rule S14 stay open.
+**Decided by the maintainer on 2026-12-22:** the app's own image stays named by version, as the first option below says, and rule S14 names the exception.
 
-**For the maintainer to decide:** `compose.yaml` names the app's own image (`ghcr.io/dustypolk/confab:<version>`) by version only. A release builds that image after the commit that names it, so its digest can't be in that commit today. Either:
+`compose.yaml` names the app's own image (`ghcr.io/dustypolk/confab:<version>`) by version only. A release builds that image after the commit that names it, so its digest can't be in that commit today. The options were:
 
 - accept it as an exception and say so in rule S14: only the release job can push the package, and it never replaces a published version; or
 - change the release so the image is built and pushed first, and its digest is committed to `compose.yaml` before the tag. The image doesn't contain `compose.yaml`, so this can work.
