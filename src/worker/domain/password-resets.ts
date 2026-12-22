@@ -26,12 +26,12 @@ import {
   adminMemberRateLimitBucket,
   consumeRateLimit,
   consumeRateLimits,
+  memberRateLimitBucket,
   passwordResetRequestEmailRateLimitBucket,
   passwordResetRequestGlobalRateLimitBucket,
   passwordResetRequestIpRateLimitBucket,
   passwordResetAcceptRateLimitBucket,
   passwordResetInspectRateLimitBucket,
-  profileUpdateRateLimitBucket,
   wouldAllowRateLimits,
   type RateLimitOptions,
 } from "./rate-limit";
@@ -270,8 +270,8 @@ export type CancelOwnAdminResetResult =
 
 /**
  * Cancels the pending link an Admin made for the acting Member. Any other id,
- * another Member's included, is `not_found`. Attempts share the Member's
- * profile-change window.
+ * another Member's included, is `not_found`. Attempts have a window of their own,
+ * so nothing else the Member does can keep them from cancelling.
  */
 export function cancelOwnAdminReset(
   sql: DomainSqlStorage,
@@ -281,7 +281,7 @@ export function cancelOwnAdminReset(
   const rate = consumeRateLimit(
     sql,
     {
-      bucket: profileUpdateRateLimitBucket(input.userId),
+      bucket: memberRateLimitBucket("adminResetCancel", input.userId),
       maxAttempts: input.maxAttempts,
       windowSeconds: input.windowSeconds,
     },

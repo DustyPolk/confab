@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import type { ApiErrorBody, AuthSessionResponse } from "../../src/shared/api";
@@ -12,7 +14,7 @@ import {
   type HttpResponse,
   type RunningApp,
 } from "../harness";
-import { HOW_TO_FIX, WRITE_ROUTES, type WriteRoute } from "../harness/write-routes";
+import { BACKUP_STATUS_TOKEN, HOW_TO_FIX, WRITE_ROUTES, type WriteRoute } from "../harness/write-routes";
 
 const ADMIN = {
   workspaceName: "Limits Workspace",
@@ -37,18 +39,18 @@ const limited = Object.entries(WRITE_ROUTES).flatMap(([route, spec]) =>
 function send(
   client: HttpClient,
   route: string,
-  { json, file }: Exclude<WriteRoute, { noLimitBecause: string }>,
+  { json, file, headers, query = "" }: Exclude<WriteRoute, { noLimitBecause: string }>,
 ): Promise<HttpResponse> {
   const [method = "", pattern = ""] = route.split(" ");
-  const path = pattern.replace(":emoji", encodeURIComponent("👍")).replace(/:\w+/g, "unknown");
+  const path = pattern.replace(":emoji", encodeURIComponent("👍")).replace(/:\w+/g, "unknown") + query;
   return client.request(
     method,
     path,
-    file === undefined ? { json } : { body: file.bytes, headers: file.headers },
+    file === undefined ? { json, headers } : { body: file.bytes, headers: file.headers },
   );
 }
 
-describe("every route that changes something has a rate limit", () => {
+describe("every route that changes something or searches has a rate limit", () => {
   let app: RunningApp;
   let admin: HttpClient;
   let bob: HttpClient;
@@ -62,6 +64,7 @@ describe("every route that changes something has a rate limit", () => {
         PUSH_EXTRA_HOSTS: "push.invalid",
         SMTP_HOST: "smtp.invalid",
         MAIL_FROM: "confab@example.test",
+        BACKUP_STATUS_TOKEN_SHA256: createHash("sha256").update(BACKUP_STATUS_TOKEN).digest("hex"),
       },
     });
     admin = (await completeFirstRunSetup(app, ADMIN)).client;
@@ -137,6 +140,11 @@ async function expectLimited(
 ): Promise<void> {
   const first = await send(client, route, spec);
   const second = await send(client, route, spec);
+  if (spec.silent !== undefined) {
+    const { within, over } = spec.silent;
+    expect([first.status, second.status], `${route}\n${HOW_TO_FIX}\n`).toEqual([within, over]);
+    return;
+  }
   const { error } = second.json<Partial<ApiErrorBody>>();
   expect(
     [second.status, error?.code],

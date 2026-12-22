@@ -1,5 +1,5 @@
 /**
- * Every API route that changes something, with a request that its rate limit counts, or the reason it
+ * Every API route that changes something or searches, with a request that its rate limit counts, or the reason it
  * has none (rule S9 in docs/security-model.md).
  *
  * Two tests read this list. `test/unit/worker/route-rate-limits.test.ts` fails when a route is missing
@@ -16,6 +16,10 @@ export type WriteRoute =
       readonly json?: unknown;
       /** Sent instead of `json`, for a route that takes a file. */
       readonly file?: { readonly bytes: Uint8Array; readonly headers: Record<string, string> };
+      readonly headers?: Record<string, string>;
+      readonly query?: string;
+      /** The answers within and over the limit, for a route that must not say that it has one. */
+      readonly silent?: { readonly within: number; readonly over: number };
     }
   | { readonly noLimitBecause: string };
 
@@ -56,6 +60,8 @@ const pushSubscription = {
   endpoint: "https://push.invalid/device",
   keys: { p256dh: `B${"A".repeat(86)}`, auth: "A".repeat(22) },
 };
+/** The app needs its SHA-256 in BACKUP_STATUS_TOKEN_SHA256. */
+export const BACKUP_STATUS_TOKEN = "backup-status-token-0123456789abcdefghij";
 const chart = { type: "column", groupBy: "due", splitBy: "priority" };
 
 function typedText(): string {
@@ -162,5 +168,36 @@ export const WRITE_ROUTES: Readonly<Record<string, WriteRoute>> = {
       bytes: new Uint8Array([1]),
       headers: { "content-type": "text/plain", "x-confab-filename": "a.txt" },
     },
+  },
+
+  // Search
+  "GET /api/search": { query: "?q=hello" },
+
+  // The host's backup status. A refusal looks like a route that doesn't exist.
+  "POST /api/internal/backup-status": {
+    json: {
+      drill: null,
+      status: {
+        schemaVersion: 2,
+        updatedAt: "2026-12-20T03:00:10.000Z",
+        run: { problems: [] },
+        local: {
+          lastAttemptAt: "2026-12-20T03:00:10.000Z",
+          lastOutcome: "ok",
+          failureCode: null,
+          lastSuccessAt: "2026-12-20T03:00:10.000Z",
+          snapshotId: "nightly-2026-12-20",
+          bytes: 4096,
+          durationMs: 900,
+          mode: "online",
+          outageMs: 0,
+          onlineFallback: null,
+          savedSnapshot: null,
+        },
+        destinations: {},
+      },
+    },
+    headers: { authorization: `Bearer ${BACKUP_STATUS_TOKEN}` },
+    silent: { within: 204, over: 404 },
   },
 };

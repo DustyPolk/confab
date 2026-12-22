@@ -231,6 +231,10 @@ export interface ConfigEnv extends MailEnv {
   SESSION_END_RATE_LIMIT_MAX?: string;
   /** Ending a signed-in device's session: window length in seconds (positive integer). */
   SESSION_END_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** A Member cancelling a reset link an Admin made for them: maximum attempts per window (positive integer). */
+  ADMIN_RESET_CANCEL_RATE_LIMIT_MAX?: string;
+  /** A Member cancelling a reset link an Admin made for them: window length in seconds (positive integer). */
+  ADMIN_RESET_CANCEL_RATE_LIMIT_WINDOW_SECONDS?: string;
   /** WebSocket upgrade throttling: maximum attempts per window, per User (positive integer). */
   REALTIME_UPGRADE_RATE_LIMIT_MAX?: string;
   /** WebSocket upgrade throttling: window length in seconds (positive integer). */
@@ -561,6 +565,14 @@ export const RATE_LIMIT_POLICIES = {
     maxEnvVar: "SESSION_END_RATE_LIMIT_MAX",
     windowEnvVar: "SESSION_END_RATE_LIMIT_WINDOW_SECONDS",
     defaultMaxAttempts: 60,
+    defaultWindowSeconds: 900,
+    partition: "user",
+    resetOnSuccess: false,
+  },
+  adminResetCancel: {
+    maxEnvVar: "ADMIN_RESET_CANCEL_RATE_LIMIT_MAX",
+    windowEnvVar: "ADMIN_RESET_CANCEL_RATE_LIMIT_WINDOW_SECONDS",
+    defaultMaxAttempts: 20,
     defaultWindowSeconds: 900,
     partition: "user",
     resetOnSuccess: false,

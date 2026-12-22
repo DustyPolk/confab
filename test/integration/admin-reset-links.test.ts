@@ -303,9 +303,21 @@ describe("password reset links that an Admin starts", () => {
       expect(await noticeOf(signedIn)).toBeNull();
     });
 
+    it("lets a Member cancel who has used up their profile changes", async () => {
+      const { admin, join } = await launch({ env: { PROFILE_UPDATE_RATE_LIMIT_MAX: "1" } });
+      const alice = await join("alice.renamed");
+      await startReset(admin.client, alice.id);
+      const rename = () => alice.client.patch("/api/auth/me", { json: { displayName: "Alice" } });
+      expect((await rename()).status).toBe(200);
+      expect((await rename()).status).toBe(429);
+      const pending = await noticeOf(alice.client);
+      expect((await cancelAsMember(alice.client, pending!.id)).status).toBe(200);
+      expect(await noticeOf(alice.client)).toBeNull();
+    });
+
     it("limits how often a Member and an Admin can cancel", async () => {
       const { app, admin, join } = await launch({
-        env: { PROFILE_UPDATE_RATE_LIMIT_MAX: "1", ADMIN_MEMBER_RATE_LIMIT_MAX: "1" },
+        env: { ADMIN_RESET_CANCEL_RATE_LIMIT_MAX: "1", ADMIN_MEMBER_RATE_LIMIT_MAX: "1" },
       });
       const alice = await join("alice.limited");
       expect((await cancelAsMember(alice.client, "pwr_unknown")).status).toBe(404);

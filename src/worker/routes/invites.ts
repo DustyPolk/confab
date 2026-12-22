@@ -560,7 +560,7 @@ export async function handleAdminResetCancel({
   workspace,
   params,
 }: ApiAuthContext<{ readonly resetId: string }>): Promise<Response> {
-  const limits = resolveRateLimit(env, "profileUpdate");
+  const limits = resolveRateLimit(env, "adminResetCancel");
   const result = await workspace.cancelOwnAdminReset({
     userId: auth.identity.user.id,
     resetId: params.resetId,

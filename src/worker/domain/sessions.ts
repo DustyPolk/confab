@@ -5,7 +5,7 @@
 import type { SignedInDevice } from "../../shared/api";
 import type { RateLimitConfig } from "../config";
 import { checkSessionUsability, revokeSessionById, type SessionOwner } from "./auth";
-import { consumeRateLimit, sessionEndRateLimitBucket } from "./rate-limit";
+import { consumeRateLimit, memberRateLimitBucket } from "./rate-limit";
 import type { DomainSqlStorage } from "./sql-storage";
 
 export type ListOwnSessionsResult =
@@ -76,7 +76,7 @@ export function endOwnSession(
   }
   const rate = consumeRateLimit(
     sql,
-    { bucket: sessionEndRateLimitBucket(userId), ...rateLimit },
+    { bucket: memberRateLimitBucket("sessionEnd", userId), ...rateLimit },
     nowMs,
   );
   if (!rate.allowed) {
