@@ -1,0 +1,95 @@
+/* Color theme previews in the Account menu */
+
+.theme-picker {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-1);
+  /* Read here, because inside a swatch the accent is the previewed theme's. */
+  --theme-ring: var(--accent);
+}
+
+.theme-choice {
+  appearance: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  padding: var(--space-1);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  line-height: 1.3;
+  cursor: pointer;
+}
+
+.theme-choice:hover {
+  background: var(--surface-hover);
+  color: var(--text-strong);
+}
+
+.theme-choice:focus-visible {
+  outline-offset: -2px;
+}
+
+.theme-choice[aria-pressed="true"] {
+  color: var(--text-strong);
+}
+
+.theme-choice[aria-pressed="true"] .theme-swatch {
+  box-shadow: 0 0 0 2px var(--theme-ring);
+}
+
+.theme-choice-name {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A tiny app window: the sidebar, a line of text, and a button */
+.theme-swatch {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 34px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  background: var(--bg);
+}
+
+.theme-swatch-side,
+.theme-swatch-text,
+.theme-swatch-accent {
+  position: absolute;
+}
+
+.theme-swatch-side {
+  inset: 0 auto 0 0;
+  width: 28%;
+  border-right: 1px solid var(--sidebar-border);
+  background: var(--sidebar-bg);
+}
+
+.theme-swatch-text {
+  top: 9px;
+  left: 40%;
+  width: 46%;
+  height: 3px;
+  border-radius: var(--radius-full);
+  background: var(--text);
+}
+
+.theme-swatch-accent {
+  bottom: 8px;
+  left: 40%;
+  width: 26%;
+  height: 7px;
+  border-radius: var(--radius-full);
+  background: var(--cta);
+}

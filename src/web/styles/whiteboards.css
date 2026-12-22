@@ -81,3 +81,53 @@
     min-height: 44px;
   }
 }
+
+/* The editor in a color theme. Its canvas is painted white, and dark mode inverts it, to black with
+   the filter below. Blending then lets the theme's background through, and neither the stored
+   drawing nor its exports change. */
+:root[data-palette] .whiteboard-canvas .excalidraw {
+  --default-bg-color: var(--bg);
+  --island-bg-color: var(--surface);
+  --input-bg-color: var(--input-bg);
+  --input-border-color: var(--border);
+  --input-hover-bg-color: var(--surface-hover);
+  --input-label-color: var(--text);
+  --popup-secondary-bg-color: var(--surface-hover);
+  --popup-text-color: var(--text);
+  --dialog-border-color: var(--border);
+  --icon-fill-color: var(--text);
+  --keybinding-color: var(--text-subtle);
+  --link-color: var(--accent);
+  --select-highlight-color: var(--accent);
+  --color-primary: var(--accent);
+  --color-primary-darker: var(--accent-hover);
+  --color-primary-darkest: var(--accent-hover);
+  --color-primary-hover: var(--accent-hover);
+  --color-primary-light: var(--accent-soft);
+  --color-primary-light-darker: var(--accent-soft-border);
+  --color-brand-hover: var(--accent-hover);
+  --color-brand-active: var(--accent);
+  --color-on-primary-container: var(--accent);
+  --color-surface-primary-container: var(--accent-soft);
+  --color-surface-lowest: var(--bg);
+  --color-surface-low: var(--surface-hover);
+  --color-surface-mid: var(--surface-muted);
+  --color-surface-high: var(--surface-subtle);
+  --color-on-surface: var(--text);
+  --color-border-outline: var(--border-strong);
+  --color-border-outline-variant: var(--border);
+  isolation: isolate;
+  background: var(--bg);
+}
+
+:root[data-palette][data-theme="dark"] .whiteboard-canvas .excalidraw {
+  --theme-filter: invert(100%) hue-rotate(180deg);
+}
+
+:root[data-palette] .whiteboard-canvas .excalidraw__canvas.static {
+  mix-blend-mode: multiply;
+}
+
+:root[data-palette][data-theme="dark"] .whiteboard-canvas .excalidraw__canvas.static {
+  mix-blend-mode: lighten;
+}
