@@ -58,7 +58,8 @@ pnpm test:e2e         # Playwright (Chromium) tests against the built app
 pnpm build            # production build of the web app and the Worker
 ```
 
-Run `pnpm check` before you open a pull request. Add or update tests for behavior you change. The
+Run `pnpm check` and the tests for the code you changed before you open a pull request. CI runs the
+full suite, split across several runners. Add or update tests for behavior you change. The
 tests run against the real built bundle under the pinned workerd binary, so avoid mocking SQLite
 or HTTP. Set `CONFAB_SKIP_BUILD=1` to reuse an existing `dist/` while you iterate.
 
