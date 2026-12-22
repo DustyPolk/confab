@@ -31,7 +31,8 @@ A one-minute walkthrough. Select the preview for the full-quality video, or reco
   filters, plus jump-to-message from results, Pins, and Mentions.
 - **Pins and notifications:** up to 25 Pins per Conversation, per-Conversation notification
   preferences (`all`, `mentions`, `muted`), tab-title and favicon unread indicators, and optional
-  desktop notifications and sound.
+  desktop notifications and sound. Confab can be added to a phone's home screen, and with push
+  notifications turned on it notifies the phone while closed (off by default).
 - **Projects:** each Channel has a Projects tab with Projects made of Tasks, shown as a table or a
   drag-and-drop board. Tasks have a status, priority, assignee, due date, and description, and
   changes appear live for everyone in the Channel.
@@ -379,6 +380,8 @@ the logs name the setting, because sending nothing silently would be worse.
 | `ATTACHMENT_PENDING_MAX_BYTES` | No | `262144000` | Per-Member cap on unclaimed pending Attachment bytes (250 MB). |
 | `ATTACHMENT_WORKSPACE_MAX_BYTES` | No | `5368709120` | Unified Workspace-wide local-R2 byte quota across Attachments and Avatars (5 GB), counting files deleted within the R2 delete grace until they are removed. |
 | `MAX_WEBSOCKETS_PER_USER` | No | `16` | Maximum concurrent `/ws` connections per User (`429 rate_limited` above cap). |
+| `PUSH_NOTIFICATIONS` | No | off | `true` turns on phone and desktop push notifications. Needs the `compose.email.yaml` override for a route out; see [docs/deployment.md](docs/deployment.md#push-notifications-in-production). |
+| `PUSH_EXTRA_HOSTS` | No | none | Extra push service hosts to accept (`host` or `host:port`, comma separated). |
 | `SMTP_HOST` | No | none | Outbound email: public DNS name of the SMTP submission server. Email is on only when this and `MAIL_FROM` are both set; one without the other makes every request answer `503 configuration_error`. |
 | `SMTP_PORT` | No | `587` (`465` for `tls`) | Submission port. `465` with `starttls`, or `587` with `tls`, is a startup error. |
 | `SMTP_SECURITY` | No | `starttls` | `starttls` or `tls` (implicit TLS). There is no plaintext mode. |

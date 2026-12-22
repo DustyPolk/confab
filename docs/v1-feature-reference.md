@@ -2134,6 +2134,24 @@ edit, and Tombstone transactions.
     or viewing a different Conversation (never for own Messages), and clicking a desktop
     notification focuses the window and navigates to that Conversation or Thread.
 
+### Push notifications
+
+Off unless `PUSH_NOTIFICATIONS=true` (ADR 0011). All routes are authenticated `member` routes, and a
+subscription belongs to the calling session.
+
+- `GET /api/push` returns `{ enabled, publicKey }`; `publicKey` is null when push is off.
+- `PUT /api/push/subscription` takes `{ endpoint, keys: { p256dh, auth } }` from the browser's
+  `PushSubscription` and replaces the session's device. An endpoint outside the known push services
+  answers `422`.
+- `DELETE /api/push/subscription` removes the session's device.
+- `POST /api/push/test` sends one test notification and returns `{ status: "sent" | "failed" |
+  "gone" }`. It counts against the Message send limit.
+- `PUT` and `POST` answer `409 push_not_configured` when push is off.
+
+Three seconds after a Message is created, the devices of the Members it alerts receive a title, up
+to 140 characters of the body, and the path to open. Edits, Reactions, and Tasks send nothing. While
+push is on in a browser, it replaces that browser's own desktop notifications.
+
 ## Ephemeral online Presence (v0.2)
 
 Governed by [ADR-0007](adr/0007-ephemeral-websocket-presence.md):

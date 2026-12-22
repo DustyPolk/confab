@@ -99,6 +99,10 @@ export interface RateLimitConfig {
 export interface ConfigEnv extends MailEnv {
   /** Public application URL; sole source of absolute links and the allowed Origin. */
   APP_URL?: string;
+  /** "true" turns on phone and desktop push notifications. Needs outbound network access. */
+  PUSH_NOTIFICATIONS?: string;
+  /** Extra push service hosts (`host` or `host:port`, comma separated) beyond the browsers' own. */
+  PUSH_EXTRA_HOSTS?: string;
   /** Deployment environment name; "production" enables Secure session cookies. */
   ENVIRONMENT?: string;
   /** Optional explicit override for the session cookie Secure attribute ("true" | "false"). */

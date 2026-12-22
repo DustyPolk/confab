@@ -1720,6 +1720,30 @@ export const MIGRATIONS: readonly Migration[] = [
         ON whiteboard_elements(whiteboard_id, deleted_at) WHERE deleted_at IS NOT NULL`,
     ],
   },
+  {
+    version: 26,
+    name: "push_subscriptions",
+    statements: [
+      // The key pair that identifies this server to browsers' push services.
+      // Browsers subscribe with the public half, so losing the pair would
+      // silence every device; it lives here to be in every backup.
+      `CREATE TABLE push_server_key (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        public_key TEXT NOT NULL,
+        private_key TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      )`,
+      // One device per session. Ending the session ends its notifications, and
+      // pruning the session row removes this one.
+      `CREATE TABLE push_subscriptions (
+        session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+        endpoint TEXT NOT NULL UNIQUE CHECK (length(endpoint) BETWEEN 1 AND 2048),
+        p256dh TEXT NOT NULL,
+        auth TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      )`,
+    ],
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

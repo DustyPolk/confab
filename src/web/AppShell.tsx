@@ -60,6 +60,8 @@ import {
 import { MentionsPage } from "./MentionsPage";
 import { LeaveChannelConfirm } from "./LeaveChannelConfirm";
 import { NewDirectMessagePage } from "./NewDirectMessagePage";
+import { createDefaultPushBrowser, listenForNotificationOpen, pushApi } from "./push-dom";
+import { createPushStore } from "./push-store";
 import { ProfileDialog } from "./ProfileDialog";
 import { SearchPage } from "./SearchPage";
 import { UserAvatar } from "./UserAvatar";
@@ -488,16 +490,39 @@ export function AppShell({
     onNavigate,
   };
 
+  const alertAdapter = useMemo(() => createDefaultBrowserAlertAdapter(), []);
+  const pushStore = useMemo(
+    () =>
+      createPushStore({
+        userId: session.user.id,
+        browser: createDefaultPushBrowser(alertAdapter),
+        api: pushApi,
+      }),
+    [alertAdapter, session.user.id],
+  );
+  useEffect(() => {
+    void pushStore.resume();
+    return listenForNotificationOpen((path) => alertRefs.current.onNavigate(path));
+  }, [pushStore]);
+
   const alertController = useMemo(
     () =>
       createBrowserAlertController({
-        adapter: createDefaultBrowserAlertAdapter(),
+        adapter: {
+          ...alertAdapter,
+          // With push on, the server notifies this device; showing both would alert twice.
+          showNotification: (payload) => {
+            if (pushStore.getSnapshot().status !== "on") {
+              alertAdapter.showNotification(payload);
+            }
+          },
+        },
         getCurrentUserId: () => alertRefs.current.currentUserId,
         getActiveConversationId: () => alertRefs.current.activeConversationId,
         getConversations: () => sidebarStore.getSnapshot().conversations,
         onNavigate: (path) => alertRefs.current.onNavigate(path),
       }),
-    [sidebarStore],
+    [sidebarStore, alertAdapter, pushStore],
   );
 
   // Connect sidebarStore before subscribing alertController so `conversation.updated`
@@ -1400,6 +1425,7 @@ export function AppShell({
         <ProfileDialog
           session={session}
           alertController={alertController}
+          pushStore={pushStore}
           onSessionChange={onSessionChange}
           onSignedOut={onSignedOut}
           onClose={closeProfile}

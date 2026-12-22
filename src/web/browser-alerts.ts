@@ -7,20 +7,14 @@
  * strict SPA Content-Security-Policy (`img-src 'self' blob: data:`) stays untouched.
  */
 import type { ConversationSummary, Message } from "../shared/api";
+import { buildMessageTargetPath, formatMessageAlert, messageAlertTag } from "../shared/message-alert";
 import { formatUnreadBadgeCount } from "../shared/read-state";
 import type { MessageCreatedPayload, RealtimeEvent } from "../shared/realtime";
-import {
-  HOME_PATH,
-  buildConversationThreadPath,
-  channelPath,
-  dmConversationPath,
-} from "../shared/routes";
 
 export const NOTIFICATION_SETTINGS_STORAGE_KEY = "confab:notification-settings";
 export const DEFAULT_FAVICON_HREF = "/favicon.svg";
 export const UNREAD_FAVICON_HREF = "/favicon-unread.svg";
 
-const MAX_NOTIFICATION_BODY_LENGTH = 140;
 const MAX_PENDING_REPLIES = 50;
 
 export type BrowserNotificationPermission = "default" | "granted" | "denied" | "unsupported";
@@ -102,59 +96,6 @@ export function saveDeviceNotificationSettings(
       soundEnabled: settings.soundEnabled,
     }),
   );
-}
-
-function truncateExcerpt(raw: string): string {
-  const collapsed = raw.replace(/\s+/g, " ").trim();
-  if (collapsed.length <= MAX_NOTIFICATION_BODY_LENGTH) {
-    return collapsed;
-  }
-  return `${collapsed.slice(0, MAX_NOTIFICATION_BODY_LENGTH - 1)}…`;
-}
-
-function buildMessageTargetPath(conversation: ConversationSummary, message: Message): string {
-  const basePath =
-    conversation.kind === "channel" && conversation.channel !== null
-      ? conversation.channel.isGeneral
-        ? HOME_PATH
-        : channelPath(conversation.channel.slug)
-      : dmConversationPath(conversation.id);
-  if (message.rootMessageId !== null) {
-    return buildConversationThreadPath(basePath, message.rootMessageId);
-  }
-  return basePath;
-}
-
-function formatNotificationContent(
-  conversation: ConversationSummary,
-  message: Message,
-): { title: string; body: string } {
-  const bodyText =
-    message.body.trim().length > 0
-      ? truncateExcerpt(message.body)
-      : message.attachments.length === 1
-        ? `Sent ${message.attachments[0]!.filename}`
-        : message.attachments.length > 1
-          ? `Sent ${message.attachments.length} attachments`
-          : "New message";
-
-  if (conversation.kind === "channel" && conversation.channel !== null) {
-    const title =
-      message.rootMessageId !== null
-        ? `Reply in #${conversation.channel.slug}`
-        : `#${conversation.channel.slug}`;
-    return {
-      title,
-      body: `${message.author.displayName}: ${bodyText}`,
-    };
-  }
-
-  const senderName = message.author.displayName;
-  const title = message.rootMessageId !== null ? `Reply from ${senderName}` : senderName;
-  return {
-    title,
-    body: bodyText,
-  };
 }
 
 export interface BrowserAlertControllerOptions {
@@ -256,12 +197,12 @@ export function createBrowserAlertController(
     }
 
     if (settings.desktopEnabled && adapter.getPermission() === "granted") {
-      const { title, body } = formatNotificationContent(conversation, message);
+      const { title, body } = formatMessageAlert(conversation, message);
       const targetPath = buildMessageTargetPath(conversation, message);
       adapter.showNotification({
         title,
         body,
-        tag: `confab:${message.id}`,
+        tag: messageAlertTag(message.id),
         targetPath,
         onClick: () => {
           adapter.focusWindow();

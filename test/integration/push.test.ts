@@ -1,0 +1,179 @@
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+import type { AuthSessionResponse } from "../../src/shared/api";
+import type { PushConfigResponse, PushTestResponse } from "../../src/shared/push";
+import {
+  completeFirstRunSetup,
+  createChannel,
+  joinViaInvite,
+  markConversationRead,
+  pollUntil,
+  sendDirectMessage,
+  sendMessage,
+  sendReply,
+  startApp,
+  uniquePassword,
+  type HttpClient,
+  type RunningApp,
+} from "../harness";
+import { startFakePushService, type FakePushDevice, type FakePushService } from "../harness/push-service";
+
+const ADMIN = {
+  workspaceName: "Push Workspace",
+  email: "admin-push@example.test",
+  handle: "admin-push",
+  displayName: "Ada Admin",
+  password: "correct-horse-battery",
+} as const;
+
+/** The grace period plus time for a wrongly sent push to arrive. */
+const QUIET_MS = 4_500;
+
+async function subscribe(client: HttpClient, device: FakePushDevice): Promise<void> {
+  // A browser needs the server's key first; asking for it creates the pair.
+  expect((await client.get("/api/push")).json<PushConfigResponse>().enabled).toBe(true);
+  const response = await client.put("/api/push/subscription", { json: device.subscription });
+  expect(response.status).toBe(200);
+}
+
+const received = (device: FakePushDevice, count: number): Promise<unknown> =>
+  pollUntil(() => device.received.length >= count, { timeoutMs: 10_000 });
+
+const quiet = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, QUIET_MS));
+
+describe("push notifications", () => {
+  let push: FakePushService;
+  let app: RunningApp;
+  let admin: HttpClient;
+
+  beforeAll(async () => {
+    push = await startFakePushService();
+    app = await startApp(push.app);
+    admin = (await completeFirstRunSetup(app, ADMIN)).client;
+  }, 60_000);
+
+  afterAll(async () => {
+    await app?.stop();
+    await push?.stop();
+  });
+
+  async function member(name: string) {
+    const password = uniquePassword(name);
+    const joined = await joinViaInvite(app, admin, {
+      email: `${name}@example.test`,
+      handle: name,
+      displayName: name,
+      password,
+    });
+    const device = push.createDevice();
+    await subscribe(joined.client, device);
+    return { ...joined, userId: joined.response.json<AuthSessionResponse>().user.id, device, password };
+  }
+
+  it("delivers a direct message, readable only by the device", async () => {
+    const bob = await member("bob");
+    const { conversation, message } = await sendDirectMessage(admin, bob.userId, { body: "Lunch?" });
+    await received(bob.device, 1);
+    expect(bob.device.received).toEqual([
+      { title: "Ada Admin", body: "Lunch?", tag: `confab:${message.id}`, path: `/dm/${conversation.id}` },
+    ]);
+    await app.waitForLog(/"event":"push".*"sent":1/);
+    expect(app.logs.combined.text).not.toContain("Lunch?");
+    expect(app.logs.combined.text).not.toContain(bob.device.subscription.endpoint);
+  });
+
+  it("follows Mentions, Thread participation, mute, and read state", async () => {
+    const [carol, dan, erin] = [await member("carol"), await member("dan"), await member("erin")];
+    const adminDevice = push.createDevice();
+    await subscribe(admin, adminDevice);
+    const room = await createChannel(admin, { slug: "push-room", visibility: "public" });
+    for (const { client } of [carol, dan, erin]) {
+      expect((await client.post(`/api/channels/${room.channel.id}/join`)).status).toBe(200);
+    }
+    const muted = await dan.client.put(`/api/conversations/${room.channel.id}/notifications`, {
+      json: { level: "muted" },
+    });
+    expect(muted.status).toBe(200);
+
+    // Carol is mentioned; Dan too, but he muted the Channel; Erin is not.
+    const { message: root } = await sendMessage(admin, room.channel.id, { body: "@carol @dan ready?" });
+    await received(carol.device, 1);
+    expect(carol.device.received[0]).toMatchObject({ title: "#push-room", body: "Ada Admin: @carol @dan ready?" });
+
+    // A Reply reaches the Thread's participants: the root author and Carol, not its own author.
+    await sendReply(erin.client, room.channel.id, root.id, { body: "I am" });
+    await received(carol.device, 2);
+    await received(adminDevice, 1);
+    expect(adminDevice.received[0]).toMatchObject({ title: "Reply in #push-room", body: "erin: I am" });
+
+    // Carol reads this one on her computer before the grace period ends.
+    const { message: seen } = await sendMessage(admin, room.channel.id, { body: "@carol seen already" });
+    await markConversationRead(carol.client, room.channel.id, { sequence: seen.sequence });
+    await quiet();
+    expect(carol.device.received).toHaveLength(2);
+    expect(dan.device.received).toHaveLength(0);
+    expect(erin.device.received).toHaveLength(0);
+  }, 40_000);
+
+  it("stops when the session ends and survives a password change", async () => {
+    const [fay, gus] = [await member("fay"), await member("gus")];
+    expect((await fay.client.post("/api/auth/logout")).status).toBe(200);
+    const changed = await gus.client.post("/api/auth/me/password", {
+      json: { currentPassword: gus.password, newPassword: uniquePassword("gus-new") },
+    });
+    expect(changed.status).toBe(200);
+
+    await sendDirectMessage(admin, fay.userId, { body: "to a signed-out phone" });
+    await sendDirectMessage(admin, gus.userId, { body: "still here" });
+    await received(gus.device, 1);
+    await quiet();
+    expect(fay.device.received).toHaveLength(0);
+  }, 30_000);
+
+  it("reports a test push and forgets a device its push service dropped", async () => {
+    const hal = await member("hal");
+    const test = async (): Promise<string> =>
+      (await hal.client.post("/api/push/test")).json<PushTestResponse>().status;
+    expect(await test()).toBe("sent");
+    expect(hal.device.received).toHaveLength(1);
+    hal.device.answer = 500;
+    expect(await test()).toBe("failed");
+    hal.device.answer = 410;
+    expect(await test()).toBe("gone");
+    // Forgotten: the service would accept it again, but nothing is registered.
+    hal.device.answer = 201;
+    expect(await test()).toBe("gone");
+    expect(hal.device.received).toHaveLength(1);
+  });
+
+  it("refuses endpoints outside the known push services", async () => {
+    const { subscription } = push.createDevice();
+    for (const endpoint of ["https://example.test/push", "https://fcm.googleapis.com.example.test/x"]) {
+      const response = await admin.put("/api/push/subscription", { json: { ...subscription, endpoint } });
+      expect(response.status).toBe(422);
+    }
+  });
+});
+
+describe("push notifications by default", () => {
+  it("are off, and the server key survives a restart once they are on", async () => {
+    const off = await startApp({ keepDataDir: true });
+    const setup = await completeFirstRunSetup(off, ADMIN);
+    expect((await setup.client.get("/api/push")).json<PushConfigResponse>()).toEqual({ enabled: false, publicKey: null });
+    expect((await setup.client.post("/api/push/test")).status).toBe(409);
+    await off.stop();
+
+    const keys: Array<string | null> = [];
+    for (let run = 0; run < 2; run += 1) {
+      const on = await startApp({ dataDir: off.dataDir, port: off.port, env: { PUSH_NOTIFICATIONS: "true" } });
+      const client = on.client();
+      await client.post("/api/auth/login", { json: { email: ADMIN.email, password: ADMIN.password } });
+      const config = (await client.get("/api/push")).json<PushConfigResponse>();
+      expect(config.enabled).toBe(true);
+      keys.push(config.publicKey);
+      await on.stop();
+    }
+    expect(keys[0]).toMatch(/^B[\w-]{86}$/);
+    expect(keys[1]).toBe(keys[0]);
+  }, 40_000);
+});

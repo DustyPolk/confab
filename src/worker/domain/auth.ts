@@ -906,6 +906,12 @@ export function completePasswordChange(
     now,
     computeSessionExpiry(nowMs),
   );
+  // The device keeps its notifications across the rotation.
+  sql.exec(
+    "UPDATE push_subscriptions SET session_id = ? WHERE session_id = ?",
+    input.newSessionId,
+    input.sessionId,
+  );
   resetRateLimitBucketIfConfigured(
     sql,
     "passwordChange",
