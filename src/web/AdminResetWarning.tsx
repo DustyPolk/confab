@@ -19,8 +19,10 @@ const onAccessLost = async (): Promise<void> => {};
  * whoever holds the link can take over the account.
  */
 export function AdminResetWarning({
+  emailEnabled,
   onSignedOut,
 }: {
+  emailEnabled: boolean;
   onSignedOut: () => void;
 }): React.JSX.Element | null {
   const { value, change } = useLiveResource(
@@ -36,16 +38,24 @@ export function AdminResetWarning({
     [change],
   );
   return reset === null ? null : (
-    <PendingReset key={reset.id} reset={reset} onEnded={clear} onSignedOut={onSignedOut} />
+    <PendingReset
+      key={reset.id}
+      reset={reset}
+      emailEnabled={emailEnabled}
+      onEnded={clear}
+      onSignedOut={onSignedOut}
+    />
   );
 }
 
 function PendingReset({
   reset,
+  emailEnabled,
   onEnded,
   onSignedOut,
 }: {
   reset: AdminResetNotice;
+  emailEnabled: boolean;
   onEnded: (resetId: string) => void;
   onSignedOut: () => void;
 }): React.JSX.Element {
@@ -95,8 +105,11 @@ function PendingReset({
     >
       <p>
         {resolveDisplayName(reset.createdBy)} (@{reset.createdBy.handle}) made a password reset link
-        for your account on {madeAt}. Whoever has it can sign in as you. If you didn’t ask for it,
-        cancel it.
+        for your account on {madeAt}.{" "}
+        {emailEnabled
+          ? "Confab sends such a link only to your email address. Whoever opens it can choose a new password for you."
+          : "Whoever has it can sign in as you."}{" "}
+        If you didn’t ask for it, cancel it.
         {error !== null ? <strong> {error}</strong> : null}
       </p>
       <button

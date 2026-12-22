@@ -73,6 +73,7 @@ test("a Member is warned on every device and cancels the link from one of them",
         await expect(warningOn(device)).toContainText(
           "Ada Admin (@ada-links) made a password reset link for your account on",
         );
+        await expect(warningOn(device)).toContainText("Whoever has it can sign in as you.");
         await device.reload();
         await expect(warningOn(device)).toBeVisible();
       }
@@ -163,6 +164,18 @@ test.describe("with email on", () => {
         await expect(page.getByText("Emailed to Alice Member. Only they can see the link.")).toBeVisible();
         await expect(page.getByRole("textbox", { name: "Password reset link" })).toHaveCount(0);
         expect(await page.content()).not.toContain("rst_");
+      },
+      { env: fixtures.env(), mail: { trustedCaPem: fixtures.pki.caPem } },
+    );
+  });
+
+  test("the Member's warning says that the link goes to their address", async ({ page }) => {
+    await withWorld(
+      async ({ app, admin, aliceId }) => {
+        expect((await admin.post(`/api/admin/members/${aliceId}/password-resets`)).status).toBe(201);
+        await signInThroughUi(page, app, ALICE.email, ALICE.password);
+        await expect(warningOn(page)).toContainText("Confab sends such a link only to your email address.");
+        await expect(warningOn(page)).not.toContainText("Whoever has it can sign in as you");
       },
       { env: fixtures.env(), mail: { trustedCaPem: fixtures.pki.caPem } },
     );
