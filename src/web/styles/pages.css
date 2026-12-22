@@ -1463,3 +1463,18 @@
     padding: var(--space-4);
   }
 }
+
+.field .checkbox-field {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+}
+
+.field .checkbox-field input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
