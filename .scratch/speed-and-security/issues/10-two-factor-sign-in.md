@@ -4,7 +4,7 @@
 
 **Blocked by:** 02, 03, 09
 
-**Status:** ready-for-agent
+**Status:** done
 
 Agreed: optional for each person, an Admin's reset can't turn it off, and someone who loses both the app and the codes needs the operator.
 
@@ -12,9 +12,9 @@ Agreed: optional for each person, an Admin's reset can't turn it off, and someon
 restarts Confab. It works once: a setting left in place does not turn two-factor off again after the
 person turns it back on. It adds no way in over the network, and the Member is told on their other devices.
 
-- [ ] Turning it on needs the password and one working code, and shows the recovery codes once.
-- [ ] Neither a password reset nor an Admin action gets past it.
-- [ ] Codes can't be used twice, and guessing is rate limited.
-- [ ] Recovery codes are stored only as hashes. The security model says how the authenticator secret is stored, and that backups contain it.
-- [ ] Turning it on or off, or using a recovery code, is shown to the Member on their other devices.
-- [ ] It works on a phone, including pasting the code.
+- [x] Turning it on needs the password and one working code, and shows the recovery codes once.
+- [x] Neither a password reset nor an Admin action gets past it.
+- [x] Codes can't be used twice, and guessing is rate limited.
+- [x] Recovery codes are stored only as hashes. The security model says how the authenticator secret is stored, and that backups contain it.
+- [x] Turning it on or off, or using a recovery code, is shown to the Member on their other devices.
+- [x] It works on a phone, including pasting the code.
