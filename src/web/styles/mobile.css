@@ -5,6 +5,37 @@
  * An iPad with a trackpad reports hover, and keeps the desktop controls.
  * Page widths on iPhone Duo: 382 closed, 594 closed on its side, 669 open, 951 open on its side. */
 
+/* The Home Screen app on an iPhone runs down to the bottom edge of the display, where the curve of
+ * its corners and the home indicator cut into what is there. Safari reports no safe area for this
+ * (env() is 0 without viewport-fit=cover, which leaves a dead strip in the app: WebKit bug 313800),
+ * so these are iPhone's own insets. Whatever sits at the bottom of the screen adds --screen-bottom.
+ * keyboard-inset.ts sets the class. */
+
+:root {
+  --screen-bottom: 0px;
+}
+
+@media (max-width: 760px) {
+  .home-screen-app {
+    --screen-bottom: 34px;
+  }
+}
+
+.home-screen-app.short-screen {
+  --screen-bottom: 21px;
+}
+
+/* The keyboard covers the bottom edge */
+.home-screen-app:has(
+    :is(textarea, [contenteditable="true"], input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"])):focus
+  ) {
+  --screen-bottom: 0px;
+}
+
+.home-screen-app .shell {
+  padding-bottom: var(--screen-bottom);
+}
+
 /* Narrow canvas: the header keeps its name and icons; the rest moves to the Members pane */
 
 @media (max-width: 1060px) {
@@ -156,22 +187,23 @@
     inset: 0;
     width: 100%;
     height: var(--visible-height, 100dvh);
+    padding-bottom: var(--screen-bottom);
   }
 
   .modal-backdrop {
-    padding: var(--space-2);
+    padding: var(--space-2) var(--space-2) calc(var(--space-2) + var(--screen-bottom));
   }
 
   .profile-dialog {
-    max-height: calc(100dvh - 16px);
+    max-height: calc(100dvh - 16px - var(--screen-bottom));
   }
 
   .quick-switcher-backdrop {
-    padding: var(--space-2);
+    padding: var(--space-2) var(--space-2) calc(var(--space-2) + var(--screen-bottom));
   }
 
   .quick-switcher {
-    max-height: calc(100dvh - 16px);
+    max-height: calc(100dvh - 16px - var(--screen-bottom));
   }
 
   .search-input-row {
@@ -358,7 +390,7 @@
     max-height: 80dvh;
     overflow-y: auto;
     margin: 0;
-    padding: var(--space-3) var(--space-3) var(--space-4);
+    padding: var(--space-3) var(--space-3) calc(var(--space-4) + var(--screen-bottom));
     border: 0;
     border-radius: 14px 14px 0 0;
     box-shadow: 0 0 0 100vmax var(--backdrop);
@@ -1029,10 +1061,10 @@
   .reaction-picker,
   .reaction-picker--right {
     position: fixed;
-    inset: auto var(--space-2) var(--space-2);
+    inset: auto var(--space-2) calc(var(--space-2) + var(--screen-bottom));
     z-index: var(--z-overlay);
     width: min(400px, calc(100vw - 16px));
-    max-height: calc(100dvh - 16px);
+    max-height: calc(100dvh - 16px - var(--screen-bottom));
     margin-inline: auto;
     overflow-y: auto;
   }

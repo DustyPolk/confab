@@ -1,4 +1,4 @@
-import { heightAboveKeyboard } from "./touch-geometry";
+import { hasHomeButton, heightAboveKeyboard } from "./touch-geometry";
 
 /**
  * Makes room for an on-screen keyboard where the browser does not.
@@ -133,6 +133,20 @@ export function trackShortScreen(): void {
   };
   update();
   window.addEventListener("resize", update);
+}
+
+/**
+ * Marks the app opened from an iPhone's Home Screen with `home-screen-app` on
+ * the root element, where styles keep clear of the display's rounded corners.
+ * In Safari its own toolbar lies there instead.
+ */
+export function markHomeScreenApp(): void {
+  // Only iOS has this property.
+  const { standalone } = navigator as Navigator & { standalone?: boolean };
+  document.documentElement.classList.toggle(
+    "home-screen-app",
+    standalone === true && !hasHomeButton(window.screen),
+  );
 }
 
 const NOTE_TEXT = ".note-text";

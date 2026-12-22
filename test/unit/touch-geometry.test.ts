@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { edgeScroll, heightAboveKeyboard } from "../../src/web/touch-geometry";
+import { edgeScroll, hasHomeButton, heightAboveKeyboard } from "../../src/web/touch-geometry";
 
 describe("heightAboveKeyboard", () => {
   it("reports the visible height while a keyboard covers the page", () => {
@@ -23,5 +23,14 @@ describe("edgeScroll", () => {
 
   it("does not speed up without limit past the edge", () => {
     expect(edgeScroll(900, 0, 400)).toBe(edgeScroll(400, 0, 400));
+  });
+});
+
+describe("hasHomeButton", () => {
+  it("tells an iPhone SE from one with rounded corners, either way up", () => {
+    expect(hasHomeButton({ width: 375, height: 667 })).toBe(true);
+    expect(hasHomeButton({ width: 667, height: 375 })).toBe(true);
+    expect(hasHomeButton({ width: 402, height: 874 })).toBe(false);
+    expect(hasHomeButton({ width: 375, height: 812 })).toBe(false);
   });
 });

@@ -252,3 +252,56 @@ test("uses the whole app by touch on a phone", async ({ page }) => {
     await expect(page.getByText("No notes in #general yet")).toBeVisible();
   });
 });
+
+test("keeps clear of the rounded corners in the Home Screen app", async ({ page }) => {
+  test.setTimeout(60_000);
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "standalone", { value: true });
+  });
+  await withApp(async (app) => {
+    const password = uniquePassword("home-screen");
+    const setup = await completeFirstRunSetup(app, {
+      workspaceName: "Home Screen",
+      email: "home-screen@example.test",
+      handle: "dana",
+      displayName: "Dana Admin",
+      password,
+    });
+    const general = setup.response.json<AuthSessionResponse>().generalChannel;
+    await sendMessage(setup.client, general.id, { body: "Hello" });
+    await signInThroughUi(page, app, "home-screen@example.test", password);
+    await waitForRealtimeConnected(page);
+    const full = page.viewportSize()!;
+    const gapBelow = async (target: Locator, height = full.height): Promise<number> => {
+      const box = (await target.boundingBox())!;
+      return height - box.y - box.height;
+    };
+
+    const composerBox = page.locator(".slack-composer-box").first();
+    expect(await gapBelow(composerBox)).toBeGreaterThanOrEqual(34);
+
+    // The keyboard covers the corners, so the message box sits right above it.
+    await tap(page, page.getByLabel("Message text"));
+    await page.setViewportSize({ width: full.width, height: full.height - 300 });
+    await expect.poll(() => gapBelow(composerBox, full.height - 300)).toBeLessThan(12);
+    await page.getByLabel("Message text").blur();
+    await page.setViewportSize(full);
+    await expect.poll(() => gapBelow(composerBox)).toBeGreaterThanOrEqual(34);
+
+    const actions = page.getByRole("listitem").filter({ hasText: "Hello" }).getByRole("button", { name: "Message actions" });
+    await tap(page, actions);
+    await expect(page.getByRole("menuitem").last()).toBeVisible();
+    await expect.poll(() => gapBelow(page.getByRole("menuitem").last())).toBeGreaterThanOrEqual(34);
+    await tap(page, page.getByRole("menuitem", { name: "Reply in thread" }));
+    const thread = page.getByTestId("thread-panel");
+    await expect(thread).toBeVisible();
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    await expect.poll(() => gapBelow(thread.locator(".slack-composer-box"))).toBeGreaterThanOrEqual(34);
+    await tap(page, thread.getByRole("button", { name: /Close/ }));
+
+    await tap(page, page.getByRole("link", { name: "Back" }));
+    await expect
+      .poll(() => gapBelow(page.getByRole("navigation", { name: "Main" })))
+      .toBeGreaterThanOrEqual(34);
+  });
+});
