@@ -560,6 +560,57 @@ describe("with a Device copy", () => {
     expect(onDropped).toHaveBeenCalledTimes(1);
   });
 
+  const REFUSALS = [
+    ["a private Channel or a DM", 404, "channel_not_found"],
+    ["a public Channel", 403, "channel_member_required"],
+  ] as const;
+
+  it.each(REFUSALS)("forgets %s at once when a request for it is refused", async (_, status, code) => {
+    // The list of Conversations can't be loaded again, so nothing else says that access was lost.
+    const { tab, opened, onDropped, saves, failure } = setupWithCopy();
+    tab.show("two");
+    tab.show("one");
+    await vi.advanceTimersByTimeAsync(1_000);
+    saves.length = 0;
+    failure.error = new ApiRequestError(status, code, "Refused.");
+    tab.transport.realtime.emitReconnect();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(opened.has("one")).toBe(false);
+    expect(opened.has("two")).toBe(true);
+    expect(onDropped.mock.calls).toEqual([["one"]]);
+    expect(saves).toEqual([]);
+  });
+
+  it("forgets it when its Pins or Members are refused, and asks for them only once more", async () => {
+    const { tab, opened, onDropped } = setupWithCopy();
+    const { conversation } = tab.show("one");
+    await vi.advanceTimersByTimeAsync(0);
+    tab.fetchPins.mockRejectedValue(new ApiRequestError(404, "channel_not_found", "Channel not found."));
+    conversation.pins.refresh();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(opened.has("one")).toBe(false);
+    expect(onDropped).toHaveBeenCalledWith("one");
+
+    // The screen that still shows it opens it again, empty. A second refusal must not start this over.
+    const again = opened.get("one");
+    again.pins.resume();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(again.pins.getSnapshot().value).toBeNull();
+    expect(opened.get("one")).toBe(again);
+  });
+
+  it("stays when only something in it is refused", async () => {
+    const { tab, opened, onDropped } = setupWithCopy();
+    const { conversation } = tab.show("one");
+    await vi.advanceTimersByTimeAsync(0);
+    tab.fetchPins.mockRejectedValue(new ApiRequestError(404, "message_not_found", "Message not found."));
+    conversation.pins.refresh();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tab.onAccessLost).toHaveBeenCalled();
+    expect(opened.has("one")).toBe(true);
+    expect(onDropped).not.toHaveBeenCalled();
+  });
+
   it("keeps what was opened here before the rest was read from the device", async () => {
     const { tab, opened, saved } = setupWithCopy();
     tab.show("new");

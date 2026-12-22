@@ -24,6 +24,7 @@ import { LeaveChannelConfirm } from "./LeaveChannelConfirm";
 import { HashIcon, LockIcon, PencilIcon, PinIcon, UsersIcon } from "./Icons";
 import { NotificationPreferencePicker } from "./NotificationPreferencePicker";
 import { useChannelMembers } from "./use-channel-members";
+import { useOpenedConversations } from "./opened-conversations-context";
 import { useConversationPins } from "./use-conversation-pins";
 import { useNoteListStore } from "./use-notes";
 import { useProjectListStore } from "./use-projects";
@@ -182,9 +183,16 @@ export function ChannelPage({
     setConfirmingLeave(false);
   }, [joinedChannelId]);
 
-  const handleAccessLost = useCallback(async (): Promise<void> => {
-    await onRefreshConversations();
-  }, [onRefreshConversations]);
+  const openedConversations = useOpenedConversations();
+  const handleAccessLost = useCallback(
+    async (caught?: unknown): Promise<void> => {
+      if (joinedChannelId !== null) {
+        openedConversations.refused(joinedChannelId, caught);
+      }
+      await onRefreshConversations();
+    },
+    [joinedChannelId, onRefreshConversations, openedConversations],
+  );
 
   const channelMembers = useChannelMembers(joinedChannelId);
   const members = channelMembers?.members ?? null;

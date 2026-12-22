@@ -53,7 +53,7 @@ export function useOpenContent<TItem extends { version: number }, TDetail>(
       return;
     }
     setGone(true);
-    void handlersRef.current.onAccessLost();
+    void handlersRef.current.onAccessLost(caught);
   }, []);
 
   useEffect(

@@ -93,7 +93,7 @@ export function createChannelMembersStore(options: {
     if (caught.status === 401) {
       handlers?.onSignedOut();
     } else if (caught.status === 403 || caught.status === 404) {
-      await handlers?.onAccessLost();
+      await handlers?.onAccessLost(caught);
     }
   }
 

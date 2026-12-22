@@ -69,7 +69,7 @@ export interface ConversationTimelineProps {
   emptyTitle?: string;
   onSignedOut: () => void;
   onRefreshConversations: () => Promise<ConversationSummary[] | null>;
-  onAccessLost: () => Promise<void>;
+  onAccessLost: (caught?: unknown) => Promise<void>;
   mentionScope?: ConversationMentionScope;
   onConversationReadState?: (state: ConversationReadState) => void;
   initialThreadRootId?: string | null;
