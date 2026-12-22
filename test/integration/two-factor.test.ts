@@ -236,6 +236,15 @@ describe("two-factor sign-in", () => {
     expect((await signInWith(visitor(), eve, eve.recoveryCodes[0])).status).toBe(200);
   });
 
+  it("does not count a code against sign-in when no setup is waiting for one", async () => {
+    const gus = await turnOn(await member("gus"));
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      const refused = await gus.client.post(`${PATH}/confirm`, { json: { code: "000000" } });
+      expect([refused.status, errorCode(refused)]).toEqual([409, "two_factor_setup_expired"]);
+    }
+    expect((await signInWith(visitor(), gus, await gus.authenticator.next())).status).toBe(200);
+  });
+
   it("stays on through a reset link from an Admin, a password change, and deactivation", async () => {
     const fay = await turnOn(await member("fay"));
     const { token } = await createPasswordReset(admin.client, fay.id);

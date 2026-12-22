@@ -294,22 +294,27 @@ export type BeginTwoFactorConfirmResult =
   | { status: "setup_expired" }
   | { status: "rate_limited"; retryAfterSeconds: number };
 
-/** Counts one try and reads the key that this session's code has to match. */
+/**
+ * Counts one try and reads the key that this session's code has to match. With no
+ * set-up waiting it counts as a profile change, so that somebody without the
+ * password can't use up the tries that sign-in needs.
+ */
 export function beginTwoFactorConfirm(
   sql: DomainSqlStorage,
   input: SessionOwner,
-  rateLimit: RateLimitConfig,
+  rateLimits: Readonly<Record<"twoFactorCode" | "profileUpdate", RateLimitConfig>>,
   nowMs: number,
 ): BeginTwoFactorConfirmResult {
+  const secret = readSetupSecret(sql, input, nowMs);
+  const policy = secret === null ? "profileUpdate" : "twoFactorCode";
   const rate = consumeRateLimit(
     sql,
-    { bucket: memberRateLimitBucket("twoFactorCode", input.userId), ...rateLimit },
+    { bucket: memberRateLimitBucket(policy, input.userId), ...rateLimits[policy] },
     nowMs,
   );
   if (!rate.allowed) {
     return { status: "rate_limited", retryAfterSeconds: rate.retryAfterSeconds };
   }
-  const secret = readSetupSecret(sql, input, nowMs);
   return secret === null ? { status: "setup_expired" } : { status: "ok", secret };
 }
 

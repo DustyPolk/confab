@@ -1268,7 +1268,10 @@ export class Workspace extends DurableObject<Env> {
         beginTwoFactorConfirmInTransaction(
           sql,
           input,
-          resolveRateLimit(this.env, "twoFactorCode"),
+          {
+            twoFactorCode: resolveRateLimit(this.env, "twoFactorCode"),
+            profileUpdate: resolveRateLimit(this.env, "profileUpdate"),
+          },
           nowMs,
         ),
       () => PRUNE_RATE_LIMIT_BUCKETS,
