@@ -9,7 +9,7 @@ Neither a password reset nor an Admin action gets past it. Someone who loses bot
 - **Sign-in** wants the code. The browser sends email, password, and code together, so the server keeps no half-finished sign-in that could be stolen or continued. Only a correct password is answered with "a code is needed". Every other failure is the same answer as before, so a stranger learns nothing new. Someone who has the password does learn that a second step exists.
 - **A password reset**, by an Admin or by email, never makes a session. It ends all of them, and the next sign-in wants the code.
 - **Accepting an Invite** and **first-run setup** only make new accounts, which can't have it on yet.
-- **Changing the password** renews a session that is already signed in, and leaves two-factor sign-in on.
+- **Changing the password** renews a session that is already signed in, and leaves two-factor sign-in on. The renewed session keeps the date of the sign-in, so its 90 days go on. Otherwise somebody with a stolen session and the password could renew it forever without a code.
 
 Turning it on doesn't sign out other devices. They are told, and the Member can end them under Devices.
 

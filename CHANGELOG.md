@@ -71,6 +71,8 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   without a connection too.
 - When an Admin makes a password reset link for a Member, every device where that Member is signed in
   shows who made it and when, until it is used, cancelled, or expired. The Member can cancel it there.
+  `ADMIN_RESET_CANCEL_RATE_LIMIT_MAX` (20) and `ADMIN_RESET_CANCEL_RATE_LIMIT_WINDOW_SECONDS` (900)
+  limit how often a Member can try.
 - Admins can cancel a pending password reset link on the Members screen.
 - **Where you're signed in**: the profile has a **Devices** tab that lists each browser a Member is signed
   in with, when they signed in there, and when it was last used, with a button to sign it out. That ends
@@ -98,7 +100,7 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   what happened meanwhile already in it. It no longer waits for the server. The last 30 opened
   Conversations are kept in the tab's memory until you sign out, reload, or lose access to them.
 - A session ends 90 days after sign-in, however often it is used. It still ends after 30 days without
-  use.
+  use. Changing the password does not start the 90 days again.
 
 ### Fixed
 

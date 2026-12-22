@@ -351,7 +351,7 @@ Coverage in these tickets:
 - `test/integration/sessions.test.ts` — rule S7: the list of a Member's own sessions, what is stored
   about a device, ending one with its WebSocket and push notifications, the same 404 for another
   Member's session as for an unknown one, the rate limit, and the 90-day end of a session in use
-  across HTTP, WebSocket, push, and cookie.
+  across HTTP, WebSocket, push, and cookie, counted from sign-in through a password change.
 - `test/integration/profile.test.ts` — display-name updates with refreshed session/Avatar and
   immutable Handle/email rejection, boundary/unicode names, restart persistence, display-name
   validation, session/Origin/JSON bounds, password change with current-password verification,
@@ -886,6 +886,7 @@ Presence, jump-to-message). Run them with `pnpm test` (Vitest) or `pnpm test:e2e
 | `live-resource.test.ts` | Live loading behind the lists, Pins, Member picker, and Admin Members page: load, events, refresh, reconnect, lost access |
 | `conversation-sync.test.ts` | Conversation sync engine |
 | `web/opening.test.ts` | The opening answer fills the Conversations kept in memory, once, and not after access is lost or for the next Member |
+| `web/user-avatar.test.ts` | An Avatar image waits until the server said who is signed in |
 | `opened-conversations.test.ts` | Conversations kept in the tab's memory: going back, catching up, limits, and forgetting |
 | `router.test.ts` | Worker router path matching, decoding, and 405 allowlists |
 | `browser-alerts.test.ts` | Document title formatting, device alert settings, alert controller |
@@ -918,7 +919,7 @@ Presence, jump-to-message). Run them with `pnpm test` (Vitest) or `pnpm test:e2e
 | `avatars.test.ts` | User Avatars API |
 | `http-hardening.test.ts` | Request hardening, byte-capped JSON, opaque private-Conversation 404s |
 | `channel-content-access.test.ts` | Access, delete rule, limits, and write throttle for every kind of Channel content |
-| `route-rate-limits.test.ts` | Every route that changes something answers 429 over its limit, from the list in `test/harness/write-routes.ts` |
+| `route-rate-limits.test.ts` | Every route that changes something or searches is refused over its limit, from the list in `test/harness/write-routes.ts` |
 | `stack-client-and-seed.test.ts` | `StackClient` and `scripts/seed-dev.mjs` against real workerd |
 
 ### Browser (`test/browser/`)
