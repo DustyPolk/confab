@@ -46,4 +46,4 @@ The operator sets up SPF and DKIM at the mail provider and turns click tracking 
 - SPF and DKIM are set up at the mail provider. Confab cannot do that for the operator.
 - Tests cannot reach a local fake SMTP server under the production launch. The SMTP client is unit-tested against an in-memory socket, and a Worker containing only the mail module is run in real workerd under a Cap'n Proto config that allows local addresses and trusts a test CA. See the Phase 1 section of the outbound email plan for how the later phases observe mail.
 
-> Partly superseded by [ADR-0013](0013-admins-do-not-see-reset-links-when-email-is-on.md), once built: a password reset link that an Admin starts is never shown to the Admin while email is on. Invite links are unchanged.
+> Partly superseded by [ADR-0013](0013-admins-do-not-see-reset-links-when-email-is-on.md): a password reset link that an Admin starts is never shown to the Admin while email is on. Invite links are unchanged.

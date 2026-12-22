@@ -359,7 +359,7 @@ the logs name the setting, because sending nothing silently would be worse.
 | `PASSWORD_RESET_REQUEST_GLOBAL_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `30` / `3600` | Reset mails for the whole Workspace (only active Members count). |
 | `PASSWORD_RESET_INSPECT_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Password-reset inspection attempts per client IP. |
 | `PASSWORD_RESET_ACCEPT_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Password-reset acceptance attempts per client IP. |
-| `ADMIN_MEMBER_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Admin Member update & reset-link creation attempts per Admin (`resetOnSuccess: false`). |
+| `ADMIN_MEMBER_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Admin Member update and reset-link creation and cancellation attempts per Admin (`resetOnSuccess: false`). |
 | `ADMIN_WORKSPACE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Admin Workspace rename attempts per Admin (`resetOnSuccess: false`). |
 | `CHANNEL_CREATE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Channel creation attempts per Member (`resetOnSuccess: false`). |
 | `ATTACHMENT_UPLOAD_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `900` | Attachment upload attempts per Member. |
@@ -369,7 +369,7 @@ the logs name the setting, because sending nothing silently would be worse.
 | `MESSAGE_SEND_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `120` / `60` | Message and Thread Reply creation attempts per Member. |
 | `MESSAGE_EDIT_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `60` | Message editing attempts per Member. |
 | `REACTION_TOGGLE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `120` / `60` | Reaction add/remove attempts per Member (hard 50-distinct-emoji cap per Message). |
-| `PROFILE_UPDATE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `20` / `900` | Display name update attempts per Member. |
+| `PROFILE_UPDATE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `20` / `900` | Display name update and reset-link cancellation attempts per Member. |
 | `REALTIME_UPGRADE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `60` | `/ws` WebSocket upgrade attempts per authenticated User. |
 | `REALTIME_UPGRADE_IP_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `60` | Unauthenticated `/ws` WebSocket upgrade attempts per client IP. |
 | `SEARCH_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `60` | Full-text Message search queries per Member (`GET /api/search`). |

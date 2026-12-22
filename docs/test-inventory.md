@@ -629,6 +629,9 @@ Coverage in these tickets:
   bounds, identity-override rejection; configurable inspect/accept throttling with defaults,
   recovery, and reset on success; per-Admin creation throttling; and token absence from logs, GET
   paths, query strings, the address-bar fragment, and the data directory with hash-only storage.
+- `test/integration/admin-reset-links.test.ts` — who sees a reset link an Admin starts (rule S3): with
+  email on never the Admin, also when the send fails; with email off the warning on every device of the
+  Member and nobody else, and cancelling by the Member or an Admin.
 - `test/integration/logging.test.ts` — application JSON request logs on stdout with workerd runtime
   logs remaining plain text on stderr, and no query strings, cookies, Authorization headers, or
   request bodies (canary values) in any log stream.
@@ -666,6 +669,9 @@ Coverage in these tickets:
   token-less invite links show one generic unavailable state with no email/Workspace leak; mobile
   widths have no horizontal overflow and no third-party requests or unexpected console errors.
   Identity assertions on the home Channel are scoped to the header banner.
+- `test/browser/admin-reset-links.spec.ts` — the Member's warning on two devices (after a reload, on a
+  phone, on expiry), cancelling from it and from the Members screen, and an emailed or failed reset that
+  shows the Admin no link.
 - `test/browser/members-and-reset.spec.ts` — Admin Members screen with emails/roles/statuses/
   timestamps, pending invitation metadata, and Administration navigation (`Members`, `Invites`,
   `Workspace`); reusable MemberPicker search by Handle and display name (Avatar shown, no emails),

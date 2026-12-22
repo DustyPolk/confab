@@ -37,8 +37,8 @@ operator runbook is in [docs/deployment.md](docs/deployment.md).
 
 - **Accounts:** there is no self-signup. The first Admin is created with a one-time setup token
   printed in the startup logs, and setup closes permanently once it is used. Other people join
-  through single-use, 7-day Invite links created by an Admin. Admins can issue 7-day password-reset
-  links.
+  through single-use, 7-day Invite links created by an Admin. Admins can start a password reset
+  (a 7-day link). With email on the link goes only to the Member's address, and Confab never shows it.
 - **Passwords and tokens:** passwords are hashed with salted PBKDF2-HMAC-SHA-256 (600,000
   iterations). Setup, session, Invite, and password-reset tokens are 256-bit random values stored
   only as SHA-256 hashes.
@@ -194,11 +194,16 @@ Storage are documented by restic but were not run against those providers in thi
 - Known, accepted limitation: Channel slugs are unique across public and private Channels, so a
   Member who tries to create a Channel with a guessed slug learns whether a private Channel with
   that slug exists.
-- **An Admin can take over a Member's account with a password reset link.** Confab shows the link to the
-  Admin who creates it. An Admin who uses it signs in as that Member and can read their private
-  Channels and DMs. The Member is signed out everywhere, which is the only sign. A fix is planned
-  ([ADR-0013](docs/adr/0013-admins-do-not-see-reset-links-when-email-is-on.md)). Until then, give the
-  Admin role only to people you would trust with that.
+- **With email off, an Admin can take over a Member's account with a password reset link.** Somebody has
+  to pass the link on, so Confab shows it to the Admin who creates it. An Admin who uses it signs in as
+  that Member and can read their private Channels and DMs. Every device where the Member is signed in
+  shows who made the link and when, at once and until it is used, cancelled, or expired, and the Member
+  can cancel it there. A Member who isn't looking at Confab finds out only afterwards, because using the
+  link signs them out everywhere. Give the Admin role only to people you would trust with that, or turn
+  email on: the link then goes only to the Member's address
+  ([ADR-0013](docs/adr/0013-admins-do-not-see-reset-links-when-email-is-on.md)). A link made while email
+  was off, or before the upgrade that added this, keeps working for up to 7 days after email is turned
+  on, unless it is cancelled.
 - A session that stays in use never ends on its own. A limit of 90 days is planned.
 - Private Channels have no owner or moderator. Any member can add or remove any other member,
   including whoever created the Channel, and removals are not announced. Because Admins cannot

@@ -9,10 +9,26 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- **With email on, Admins no longer see password reset links.** The link goes only to the Member's
+  address. If a Member has lost their mailbox, the operator has to help them.
+- A reset link that an Admin made before the upgrade keeps working for up to 7 days. The Member now sees
+  a warning about it, and the Member or an Admin can cancel it.
+
 ### Added
 
+- When an Admin makes a password reset link for a Member, every device where that Member is signed in
+  shows who made it and when, until it is used, cancelled, or expired. The Member can cancel it there.
+- Admins can cancel a pending password reset link on the Members screen.
 - The Account menu (**You** on a phone) has a **Notifications** item, which opens the push and other
   alert settings directly.
+
+### Security
+
+- With email on, a password reset that an Admin starts is emailed only to the Member and never shown to
+  the Admin, even when sending fails. Before, an Admin could use the link to take over the account and
+  read its private Channels and DMs.
 
 ### Fixed
 
