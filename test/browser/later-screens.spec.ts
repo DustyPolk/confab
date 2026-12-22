@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
 import { completeFirstRunSetup, uniquePassword, type RunningApp } from "../harness";
-import { signInThroughUi, waitForRealtimeConnected, withApp } from "./support";
+import { openProfileDialog, signInThroughUi, waitForRealtimeConnected, withApp } from "./support";
 
 // Screens whose code is loaded after the first one shows (ticket 09 of speed-and-security).
 
@@ -71,5 +71,18 @@ test("a screen whose code can't be loaded says so and can be tried again", async
     blocked = false;
     await page.getByRole("button", { name: "Reload" }).click();
     await expect(page.getByRole("searchbox").first()).toBeVisible();
+  });
+});
+
+test("two-factor settings that can't be loaded leave the rest of the profile working", async ({ page }) => {
+  await withApp(async (app) => {
+    await signedIn(page, app);
+    await page.route(/\/assets\/TwoFactorSettings.*\.js$/, (route) => route.abort());
+    await page.goto(`${app.baseUrl}/`);
+    await waitForRealtimeConnected(page);
+    const dialog = await openProfileDialog(page);
+    await dialog.getByRole("tab", { name: "Password" }).click();
+    await expect(dialog.getByRole("alert")).toContainText("could not be loaded");
+    await expect(dialog.getByLabel("Current password")).toBeVisible();
   });
 });

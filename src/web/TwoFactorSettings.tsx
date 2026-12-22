@@ -28,7 +28,7 @@ type Step =
 type FieldErrors = { password?: string; code?: string };
 
 /** Turning two-factor sign-in on and off, in the profile dialog's Password tab. */
-export default function TwoFactorSettings({
+export function TwoFactorSettings({
   session,
   onSignedOut,
   onHoldOpen,

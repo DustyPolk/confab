@@ -9,6 +9,7 @@ import {
   uniquePassword,
   type HttpClient,
 } from "../harness";
+import { createAuthenticator, type Authenticator } from "../harness/authenticator";
 import type { AuthSessionResponse } from "../../src/shared/api";
 import { withGateway, type Gateway } from "./gateway";
 import { openPhoneHome, signInThroughUi, signOutThroughUi, waitForRealtimeConnected } from "./support";
@@ -508,6 +509,72 @@ test("keeps nothing for a Member who chose that at sign-in, for the whole sessio
     }
   });
 });
+
+/** Turns two-factor sign-in on for Ada, on another device. */
+async function turnOnTwoFactor(admin: HttpClient): Promise<Authenticator> {
+  const started = await admin.post("/api/auth/me/two-factor", { json: { password: ADA.password } });
+  const authenticator = createAuthenticator(started.json<{ secret: string }>().secret);
+  const confirmed = await admin.post("/api/auth/me/two-factor/confirm", {
+    json: { code: await authenticator.next() },
+  });
+  expect(confirmed.status).toBe(200);
+  return authenticator;
+}
+
+for (const keeps of [true, false]) {
+  test(`shows and stores nothing before the second sign-in step, then ${keeps ? "keeps a copy" : "still keeps nothing when that was chosen"}`, async ({ page, context }) => {
+    await withTeam(async (team) => {
+      const { gateway, admin } = team;
+      const authenticator = await turnOnTwoFactor(admin);
+      await page.goto(gateway.app.url("/signin"));
+      await expect(page.getByLabel("Email")).toBeVisible();
+      if (!keeps) {
+        await page.getByLabel("Don't keep Messages on this device").check();
+      }
+      gateway.requests.length = 0;
+      await page.getByLabel("Email").fill(ADA.email);
+      await page.getByLabel("Password").fill(ADA.password);
+      await page.getByRole("button", { name: "Sign in" }).click();
+      await expect(page.getByRole("heading", { name: "Two-factor sign-in" })).toBeVisible();
+
+      const apiRequests = () => gateway.requests.filter((request) => /(api|ws)/.test(request));
+      await passSaves(page);
+      expect(apiRequests()).toEqual(["POST /api/auth/login"]);
+      expect(await context.cookies()).toEqual([]);
+      await expectNothingStored(page);
+      // A reload between the steps starts over, and has nothing to show either.
+      await page.reload();
+      await expect(page.getByLabel("Email")).toBeVisible();
+      await expect(page.locator(".shell")).toHaveCount(0);
+      await expectNothingStored(page);
+
+      if (!keeps) {
+        await page.getByLabel("Don't keep Messages on this device").check();
+      }
+      await page.getByLabel("Email").fill(ADA.email);
+      await page.getByLabel("Password").fill(ADA.password);
+      await page.getByRole("button", { name: "Sign in" }).click();
+      const code = page.getByLabel("Code", { exact: true });
+      await expect(code).toBeVisible();
+      gateway.requests.length = 0;
+      await code.fill(await authenticator.next());
+      await page.keyboard.press("Enter");
+      await expect(page.getByText("hello everyone")).toBeVisible();
+      await waitForRealtimeConnected(page);
+      // The opening answer has all that the first screen needs, the two-factor state too.
+      expect(apiRequests().filter((request) => !request.includes("ws"))).toEqual([
+        "POST /api/auth/login",
+        "GET /api/opening",
+      ]);
+      if (keeps) {
+        await expectStored(page, "hello everyone");
+      } else {
+        await passSaves(page);
+        await expectNothingStored(page);
+      }
+    });
+  });
+}
 
 async function signInThroughUiFormOnly(page: Page): Promise<void> {
   await page.getByLabel("Email").fill(ADA.email);

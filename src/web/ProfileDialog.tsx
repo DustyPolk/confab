@@ -1,12 +1,4 @@
-import {
-  lazy,
-  Suspense,
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import type { AuthSessionResponse } from "../shared/api";
 import {
@@ -35,11 +27,10 @@ import { CloseIcon } from "./Icons";
 import { PushNotificationSetting } from "./PushNotificationSetting";
 import type { PushStore } from "./push-store";
 import { SignedInDevices } from "./SignedInDevices";
+import { TwoFactorSettings } from "./later-screens";
 import { useUserIdentity } from "./user-identity";
 import { UserAvatar } from "./UserAvatar";
 import { isTouchPrimary } from "./touch";
-
-const TwoFactorSettings = lazy(() => import("./TwoFactorSettings"));
 
 export type ProfileTab = "profile" | "password" | "devices" | "notifications";
 
@@ -813,13 +804,11 @@ export function ProfileDialog({
                   </button>
                 </div>
               </form>
-              <Suspense fallback={null}>
-                <TwoFactorSettings
-                  session={session}
-                  onSignedOut={onSignedOut}
-                  onHoldOpen={handleHoldOpen}
-                />
-              </Suspense>
+              <TwoFactorSettings
+                session={session}
+                onSignedOut={onSignedOut}
+                onHoldOpen={handleHoldOpen}
+              />
             </div>
           ) : activeTab === "devices" ? (
             <div

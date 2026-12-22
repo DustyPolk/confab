@@ -35,6 +35,9 @@ export const NewDirectMessagePage = laterScreen(() =>
 export const SearchPage = laterScreen(() =>
   import("./SearchPage").then((module) => module.SearchPage),
 );
+export const TwoFactorSettings = laterScreen(() =>
+  import("./TwoFactorSettings").then((module) => module.TwoFactorSettings),
+);
 
 type Capabilities = Pick<
   AuthSessionResponse["capabilities"],
@@ -65,6 +68,7 @@ export async function loadLaterScreens(
     ChannelProjects,
     ChannelNotes,
     ChannelWhiteboards,
+    TwoFactorSettings,
     ...(manageMembers ? [AdminMembersPage] : []),
     ...(manageInvites ? [AdminInvitesPage] : []),
     ...(manageWorkspace ? [AdminWorkspacePage] : []),
