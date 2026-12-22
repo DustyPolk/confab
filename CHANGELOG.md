@@ -70,6 +70,13 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   keyboard, Enter starts a new line and Send sends. Up to 1060 px wide, "Set topic" and "Leave
   Channel" move from the Channel header to the Members pane.
 
+### Fixed
+
+- Whiteboards could lose the last part of an edit, and a deleted shape could come back. A change made
+  while a save was under way counted as saved without having been sent, so other Members kept the
+  older shape, and the unsent copy could later win over a deletion. Shapes that two Members drew at
+  the same moment were also saved again by every open editor.
+
 ### Security
 
 - An uploaded file can no longer be loaded as a script. Attachments share the app's origin, so the

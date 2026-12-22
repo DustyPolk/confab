@@ -61,7 +61,7 @@ class FakeServer {
     if (accepted.length > 0) {
       this.version += 1;
       for (const element of accepted) {
-        this.elements.set(element.id, { element, revision: this.version });
+        this.elements.set(element.id, { element: { ...element }, revision: this.version });
       }
     }
     return { whiteboard: this.detail([]).whiteboard, newer };
@@ -162,6 +162,22 @@ describe("WhiteboardSync", () => {
     await settle();
     expect(server.elements.get("a")?.element.x).toBe(1);
     expect([one.sync.hasUnsavedChanges(), two.sync.hasUnsavedChanges()]).toEqual([false, false]);
+  });
+
+  it("saves an edit that the editor makes in place while a save is under way", async () => {
+    const server = new FakeServer();
+    const editor = openEditor(server);
+    const element = shape("a");
+    editor.draw(element);
+    vi.advanceTimersByTime(SAVE_INTERVAL_MS);
+    // The request is out and its answer is not back yet.
+    expect(server.saves).toBe(1);
+    element.version = 2;
+    editor.sync.sceneChanged();
+    expect(editor.sync.hasUnsavedChanges()).toBe(true);
+    await settle();
+    expect(server.elements.get("a")?.element.version).toBe(2);
+    expect(editor.sync.hasUnsavedChanges()).toBe(false);
   });
 
   it("after a lost connection, takes over deletions and keeps what was drawn meanwhile", async () => {
