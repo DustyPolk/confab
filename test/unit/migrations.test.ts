@@ -2,6 +2,7 @@ import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 
 import { describe, expect, it } from "vitest";
 
+import { isProjectChart } from "../../src/shared/project-charts";
 import { parseSearchCursor, parseSearchQuery, type SearchCursor } from "../../src/shared/search";
 import { searchMessages } from "../../src/worker/domain/search";
 import {
@@ -78,6 +79,21 @@ describe("planMigrations", () => {
 });
 
 describe("application migrations", () => {
+  it("give existing Projects three valid charts at version 27", () => {
+    const db = new DatabaseSync(":memory:");
+    const run = (migrations: readonly Migration[]): void =>
+      migrations.forEach(({ statements }) => statements.forEach((statement) => db.exec(statement)));
+    run(MIGRATIONS.slice(0, 26));
+    db.exec("PRAGMA foreign_keys = OFF");
+    db.exec("INSERT INTO projects VALUES ('prj_1', 'cnv_1', 'Old', 'usr_1', '2026-12-01', 1)");
+    run(MIGRATIONS.slice(26, 27));
+    const row = db.prepare("SELECT charts FROM projects").get();
+    const charts = JSON.parse(String(row?.charts)) as unknown[];
+    expect(charts).toHaveLength(3);
+    expect(charts.every(isProjectChart)).toBe(true);
+    db.close();
+  });
+
   it("define a valid, contiguous sequence starting at version 1", () => {
     expect(MIGRATIONS.length).toBeGreaterThan(0);
     expect(MIGRATIONS.map((migration) => migration.version)).toEqual(

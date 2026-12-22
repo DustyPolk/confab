@@ -5,6 +5,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 import type { ApiErrorBody, AuthSessionResponse } from "../../src/shared/api";
+import { MAX_CHARTS_PER_PROJECT } from "../../src/shared/project-charts";
 import type {
   DeleteTaskResponse,
   Project,
@@ -189,6 +190,71 @@ describe("Channel Projects and Tasks", () => {
         );
       } finally {
         socket.close();
+      }
+    });
+  });
+
+  it("starts with three charts that every Channel member can change live", async () => {
+    await withApp(async (app) => {
+      const setup = await completeFirstRunSetup(app, ADMIN_INPUT);
+      const admin = setup.client;
+      const generalId = setup.response.json<AuthSessionResponse>().generalChannel.id;
+      const alice = await member(app, admin, "alice");
+      const bob = await member(app, admin, "bob");
+      const socket = await connectRealtime(app, alice.client);
+      try {
+        const project = await newProject(admin, generalId, "Charts");
+        const charts = `/api/projects/${project.id}/charts`;
+        expect(project.charts.map((chart) => chart.type)).toEqual(["donut", "bar", "line"]);
+
+        const settings = { type: "column", groupBy: "due", splitBy: "priority" };
+        const added = await bob.client.post(charts, { json: settings });
+        expect(added.status).toBe(201);
+        const chart = added.json<ProjectResponse>().project.charts.at(-1)!;
+        expect(chart).toMatchObject(settings);
+        await waitForRealtimeEvent(
+          socket,
+          "project.updated",
+          (event) => event.payload.project?.charts.length === 4,
+        );
+
+        const next = { type: "donut", groupBy: "priority", splitBy: null };
+        const changed = await alice.client.patch(`${charts}/${chart.id}`, { json: next });
+        expect(changed.json<ProjectResponse>().project.charts.at(-1)).toEqual({
+          id: chart.id,
+          ...next,
+        });
+        const removed = await bob.client.delete(`${charts}/status`);
+        expect(removed.json<ProjectResponse>().project.charts.map(({ id }) => id)).toEqual([
+          "assignee",
+          "progress",
+          chart.id,
+        ]);
+        const again = await alice.client.patch(`${charts}/status`, { json: next });
+        expect([again.status, code(again)]).toEqual([404, "chart_not_found"]);
+        const invalid = await bob.client.post(charts, { json: { ...next, splitBy: "status" } });
+        expect([invalid.status, code(invalid)]).toEqual([422, "validation_failed"]);
+
+        for (let count = 3; count < MAX_CHARTS_PER_PROJECT; count += 1) {
+          expect((await bob.client.post(charts, { json: next })).status).toBe(201);
+        }
+        const over = await bob.client.post(charts, { json: next });
+        expect([over.status, code(over)]).toEqual([422, "chart_limit_reached"]);
+      } finally {
+        socket.close();
+      }
+
+      // A private Channel's Project hides its charts from an Admin outside it.
+      const secret = await createChannel(alice.client, { slug: "secret", visibility: "private" });
+      const hidden = await newProject(alice.client, secret.channel.id, "Hidden");
+      const line = { json: { type: "line", groupBy: null, splitBy: null } };
+      const path = `/api/projects/${hidden.id}/charts`;
+      for (const response of [
+        await admin.post(path, line),
+        await admin.patch(`${path}/status`, line),
+        await admin.delete(`${path}/status`),
+      ]) {
+        expect([response.status, code(response)]).toEqual([404, "project_not_found"]);
       }
     });
   });

@@ -142,6 +142,10 @@ _Avoid_: Board, list, tracker
 One piece of work in a Project, with a Task status and optionally an Assignee, a priority, and a due date.
 _Avoid_: Card, ticket, issue, to-do
 
+**Chart**:
+A picture of how a Project's Tasks are spread or progress over time. Its settings are shared by the Channel's members.
+_Avoid_: Graph, report, dashboard
+
 **Task status**:
 How far along a Task is: to do, in progress, blocked, or done. Each status is one column of the board.
 _Avoid_: State, stage

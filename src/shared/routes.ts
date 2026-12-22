@@ -31,7 +31,7 @@ export const REPLY_QUERY_PARAM = "reply";
 /** Query parameter carrying the Search query string on `/search`. */
 export const SEARCH_QUERY_PARAM = "q";
 
-/** Query parameter that picks how an open Project is shown (`?view=board`). */
+/** Query parameter that picks how an open Project is shown (`?view=board`, `?view=charts`). */
 export const PROJECT_VIEW_QUERY_PARAM = "view";
 
 const CHANNEL_PATH_PATTERN = /^\/channels\/([^/]+)$/;
@@ -45,7 +45,7 @@ export type DirectMessageRoute =
   | { kind: "conversation"; conversationId: string };
 
 /** How an open Project is shown. The table is the default. */
-export type ProjectViewMode = "table" | "board";
+export type ProjectViewMode = "table" | "board" | "charts";
 
 export type AppRoute =
   | {
@@ -375,7 +375,7 @@ export function parseAppRoute(pathname: string, search = ""): AppRoute {
           kind: "channel_projects",
           slug: projectsSlug,
           projectId: projects?.[2] ?? null,
-          view: view === "board" ? "board" : "table",
+          view: view === "board" || view === "charts" ? view : "table",
         };
       }
       const whiteboards = CHANNEL_WHITEBOARDS_PATH_PATTERN.exec(pathname);

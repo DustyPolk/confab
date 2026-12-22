@@ -15,6 +15,7 @@ import { ContentHeading } from "./ContentHeading";
 import {
   BoardIcon,
   CalendarIcon,
+  ChartIcon,
   ChevronLeftIcon,
   PlusIcon,
   PriorityIcon,
@@ -25,6 +26,7 @@ import {
   TitleIcon,
   UsersIcon,
 } from "./Icons";
+import { ProjectCharts } from "./ProjectCharts";
 import { isSamePlace, type ProjectState } from "./project-state";
 import { deleteProject } from "./projects-api";
 import { channelProjectsPath, handleSpaLinkClick } from "./router";
@@ -55,9 +57,10 @@ export interface ProjectViewProps extends ChannelContentHandlers {
 const VIEWS: ReadonlyArray<{ mode: ProjectViewMode; label: string; icon: ReactNode }> = [
   { mode: "table", label: "Table", icon: <TableIcon size={16} /> },
   { mode: "board", label: "Board", icon: <BoardIcon size={16} /> },
+  { mode: "charts", label: "Charts", icon: <ChartIcon size={16} /> },
 ];
 
-/** One open Project as a table or a board, with inline Task creation. */
+/** One open Project as a table, a board, or charts, with inline Task creation. */
 export function ProjectView({
   channel,
   session,
@@ -71,6 +74,7 @@ export function ProjectView({
   const open = useOpenProject(projectId, members, { onSignedOut, onAccessLost });
   const [actionError, setActionError] = useState<string | null>(null);
   const [openTaskId, setOpenTaskId] = useState<string | null>(null);
+  const [editingChartId, setEditingChartId] = useState<string | null>(null);
   const newTask = useRef<HTMLInputElement>(null);
   const listPath = channelProjectsPath(channel.slug);
 
@@ -141,6 +145,17 @@ export function ProjectView({
     project.createdBy.id === session.user.id ||
     (channel.visibility === "public" && session.membership.role === "admin") ||
     (members.length > 0 && !members.some((member) => member.id === project.createdBy.id));
+  /** Adds a Chart and opens its settings. */
+  function addChart(): void {
+    void attempt(async () => {
+      const id = await open.addChart({ type: "column", groupBy: "priority", splitBy: null });
+      // Scrolling closes an open popup, so the settings wait until the Chart is in view.
+      requestAnimationFrame(() => {
+        document.getElementById(id ?? "")?.scrollIntoView({ block: "nearest" });
+        requestAnimationFrame(() => setEditingChartId(id));
+      });
+    });
+  }
   const viewProps: TaskViewProps = {
     state,
     members,
@@ -198,7 +213,8 @@ export function ProjectView({
           <button
             type="button"
             className="button button--primary project-new"
-            onClick={() => newTask.current?.focus()}
+            aria-label={view === "charts" ? "New chart" : "New task"}
+            onClick={view === "charts" ? addChart : () => newTask.current?.focus()}
           >
             New
           </button>
@@ -210,7 +226,25 @@ export function ProjectView({
         </div>
       ) : null}
 
-      {view === "board" ? <TaskBoard {...viewProps} /> : <TaskTable {...viewProps} />}
+      {view === "charts" ? (
+        <ProjectCharts
+          charts={project.charts}
+          tasks={state.tasks}
+          editingId={editingChartId}
+          onEditing={setEditingChartId}
+          onAdd={addChart}
+          onChange={(chartId, settings) => {
+            void attempt(() => open.editChart(chartId, settings));
+          }}
+          onDelete={(chartId) => {
+            void attempt(() => open.removeChart(chartId));
+          }}
+        />
+      ) : view === "board" ? (
+        <TaskBoard {...viewProps} />
+      ) : (
+        <TaskTable {...viewProps} />
+      )}
 
       {openTask !== null ? (
         <TaskPage

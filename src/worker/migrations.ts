@@ -1746,6 +1746,19 @@ export const MIGRATIONS: readonly Migration[] = [
   },
   {
     version: 27,
+    name: "project_charts",
+    statements: [
+      // The Charts of a Project, as a JSON list of their settings. They are
+      // always read and sent with the Project. Every Project starts with three.
+      `ALTER TABLE projects ADD COLUMN charts TEXT NOT NULL CHECK (json_valid(charts)) DEFAULT '[
+        {"id":"status","type":"donut","groupBy":"status","splitBy":null},
+        {"id":"assignee","type":"bar","groupBy":"assignee","splitBy":"status"},
+        {"id":"progress","type":"line","groupBy":null,"splitBy":null}
+      ]'`,
+    ],
+  },
+  {
+    version: 28,
     name: "backup_status",
     statements: [
       // The last status the host's backup script posted: one row, replaced by each post.

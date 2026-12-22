@@ -24,7 +24,7 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 - `status.json` is now version 2. The scripts read a version 1 file and keep its history. A release
   before this one cannot read version 2 and starts a new history.
 - Backup status for Admins is off until you set it up (`docs/deployment.md`, "Backup status for
-  Admins"). The database migrates to schema 27 (Migration 27 adds the `backup_status` table).
+  Admins"). The database migrates to schema 28 (Migration 28 adds the `backup_status` table).
 
 ### Added
 
@@ -47,6 +47,12 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   its own time. `local.snapshotId` and `local.bytes` now always belong to `local.lastSuccessAt`;
   version 1 could put tonight's id beside an earlier night's time. **A monitor that reads
   `local.snapshotId` after a failed run must read `savedSnapshot`.**
+- Charts in Projects. A Project has a Charts view beside its table and board, with column, bar,
+  donut, and progress charts of its Tasks. Any Channel member can add, change, and delete charts, and
+  everyone sees the same ones live. Charts group Tasks by status, assignee, priority, or due date.
+  Every Project, existing ones too, starts with three. Migration 27 adds a `charts` column to
+  `projects`. Reload tabs that were open during the upgrade, because an old tab does not understand
+  the new Project events.
 - Push notifications. Confab can be added to a phone's home screen and notifies the phone, or a
   computer, while it is closed. Each Member turns it on per device under Your profile,
   Notifications. The rules are those of the existing alerts: the Conversation's notification

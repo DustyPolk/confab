@@ -8,6 +8,7 @@
  */
 import type { MessageAuthor } from "./api";
 import { hasExactKeys, isAvatar } from "./avatar";
+import { isProjectChart, type ProjectChart } from "./project-charts";
 
 export const MAX_PROJECTS_PER_CHANNEL = 50;
 export const MAX_TASKS_PER_PROJECT = 500;
@@ -49,6 +50,8 @@ export interface Project {
   createdAt: string;
   taskCount: number;
   doneTaskCount: number;
+  /** Oldest first. */
+  charts: ProjectChart[];
   version: number;
 }
 
@@ -77,7 +80,7 @@ export interface ProjectListResponse {
   projects: Project[];
 }
 
-/** Response of project creation and rename. */
+/** Response of project creation and rename, and of every Chart change. */
 export interface ProjectResponse {
   project: Project;
 }
@@ -103,7 +106,7 @@ export interface DeleteTaskResponse {
   project: Project;
 }
 
-/** `project.updated`: a Project was created, renamed, or (`project` null) deleted. */
+/** `project.updated`: a Project was created, renamed, had a Chart changed, or (`project` null) deleted. */
 export interface ProjectUpdatedPayload {
   conversationId: string;
   projectId: string;
@@ -304,6 +307,7 @@ export function validateUpdateTaskInput(
 
 const AUTHOR_KEYS = ["avatar", "displayName", "handle", "id"] as const;
 const PROJECT_KEYS = [
+  "charts",
   "conversationId",
   "createdAt",
   "createdBy",
@@ -364,6 +368,8 @@ export function isProject(value: unknown): value is Project {
     isText(value.createdAt) &&
     isCount(value.taskCount) &&
     isCount(value.doneTaskCount) &&
+    Array.isArray(value.charts) &&
+    value.charts.every(isProjectChart) &&
     isCount(value.version)
   );
 }

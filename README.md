@@ -33,8 +33,8 @@ A one-minute walkthrough. Select the preview for the full-quality video, or reco
   preferences (`all`, `mentions`, `muted`), tab-title and favicon unread indicators, and optional
   desktop notifications and sound. Confab can be added to a phone's home screen, and with push
   notifications turned on it notifies the phone while closed (off by default).
-- **Projects:** each Channel has a Projects tab with Projects made of Tasks, shown as a table or a
-  drag-and-drop board. Tasks have a status, priority, assignee, due date, and description, and
+- **Projects:** each Channel has a Projects tab with Projects made of Tasks, shown as a table, a
+  drag-and-drop board, or charts. Tasks have a status, priority, assignee, due date, and description, and
   changes appear live for everyone in the Channel.
 - **Whiteboards:** each Channel has a Whiteboards tab with shared drawings in the
   [Excalidraw](https://github.com/excalidraw/excalidraw) editor. Members draw on one at the same time.

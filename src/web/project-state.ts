@@ -12,6 +12,7 @@ import {
   type TaskUpdatedPayload,
   type UpdateTaskInput,
 } from "../shared/projects";
+import type { ChartSettings } from "../shared/project-charts";
 import type { RealtimeEvent } from "../shared/realtime";
 
 export interface ProjectState {
@@ -22,6 +23,23 @@ export interface ProjectState {
 
 function newerProject(current: Project, incoming: Project): Project {
   return incoming.version >= current.version ? incoming : current;
+}
+
+/** Applies a newer copy of the Project itself. */
+export function applyProjectChange(state: ProjectState, project: Project): ProjectState {
+  return { ...state, project: newerProject(state.project, project) };
+}
+
+/** Shows new Chart settings at once, before the server answers. */
+export function applyChartSettings(
+  state: ProjectState,
+  chartId: string,
+  settings: ChartSettings,
+): ProjectState {
+  const charts = state.project.charts.map((chart) =>
+    chart.id === chartId ? { id: chart.id, ...settings } : chart,
+  );
+  return { ...state, project: { ...state.project, charts } };
 }
 
 /** Applies one created, changed, or deleted Task. An older Task version is ignored. */
@@ -53,7 +71,7 @@ export function applyProjectEvent(state: ProjectState, event: RealtimeEvent): Pr
   if (event.type === "project.updated" && event.payload.projectId === state.project.id) {
     return event.payload.project === null
       ? null
-      : { ...state, project: newerProject(state.project, event.payload.project) };
+      : applyProjectChange(state, event.payload.project);
   }
   return state;
 }

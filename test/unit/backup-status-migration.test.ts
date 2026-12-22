@@ -6,12 +6,12 @@ import { MIGRATIONS, planMigrations } from "../../src/worker/migrations";
 
 const NOW = "2026-12-20T12:00:00.000Z";
 
-describe("Migration 27: backup status", () => {
-  it("upgrades a schema 26 database, with its Projects, Tasks, Whiteboards, and push devices as they were", () => {
+describe("Migration 28: backup status", () => {
+  it("upgrades a schema 27 database, with its Projects, Tasks, Whiteboards, and push devices as they were", () => {
     const db = new DatabaseSync(":memory:");
     db.exec("PRAGMA foreign_keys = ON");
     for (const { version, statements } of MIGRATIONS) {
-      if (version <= 26) {
+      if (version <= 27) {
         statements.forEach((statement) => db.exec(statement));
       }
     }
@@ -46,8 +46,8 @@ describe("Migration 27: backup status", () => {
     expect(before.pushKey).toHaveLength(1);
     expect(before.pushDevices).toHaveLength(1);
 
-    const pending = planMigrations(26);
-    expect(pending[0]).toMatchObject({ version: 27, name: "backup_status" });
+    const pending = planMigrations(27);
+    expect(pending[0]).toMatchObject({ version: 28, name: "backup_status" });
     pending[0]!.statements.forEach((statement) => db.exec(statement));
 
     expect(read()).toEqual(before);
