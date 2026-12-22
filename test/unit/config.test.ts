@@ -548,6 +548,15 @@ describe("RATE_LIMIT_POLICIES and resolveRateLimit", () => {
       resetOnSuccess: false,
     },
     {
+      policy: "sessionEnd",
+      maxEnvVar: "SESSION_END_RATE_LIMIT_MAX",
+      windowEnvVar: "SESSION_END_RATE_LIMIT_WINDOW_SECONDS",
+      defaultMaxAttempts: 60,
+      defaultWindowSeconds: 900,
+      partition: "user",
+      resetOnSuccess: false,
+    },
+    {
       policy: "realtimeUpgrade",
       maxEnvVar: "REALTIME_UPGRADE_RATE_LIMIT_MAX",
       windowEnvVar: "REALTIME_UPGRADE_RATE_LIMIT_WINDOW_SECONDS",

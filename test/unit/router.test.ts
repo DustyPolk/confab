@@ -499,7 +499,7 @@ describe("createRouter — declarative auth gating (public, member, admin)", () 
       r.member("POST", "/api/auth/rotate", () =>
         jsonResponse(
           { rotated: true },
-          { headers: { "set-cookie": buildSessionCookie("sess_new", { secure: true }) } },
+          { headers: { "set-cookie": buildSessionCookie({ token: "sess_new", createdAt: new Date().toISOString() }, { secure: true }) } },
         ),
       ),
       r.member("GET", "/api/revoked-midflight", () =>
@@ -544,7 +544,7 @@ describe("createRouter — declarative auth gating (public, member, admin)", () 
         hookCalls += 1;
         return attachRolledSessionCookie(
           response,
-          { token: authCtx.sessionToken, rolled: authCtx.rolled },
+          { token: authCtx.sessionToken, createdAt: new Date().toISOString(), rolled: authCtx.rolled },
           { secure: resolveCookieSecure(env) },
         );
       },

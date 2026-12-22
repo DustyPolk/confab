@@ -12,11 +12,13 @@ import {
   validateSignInInput,
 } from "../../shared/validation";
 import { toAuthSessionResponse } from "../auth/presentation";
+import { readSessionDevice } from "../auth/device";
 import {
   buildClearSessionCookie,
   buildSessionCookie,
   issueSessionToken,
   readSessionToken,
+  type CookieSession,
 } from "../auth/session";
 import { resolveClientIpKey, resolveCookieSecure, resolveRateLimit } from "../config";
 import type { Env } from "../env";
@@ -45,6 +47,11 @@ import {
 } from "../storage/attachments";
 import type { Workspace } from "../workspace";
 import { workspaceStorageFullMessage } from "./attachments";
+
+/** The current session, as its re-issued cookie needs it. */
+function cookieSession(auth: ApiAuthContext["auth"]): CookieSession {
+  return { token: auth.sessionToken, createdAt: auth.sessionCreatedAt };
+}
 
 function invalidCredentialsResponse(): Response {
   return errorResponse(401, "invalid_credentials", "Email or password is incorrect.");
@@ -202,6 +209,7 @@ export async function handleAuthLogin({
     sessionTokenHash: session.tokenHash,
     previousSessionTokenHash:
       previousToken === null ? null : await hashSessionToken(previousToken),
+    device: readSessionDevice(request),
   });
   if (completion.status !== "created") {
     return invalidCredentialsResponse();
@@ -209,7 +217,7 @@ export async function handleAuthLogin({
 
   return jsonResponse(toAuthSessionResponse(completion.identity, env), {
     headers: {
-      "set-cookie": buildSessionCookie(session.token, {
+      "set-cookie": buildSessionCookie(session, {
         secure: resolveCookieSecure(env),
       }),
     },
@@ -219,12 +227,12 @@ export async function handleAuthLogin({
 /**
  * GET /api/auth/me — returns the signed-in User, Membership, Workspace, the
  * joined `#general` Channel, and effective capabilities, and re-issues the
- * rolling 30-day session cookie.
+ * session cookie.
  */
 export function handleAuthMeGet({ env, auth }: ApiAuthContext): Response {
   return jsonResponse(toAuthSessionResponse(auth.identity, env), {
     headers: {
-      "set-cookie": buildSessionCookie(auth.sessionToken, {
+      "set-cookie": buildSessionCookie(cookieSession(auth), {
         secure: resolveCookieSecure(env),
       }),
     },
@@ -269,7 +277,7 @@ export async function handleAuthMePatch({
 
   return jsonResponse(toAuthSessionResponse(result.identity, env), {
     headers: {
-      "set-cookie": buildSessionCookie(auth.sessionToken, {
+      "set-cookie": buildSessionCookie(cookieSession(auth), {
         secure: resolveCookieSecure(env),
       }),
     },
@@ -353,6 +361,7 @@ export async function handleChangePassword({
     newPasswordHash,
     newSessionId: generateId("ses"),
     newSessionTokenHash: newSession.tokenHash,
+    device: readSessionDevice(request),
   });
   if (completion.status === "unauthenticated") {
     return unauthenticatedResponse();
@@ -364,7 +373,7 @@ export async function handleChangePassword({
   const responseBody: PasswordChangeResponse = { passwordChanged: true };
   return jsonResponse(responseBody, {
     headers: {
-      "set-cookie": buildSessionCookie(newSession.token, {
+      "set-cookie": buildSessionCookie(newSession, {
         secure: resolveCookieSecure(env),
       }),
     },
@@ -483,7 +492,7 @@ export async function handleAvatarUpload({
 
     return jsonResponse(toAuthSessionResponse(result.identity, env), {
       headers: {
-        "set-cookie": buildSessionCookie(auth.sessionToken, {
+        "set-cookie": buildSessionCookie(cookieSession(auth), {
           secure: resolveCookieSecure(env),
         }),
       },
@@ -509,7 +518,7 @@ export async function handleAvatarRemove({
 
   return jsonResponse(toAuthSessionResponse(result.identity, env), {
     headers: {
-      "set-cookie": buildSessionCookie(auth.sessionToken, {
+      "set-cookie": buildSessionCookie(cookieSession(auth), {
         secure: resolveCookieSecure(env),
       }),
     },

@@ -9,10 +9,29 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- **Everyone now signs in again at least every 90 days.** The upgrade ends every session that began more
+  than 90 days ago, even one in use. Those Members have to sign in again, and their push notifications
+  stop until they do. Tell them before you upgrade.
+- Take a backup first. The database migrates from schema 29 to 30 (Migration 30: browser and system
+  names for each session, and the 90-day limit). An earlier image refuses the migrated data.
+
 ### Added
 
+- **Where you're signed in**: the profile has a **Devices** tab that lists each browser a Member is signed
+  in with, when they signed in there, and when it was last used, with a button to sign it out. That ends
+  it at once, closes its connections, and stops its push notifications. Confab stores only the names of
+  the browser and system for this, and no IP address. A device that signed in before the upgrade shows
+  as "Unknown device" until it is next used. `SESSION_END_RATE_LIMIT_MAX` and
+  `SESSION_END_RATE_LIMIT_WINDOW_SECONDS` limit how often a Member can do it.
 - The Account menu (**You** on a phone) has a **Notifications** item, which opens the push and other
   alert settings directly.
+
+### Changed
+
+- A session ends 90 days after sign-in, however often it is used. It still ends after 30 days without
+  use.
 
 ### Fixed
 

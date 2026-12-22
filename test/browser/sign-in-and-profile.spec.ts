@@ -334,6 +334,21 @@ test("renders sign-in and the profile surface without horizontal overflow at mob
     await expect(dialog.getByRole("button", { name: "Change password" })).toBeVisible();
     expect(await horizontalOverflow()).toBeLessThanOrEqual(0);
 
+    await dialog.getByRole("tab", { name: "Devices" }).click();
+    await expect(dialog.getByRole("button", { name: "Sign out this device" })).toBeVisible();
+    for (const width of [375, 320]) {
+      await page.setViewportSize({ width, height: 812 });
+      expect(await horizontalOverflow()).toBeLessThanOrEqual(0);
+      for (const tab of await dialog.getByRole("tab").all()) {
+        await expect(tab).toBeInViewport({ ratio: 1 });
+      }
+      const [box, tabs] = [
+        (await dialog.boundingBox())!,
+        (await dialog.getByRole("tab", { name: "Notifications" }).boundingBox())!,
+      ];
+      expect(tabs.x + tabs.width).toBeLessThanOrEqual(box.x + box.width);
+    }
+
     expect(monitor.externalRequests).toEqual([]);
     expect(monitor.failedRequests).toEqual([]);
     expect(monitor.consoleErrors).toEqual([]);
@@ -441,5 +456,49 @@ test("uploads, crops, persists, and removes a custom User Avatar in the profile 
     expect(monitor.externalRequests).toEqual([]);
     expect(monitor.failedRequests).toEqual([]);
     expect(monitor.consoleErrors).toEqual([]);
+  });
+});
+
+test("lists where a Member is signed in and signs a device out", async ({ page, browser }) => {
+  await withApp(async (app) => {
+    const email = "devices@example.test";
+    const password = uniquePassword("devices");
+    expect((await completeFirstRunSetup(app, { email, password })).response.status).toBe(201);
+    const signIn = async (target: Page): Promise<void> => {
+      await target.goto(`${app.baseUrl}/signin`);
+      await target.getByLabel("Email").fill(email);
+      await target.getByLabel("Password").fill(password);
+      await target.getByRole("button", { name: "Sign in" }).click();
+      await expect(target).toHaveURL(`${app.baseUrl}/`);
+    };
+    const otherContext = await browser.newContext({
+      userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0",
+    });
+    try {
+      const other = await otherContext.newPage();
+      await signIn(other);
+      await signIn(page);
+
+      const dialog = await openProfileDialog(page);
+      await dialog.getByRole("tab", { name: "Devices" }).click();
+      await expect(dialog.getByRole("heading", { name: "Where you're signed in" })).toBeVisible();
+      const devices = dialog.getByRole("list", { name: "Signed-in devices" }).getByRole("listitem");
+      // The setup session, the other browser, and this one, which comes first.
+      await expect(devices).toHaveCount(3);
+      await expect(devices.first()).toContainText("This device");
+      await expect(devices.filter({ hasText: "This device" })).toHaveCount(1);
+
+      // The other browser returns to the sign-in page by itself.
+      await dialog.getByRole("button", { name: "Sign out Firefox on Windows" }).click();
+      await expect(dialog.getByText("Signed out Firefox on Windows.")).toBeVisible();
+      await expect(devices).toHaveCount(2);
+      await expect(other).toHaveURL(`${app.baseUrl}/signin`);
+
+      await dialog.getByRole("button", { name: "Sign out this device" }).click();
+      await expect(page).toHaveURL(`${app.baseUrl}/signin`);
+      expect((await page.context().cookies()).some(({ name }) => name === "confab_session")).toBe(false);
+    } finally {
+      await otherContext.close();
+    }
   });
 });

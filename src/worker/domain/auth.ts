@@ -10,6 +10,7 @@ import {
   rollSession,
   shouldRollSession,
 } from "../auth/session";
+import type { SessionDevice } from "../auth/device";
 import type { RateLimitConfig } from "../config";
 import {
   consumeRateLimit,
@@ -59,6 +60,8 @@ export interface SessionIdentity {
 export interface AuthenticatedSession {
   identity: SessionIdentity;
   sessionId: string;
+  /** When the session began, which bounds how long its cookie may last. */
+  sessionCreatedAt: string;
   /** Whether this authentication check rolled `last_used_at` and `expires_at` forward. */
   rolled: boolean;
 }
@@ -203,6 +206,7 @@ export function readUserIdentity(sql: DomainSqlStorage, userId: string): Session
 
 interface ActiveSessionRecord {
   readonly sessionId: string;
+  readonly createdAt: string;
   readonly lastUsedAt: string;
   readonly identity: SessionIdentity;
 }
@@ -221,11 +225,12 @@ function readActiveSession(
     .exec<{
       session_id: string;
       user_id: string;
+      created_at: string;
       last_used_at: string;
       expires_at: string;
       revoked_at: string | null;
     }>(
-      "SELECT id AS session_id, user_id, last_used_at, expires_at, revoked_at FROM sessions WHERE token_hash = ?",
+      "SELECT id AS session_id, user_id, created_at, last_used_at, expires_at, revoked_at FROM sessions WHERE token_hash = ?",
       tokenHash,
     )
     .toArray();
@@ -242,28 +247,37 @@ function readActiveSession(
   }
   return {
     sessionId: session.session_id,
+    createdAt: session.created_at,
     lastUsedAt: session.last_used_at,
     identity,
   };
 }
 
 /**
- * Rolls a validated session's `last_used_at` and 30-day `expires_at` forward
- * only when at least `SESSION_ROLL_INTERVAL_MS` has elapsed (or `last_used_at`
- * is unparseable). Returns whether SQLite was updated.
+ * Rolls a validated session's `last_used_at` and `expires_at` forward, never
+ * past 90 days after sign-in, only when at least `SESSION_ROLL_INTERVAL_MS` has
+ * elapsed (or `last_used_at` is unparseable). A session from before devices
+ * were recorded takes the names of the one using it. Returns whether SQLite
+ * was updated.
  */
 function rollSessionRecordIfDue(
   sql: DomainSqlStorage,
   session: ActiveSessionRecord,
   nowMs: number,
+  device: SessionDevice | undefined,
 ): boolean {
   const rolled = shouldRollSession(session.lastUsedAt, nowMs);
   if (rolled) {
-    const nextTiming = rollSession(nowMs);
+    const nextTiming = rollSession(session.createdAt, nowMs);
     sql.exec(
-      "UPDATE sessions SET last_used_at = ?, expires_at = ? WHERE id = ?",
+      `UPDATE sessions
+          SET last_used_at = ?, expires_at = ?,
+              browser = COALESCE(browser, ?), system = COALESCE(system, ?)
+        WHERE id = ?`,
       nextTiming.lastUsedAt,
       nextTiming.expiresAt,
+      device?.browser ?? null,
+      device?.system ?? null,
       session.sessionId,
     );
   }
@@ -272,7 +286,7 @@ function rollSessionRecordIfDue(
 
 /**
  * Validates an opaque session token hash, checks the Membership is active,
- * rolls the session's 30-day expiry forward when at least
+ * rolls the session's expiry forward when at least
  * `SESSION_ROLL_INTERVAL_MS` has elapsed since `last_used_at` (or when
  * `last_used_at` is unparseable), and returns the acting identity, session id,
  * and whether rolling wrote to SQLite. Unrolled reads execute zero SQLite
@@ -282,17 +296,24 @@ export function authenticateSession(
   sql: DomainSqlStorage,
   tokenHash: string,
   nowMs: number = Date.now(),
+  device?: SessionDevice,
 ): AuthenticatedSession | null {
   const active = readActiveSession(sql, tokenHash, nowMs);
   if (active === null) {
     return null;
   }
-  const rolled = rollSessionRecordIfDue(sql, active, nowMs);
-  return { identity: active.identity, sessionId: active.sessionId, rolled };
+  const rolled = rollSessionRecordIfDue(sql, active, nowMs, device);
+  return {
+    identity: active.identity,
+    sessionId: active.sessionId,
+    sessionCreatedAt: active.createdAt,
+    rolled,
+  };
 }
 
 export interface AuthenticateRealtimeUpgradeInput {
   readonly tokenHash: string;
+  readonly device?: SessionDevice;
   /** Canonical client IP key used to throttle unauthenticated upgrade handshakes. */
   readonly clientIp: string;
   readonly userMaxAttempts: number;
@@ -392,12 +413,42 @@ export function authenticateRealtimeUpgrade(
     return { status: "too_many_sockets", stateChanged: true };
   }
 
-  const rolled = rollSessionRecordIfDue(sql, active, nowMs);
+  const rolled = rollSessionRecordIfDue(sql, active, nowMs, input.device);
   return {
     status: "authenticated",
-    session: { identity: active.identity, sessionId: active.sessionId, rolled },
+    session: {
+      identity: active.identity,
+      sessionId: active.sessionId,
+      sessionCreatedAt: active.createdAt,
+      rolled,
+    },
     stateChanged: true,
   };
+}
+
+export interface NewSessionRecord {
+  readonly sessionId: string;
+  readonly userId: string;
+  readonly tokenHash: string;
+  readonly device: SessionDevice;
+}
+
+/** Stores a session that begins at `nowMs`. The only place a session row is created. */
+export function insertSession(sql: DomainSqlStorage, session: NewSessionRecord, nowMs: number): void {
+  const now = new Date(nowMs).toISOString();
+  sql.exec(
+    `INSERT INTO sessions
+       (id, user_id, token_hash, created_at, last_used_at, expires_at, revoked_at, browser, system)
+     VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
+    session.sessionId,
+    session.userId,
+    session.tokenHash,
+    now,
+    now,
+    computeSessionExpiry(nowMs),
+    session.device.browser,
+    session.device.system,
+  );
 }
 
 export interface SignInCandidate {
@@ -504,6 +555,8 @@ export interface CompleteSignInInput {
    * is rotated out so a shared device does not keep an old session alive.
    */
   previousSessionTokenHash: string | null;
+  /** Browser and system names for the Member's list of signed-in devices. */
+  device: SessionDevice;
 }
 
 export type CompleteSignInResult =
@@ -560,15 +613,15 @@ export function completeSignIn(
       input.previousSessionTokenHash,
     );
   }
-  sql.exec(
-    `INSERT INTO sessions (id, user_id, token_hash, created_at, last_used_at, expires_at, revoked_at)
-     VALUES (?, ?, ?, ?, ?, ?, NULL)`,
-    input.sessionId,
-    input.userId,
-    input.sessionTokenHash,
-    now,
-    now,
-    computeSessionExpiry(nowMs),
+  insertSession(
+    sql,
+    {
+      sessionId: input.sessionId,
+      userId: input.userId,
+      tokenHash: input.sessionTokenHash,
+      device: input.device,
+    },
+    nowMs,
   );
   // Successful sign-in resets only this `(clientIp, email)` targeted bucket
   // (driven by `RATE_LIMIT_POLICIES.signIn.resetOnSuccess`), never clearing
@@ -850,6 +903,8 @@ export interface CompletePasswordChangeInput {
   newSessionId: string;
   /** SHA-256 hash of the newly minted 256-bit session token. */
   newSessionTokenHash: string;
+  /** Browser and system names for the Member's list of signed-in devices. */
+  device: SessionDevice;
 }
 
 export type CompletePasswordChangeResult =
@@ -896,15 +951,15 @@ export function completePasswordChange(
     input.userId,
     now,
   );
-  sql.exec(
-    `INSERT INTO sessions (id, user_id, token_hash, created_at, last_used_at, expires_at, revoked_at)
-     VALUES (?, ?, ?, ?, ?, ?, NULL)`,
-    input.newSessionId,
-    input.userId,
-    input.newSessionTokenHash,
-    now,
-    now,
-    computeSessionExpiry(nowMs),
+  insertSession(
+    sql,
+    {
+      sessionId: input.newSessionId,
+      userId: input.userId,
+      tokenHash: input.newSessionTokenHash,
+      device: input.device,
+    },
+    nowMs,
   );
   // The device keeps its notifications across the rotation.
   sql.exec(

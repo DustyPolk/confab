@@ -118,6 +118,7 @@ const POLICY_BUCKET_PREFIX: Readonly<Record<RateLimitPolicyName, string>> = {
   messageEdit: "message_edit:",
   reactionToggle: "reaction_toggle:",
   profileUpdate: "profile_update:",
+  sessionEnd: "session_end:",
   realtimeUpgrade: "realtime_upgrade:",
   realtimeUpgradeIp: "realtime_upgrade_ip:",
   search: "search:",
@@ -253,6 +254,10 @@ export function profileUpdateRateLimitBucket(userId: string): string {
 }
 
 /** Authenticated WebSocket upgrades are throttled per User. */
+export function sessionEndRateLimitBucket(userId: string): string {
+  return `${POLICY_BUCKET_PREFIX.sessionEnd}${userId}`;
+}
+
 export function realtimeUpgradeRateLimitBucket(userId: string): string {
   return `${POLICY_BUCKET_PREFIX.realtimeUpgrade}${userId}`;
 }

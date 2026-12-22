@@ -57,12 +57,23 @@ describe("session lifetime helpers", () => {
 
   it("rolls last-used and expiry forward from the current time", () => {
     const tenDaysLater = NOW + 10 * 24 * 60 * 60 * 1000;
-    const rolled = rollSession(tenDaysLater);
+    const rolled = rollSession(NOW_ISO, tenDaysLater);
 
     expect(rolled.lastUsedAt).toBe(new Date(tenDaysLater).toISOString());
     expect(rolled.expiresAt).toBe(new Date(tenDaysLater + THIRTY_DAYS_MS).toISOString());
     // Rolling is relative to now, not to the previous expiry.
     expect(rolled.expiresAt).not.toBe(computeSessionExpiry(NOW));
+  });
+
+  it("never rolls expiry past 90 days after sign-in", () => {
+    const DAY_MS = 24 * 60 * 60 * 1000;
+    const signedInAt = "2026-01-01T00:00:00.000Z";
+    const start = Date.parse(signedInAt);
+    expect(rollSession(signedInAt, start + 60 * DAY_MS).expiresAt).toBe("2026-04-01T00:00:00.000Z");
+    expect(rollSession(signedInAt, start + 61 * DAY_MS).expiresAt).toBe("2026-04-01T00:00:00.000Z");
+    expect(rollSession(signedInAt, start + 89 * DAY_MS).expiresAt).toBe("2026-04-01T00:00:00.000Z");
+    // A start that cannot be read is no reason to keep a session.
+    expect(isSessionExpired(rollSession("not-a-date", start).expiresAt, start)).toBe(true);
   });
 
   it("defines a 1-hour session rolling interval and decides when rolling is due", () => {
@@ -93,7 +104,7 @@ describe("session cookie helpers", () => {
     // Unrolled response is returned untouched with no Set-Cookie.
     const unrolled = attachRolledSessionCookie(
       base(),
-      { token: "sess_abc", rolled: false },
+      { token: "sess_abc", createdAt: new Date().toISOString(), rolled: false },
       { secure: false },
     );
     expect(unrolled.headers.get("set-cookie")).toBeNull();
@@ -101,7 +112,7 @@ describe("session cookie helpers", () => {
     // Rolled response gets the refreshed 30-day session cookie while preserving body and headers.
     const rolled = attachRolledSessionCookie(
       base(),
-      { token: "sess_abc", rolled: true },
+      { token: "sess_abc", createdAt: new Date().toISOString(), rolled: true },
       { secure: true },
     );
     expect(rolled.status).toBe(200);
@@ -118,7 +129,7 @@ describe("session cookie helpers", () => {
     });
     const afterLogout = attachRolledSessionCookie(
       logoutResponse,
-      { token: "sess_abc", rolled: true },
+      { token: "sess_abc", createdAt: new Date().toISOString(), rolled: true },
       { secure: false },
     );
     expect(afterLogout.headers.getSetCookie()).toEqual([
@@ -131,21 +142,37 @@ describe("session cookie helpers", () => {
     });
     const after401 = attachRolledSessionCookie(
       unauthorized,
-      { token: "sess_abc", rolled: true },
+      { token: "sess_abc", createdAt: new Date().toISOString(), rolled: true },
       { secure: false },
     );
     expect(after401.headers.get("set-cookie")).toBeNull();
   });
   it("builds an HttpOnly, SameSite=Lax, root-scoped 30-day cookie", () => {
-    const cookie = buildSessionCookie("sess_abc", { secure: false });
+    const cookie = buildSessionCookie({ token: "sess_abc", createdAt: NOW_ISO }, { secure: false }, NOW);
     expect(cookie).toBe(
       "confab_session=sess_abc; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000",
     );
     expect(cookie).not.toContain("Secure");
   });
 
+  it("ends the cookie with the session, 90 days after sign-in", () => {
+    const DAY_MS = 24 * 60 * 60 * 1000;
+    const maxAge = (daysAfterSignIn: number) =>
+      /Max-Age=(\d+)/.exec(
+        buildSessionCookie(
+          { token: "sess_abc", createdAt: NOW_ISO },
+          { secure: false },
+          NOW + daysAfterSignIn * DAY_MS,
+        ),
+      )?.[1];
+    expect(maxAge(60)).toBe("2592000");
+    expect(maxAge(89)).toBe("86400");
+    expect(maxAge(90)).toBe("0");
+    expect(maxAge(91)).toBe("0");
+  });
+
   it("adds Secure and the __Host- prefix in production configuration", () => {
-    const cookie = buildSessionCookie("sess_abc", { secure: true });
+    const cookie = buildSessionCookie({ token: "sess_abc", createdAt: NOW_ISO }, { secure: true }, NOW);
     expect(cookie.startsWith("__Host-confab_session=sess_abc; Path=/;")).toBe(true);
     expect(cookie).not.toContain("Domain=");
     expect(cookie).toContain("; Secure");

@@ -244,7 +244,9 @@ Coverage in these tickets:
   derivation with injected time (pending/used/revoked/expired precedence, terminal used/revoked),
   use/pending checks, `/reset`, `/admin/members`, and `/admin/workspace` paths, and fragment link
   building/parsing.
-- `test/unit/session.test.ts` — 30-day rolling expiry, revocation/expiry checks with injected time,
+- `test/unit/session-device.test.ts` — browser and system names read from real `User-Agent` headers, and
+  nothing kept from an unrecognized one.
+- `test/unit/session.test.ts` — 30-day rolling expiry, the 90-day limit and its cookie `Max-Age`, revocation/expiry checks with injected time,
   cookie attributes, cookie parsing, and cookie-clearing header.
 - `test/unit/rate-limit.test.ts` — fixed-window allow/deny, Retry-After rounding, window reset, and
   invalid-limit rejection with injected time.
@@ -346,6 +348,10 @@ Coverage in these tickets:
   `Retry-After` and reset on success, production `Secure` cookies for sign-in and sign-out,
   sign-out revocation/cookie clearing/replay rejection/multi-session isolation, and no secret,
   email, or Workspace leakage in responses or logs.
+- `test/integration/sessions.test.ts` — rule S7: the list of a Member's own sessions, what is stored
+  about a device, ending one with its WebSocket and push notifications, the same 404 for another
+  Member's session as for an unknown one, the rate limit, and the 90-day end of a session in use
+  across HTTP, WebSocket, push, and cookie.
 - `test/integration/profile.test.ts` — display-name updates with refreshed session/Avatar and
   immutable Handle/email rejection, boundary/unicode names, restart persistence, display-name
   validation, session/Origin/JSON bounds, password change with current-password verification,

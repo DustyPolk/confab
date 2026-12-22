@@ -54,6 +54,10 @@ _Avoid_: Reissue, refresh
 Whoever runs the server that Confab is on. The Operator can read everything stored there. This is not a role inside the **Workspace**, and an **Admin** is not necessarily the Operator.
 _Avoid_: Owner, sysadmin, host
 
+**Session**:
+One sign-in of a **Member** in one browser. It ends at sign-out, when the Member ends it from another device, after 30 days without use, and always 90 days after sign-in.
+_Avoid_: Login, token
+
 **Password reset link**:
 A single-use link, bound to one Member, that lets them choose a new password. An Admin can issue one (valid 7 days), or, when Outbound email is on, the Member can request one for themself from the sign-in page (a **Self-service reset**, emailed and valid 1 hour). A Self-service reset link records the Member as its own creator and revokes no earlier link. Completing any reset revokes every other pending link and every session of that Member.
 _Avoid_: Reset token, recovery link

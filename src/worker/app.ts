@@ -96,6 +96,7 @@ import {
   handleWhiteboardSave,
   handleWhiteboardsList,
 } from "./routes/whiteboards";
+import { handleSessionEnd, handleSessionsList } from "./routes/sessions";
 import { handleHealth, handleRealtime } from "./routes/system";
 import {
   handleAdminEmailTest,
@@ -132,6 +133,8 @@ const API_ROUTES = defineRoutes<Env, ExecutionContext, AuthContext>((r) => [
   r.member("GET", "/api/auth/me", handleAuthMeGet),
   r.member("PATCH", "/api/auth/me", handleAuthMePatch),
   r.member("POST", "/api/auth/me/password", handleChangePassword),
+  r.member("GET", "/api/auth/sessions", handleSessionsList),
+  r.member("DELETE", "/api/auth/sessions/:sessionId", handleSessionEnd),
   r.member("PUT", "/api/auth/me/avatar", handleAvatarUpload),
   r.member("DELETE", "/api/auth/me/avatar", handleAvatarRemove),
   r.member("GET", "/api/avatars/:avatarId", handleAvatarDownload),
@@ -245,7 +248,11 @@ const apiRouter = createRouter({
   onAuthenticatedResponse: (response, { env, auth }) =>
     attachRolledSessionCookie(
       response,
-      { token: auth.auth.sessionToken, rolled: auth.auth.rolled },
+      {
+        token: auth.auth.sessionToken,
+        createdAt: auth.auth.sessionCreatedAt,
+        rolled: auth.auth.rolled,
+      },
       { secure: resolveCookieSecure(env) },
     ),
 });

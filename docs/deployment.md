@@ -246,12 +246,12 @@ token from the host's `docker compose logs workerd` output rather than sharing l
 After setup, Users sign in at `APP_URL/signin` with their email and password. A successful sign-in
 starts a fresh server-side session carried in the session cookie (`__Host-confab_session` on HTTPS deployments, `confab_session` on plain HTTP): `HttpOnly`,
 `SameSite=Lax`, `Path=/`, `Max-Age=2592000`, and `Secure` by default in production (see
-`SESSION_COOKIE_SECURE` above). Sessions last 30 rolling days from the latest authenticated request;
-every authenticated request (any protected HTTP route or `/ws` upgrade) rolls the server-side
-expiry and `last_used_at` 30 days forward. The browser cookie itself is re-issued/refreshed only by
+`SESSION_COOKIE_SECURE` above). Sessions last 30 rolling days from the latest authenticated request, and at
+most 90 days from sign-in; an authenticated request (any protected HTTP route or `/ws` upgrade) rolls
+the server-side `last_used_at` and expiry forward, at most once an hour and never past the 90 days. The browser cookie itself is re-issued/refreshed only by
 setup completion, sign-in, invite acceptance, password change, and `GET`/`PATCH /api/auth/me`; the
 SPA calls `GET /api/auth/me` on load and on realtime reconnect, so an active browser session keeps a
-fresh 30-day cookie without re-issuing it on every API response. Logout clears the cookie, and
+fresh cookie (30 days, or what is left of the 90) without re-issuing it on every API response. Logout clears the cookie, and
 sign-in/invite acceptance replace it with the new session. The raw session token exists only in the
 cookie, and only its SHA-256 hash is stored.
 
@@ -324,7 +324,7 @@ also revoke a pending invite from the same screen.
   payloads do not consume attempts. Successful inspection/acceptance and successful Admin
   create/revoke clear the relevant window.
 - **Acceptance session:** the new Member receives the same session cookie (`__Host-confab_session` on HTTPS, `confab_session` on plain HTTP)
-  (`HttpOnly`, `SameSite=Lax`, `Secure` in production, 30 rolling days); any session presented on
+  (`HttpOnly`, `SameSite=Lax`, `Secure` in production, 30 rolling days, 90 at most); any session presented on
   the accepting request is rotated out and any WebSocket authenticated by it is closed with
   `session.revoked`/`4001 session_revoked` (a presented cookie matching no active session closes
   nothing). A successful acceptance returns `201` with the standard session response, with role
@@ -558,7 +558,7 @@ triggers, so it adds no migration, env binding, or persistence; ticket 12 adds m
 10 (`conversation_read_positions` and `thread_participants`) for read state and Thread
 participation, ticket 16 adds migration 11 (`message_mentions`) for structured Mentions, and
 ticket 17 adds migration 12 (`message_mentions_user_created_idx` and the mention-created
-Thread-participant backfill), so the next migration number was 13 then (Migrations 13 to 29 are listed under [Schema migrations](#schema-migrations)). Replies claim 0–10 pending Attachments atomically with the Reply and
+Thread-participant backfill), so the next migration number was 13 then (Migrations 13 to 30 are listed under [Schema migrations](#schema-migrations)). Replies claim 0–10 pending Attachments atomically with the Reply and
 may be Attachment-only, with the same ownership, limit, idempotency, and Tombstone rules as root
 Messages, and each Reply resolves and carries its own structured `mentions` with the same
 active-Member/Conversation-access rules as roots (see
@@ -952,7 +952,7 @@ adds migration 8 for Attachments, ticket 14 adds migration 9 (`messages.reaction
 and `message_reactions`), ticket 15 adds migration 10 for read positions and Thread participation,
 and ticket 16 adds migration 11 (`message_mentions`), and ticket 17 adds migration 12
 (`message_mentions_user_created_idx` and mention-participant backfill); the next migration
-number was 13 then (see [Schema migrations](#schema-migrations) for 13 to 29).
+number was 13 then (see [Schema migrations](#schema-migrations) for 13 to 30).
 
 - **Creation and sending:** `POST /api/dm/:recipientUserId/messages` requires an active session, a
   same-origin `Origin`, and an active recipient. The body is `{ "body", "clientMessageId",
@@ -1556,7 +1556,8 @@ The message is encrypted for the receiving browser, so these services cannot rea
 
 Sends are logged as `"event":"push"` with counts and, on failure, the HTTP status of the first one.
 `"status":0` means the push service was not reached: check step 2. Nothing is retried. Notifications
-stop when the device's session ends, which happens after 30 days without opening Confab.
+stop when the device's session ends, which happens after 30 days without opening Confab, and
+90 days after signing in at the latest. The device gets them again after the next sign-in.
 
 ## TLS requirements
 
@@ -1768,7 +1769,7 @@ you need to distinguish container stdout from stderr.
   memberships, DM participants, and Thread authors) and migration 11 (`message_mentions`) run
   automatically on upgrade of an existing data directory and are idempotent, as does migration 12
   (`message_mentions_user_created_idx` plus mention-created Thread-participant backfill). Migrations
-  13 to 29 are listed under [Schema migrations](#schema-migrations).
+  13 to 30 are listed under [Schema migrations](#schema-migrations).
   Ticket 10's realtime sockets use
   the hibernatable WebSocket API owned by the existing Workspace DO and add no persistence,
   migration, or env binding. Ticket 11's Threads and Replies reuse migration 5's
@@ -3247,7 +3248,7 @@ returns `503` and WebSockets reconnect), and the application owns all schema mig
 | Build stage Node | `node:26.12.1-trixie-slim` | `docker/production.Dockerfile`, snapshot `image.pinned.nodeBuildImage` |
 | Application image | `ghcr.io/dustypolk/confab:<version>`; a published version is never replaced | snapshot `image.app.id` and `image.app.ref` |
 | Worker name / state layout | Worker `confab`; Durable Object `Workspace` (`storage: sqlite`) in `confab-Workspace/`; local R2 binding `FILES` in `r2/` | `wrangler.jsonc`, snapshot `worker` |
-| SQLite migrations | Application-owned, versioned, idempotent; run on Workspace DO startup. V1 ships migrations 1–12: tickets 01–13 use migrations 1–8 (migration 8 is `attachments`/`attachment_cleanup`); ticket 14 adds migration 9 (`messages.reactions_version`/`message_reactions`); ticket 15 adds migration 10 (`conversation_read_positions`/`thread_participants`, with backfill); ticket 16 adds migration 11 (`message_mentions`); ticket 17 adds migration 12 (`message_mentions_user_created_idx` plus mention-created Thread-participant backfill). Migrations 13 to 29 followed and are listed under [Schema migrations](#schema-migrations). The next free migration number is **30**; later changes append migrations 30+, listed in `src/worker/migrations.ts` at the commit being deployed. | `src/worker/migrations.ts`, this document |
+| SQLite migrations | Application-owned, versioned, idempotent; run on Workspace DO startup. V1 ships migrations 1–12: tickets 01–13 use migrations 1–8 (migration 8 is `attachments`/`attachment_cleanup`); ticket 14 adds migration 9 (`messages.reactions_version`/`message_reactions`); ticket 15 adds migration 10 (`conversation_read_positions`/`thread_participants`, with backfill); ticket 16 adds migration 11 (`message_mentions`); ticket 17 adds migration 12 (`message_mentions_user_created_idx` plus mention-created Thread-participant backfill). Migrations 13 to 30 followed and are listed under [Schema migrations](#schema-migrations). The next free migration number is **31**; later changes append migrations 31+, listed in `src/worker/migrations.ts` at the commit being deployed. | `src/worker/migrations.ts`, this document |
 
 Keep the Worker name, `Workspace` Durable Object class, SQLite storage layout, local R2 binding
 (`FILES`), and `/data` path stable across upgrades and restores. workerd does not migrate stored
@@ -3406,8 +3407,8 @@ it writes anything and points here.
   backfill for existing Channel memberships, DM participants, and Thread authors, and ticket 16
   adds migration 11 (`message_mentions`) for structured Message Mentions, and ticket 17 adds
   migration 12 (`message_mentions_user_created_idx` and the mention-created Thread-participant
-  backfill). V1 shipped migrations 1–12. Migrations 13 to 29 are in the table below, and the next
-  free migration number is **30**; later changes append migrations 30+. Confirm the new commit's
+  backfill). V1 shipped migrations 1–12. Migrations 13 to 30 are in the table below, and the next
+  free migration number is **31**; later changes append migrations 31+. Confirm the new commit's
   migration numbers and tests before deploying.
 
   | Migration | Name | What it does |
@@ -3429,6 +3430,7 @@ it writes anything and points here.
   | 27 | `project_charts` | Adds a `charts` column to `projects`; every existing Project gets three charts. |
   | 28 | `backup_status` | Adds the empty `backup_status` table, which keeps the last [backup status](#backup-status-for-admins) the host posted. |
   | 29 | `notes` | Adds the empty `notes` and `note_updates` tables for Channel Notes. |
+  | 30 | `session_devices_and_maximum_age` | Adds browser and system name columns to `sessions`, and ends each session 90 days after its sign-in. |
 
 - Migration 23 (`backup_contract_and_r2_delete_grace`) prepares online backups. It adds two views
   that a backup reads from a copy of the database, `backup_contract` (the contract version, `1`,
