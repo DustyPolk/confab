@@ -134,8 +134,9 @@ test("chats and runs a board by touch on phones, a foldable, and a tablet", asyn
       await expect(composer).toHaveValue("First line\nsecond line");
 
       // The composer and the header stay above an open keyboard.
-      const keyboard = (height: number | null) =>
-        page.evaluate((visible) => {
+      const keyboard = (height: number | null, scrollBy = 0) =>
+        page.evaluate(([visible, scroll]) => {
+          document.querySelector(".timeline-scroll")?.scrollBy(0, scroll);
           const viewport = window.visualViewport!;
           if (visible === null) {
             Reflect.deleteProperty(viewport, "height");
@@ -143,10 +144,18 @@ test("chats and runs a board by touch on phones, a foldable, and a tablet", asyn
             Object.defineProperty(viewport, "height", { configurable: true, value: visible });
           }
           viewport.dispatchEvent(new Event("resize"));
-        }, height);
+        }, [height, scrollBy] as const);
       await keyboard(300);
       const dock = (await page.locator(".composer-dock").boundingBox())!;
       expect(dock.y + dock.height).toBeLessThanOrEqual(300);
+      await expect(last).toBeInViewport({ ratio: 1 });
+      await keyboard(null);
+      await expect(page.locator(".shell")).toHaveCSS("height", `${DUO_CLOSED.height}px`);
+      // The keyboard can open while the list still has a scroll to report, which must not unpin it.
+      await page.evaluate(
+        () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+      );
+      await keyboard(300, -1);
       await expect(last).toBeInViewport({ ratio: 1 });
       await keyboard(null);
       await expect(page.locator(".shell")).toHaveCSS("height", `${DUO_CLOSED.height}px`);
