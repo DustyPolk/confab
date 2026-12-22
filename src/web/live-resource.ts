@@ -26,6 +26,8 @@ export interface LiveResourceOptions<T> extends AccessEndHandlers {
   load: (signal: AbortSignal) => Promise<T>;
   /** The value after an event, or null when the event says it no longer exists. */
   applyEvent: (value: T, event: RealtimeEvent) => T | null;
+  /** Whether an event announces a change that it does not carry, so it takes a `refresh`. */
+  needsRefresh?: (event: RealtimeEvent) => boolean;
   /**
    * Keep what is on screen through trouble. A reconnect does a `refresh` instead
    * of a `retry`, and a 403 or 404 is, besides being reported, like any other
@@ -40,6 +42,10 @@ export interface LiveResourceStore<T> {
   /** Starts loading and following events. Does nothing when already connected. */
   connect(): void;
   dispose(): void;
+  /** Off screen: keeps following events, and leaves every load for `resume`. */
+  pause(): void;
+  /** On screen again: connects, or loads what was missed or failed meanwhile. */
+  resume(): void;
   /** Loads again, keeping what is on screen meanwhile, and shows a failure. */
   retry(): void;
   /**
@@ -59,6 +65,9 @@ export function createLiveResource<T>(options: LiveResourceOptions<T>): LiveReso
   let loaded = false;
   let inFlight: { controller: AbortController; events: RealtimeEvent[] } | null = null;
   let disconnect: (() => void) | null = null;
+  let paused = false;
+  /** What is loaded may be out of date, so `resume` loads again. */
+  let outdated = false;
 
   function publish(next: Partial<LiveResourceSnapshot<T>>): void {
     const merged = { ...snapshot, ...next };
@@ -80,6 +89,9 @@ export function createLiveResource<T>(options: LiveResourceOptions<T>): LiveReso
     if (snapshot.value !== null) {
       const value = applyEvent(snapshot.value, event);
       publish({ value, gone: value === null });
+    }
+    if (options.needsRefresh?.(event) === true) {
+      refresh();
     }
   }
 
@@ -110,6 +122,7 @@ export function createLiveResource<T>(options: LiveResourceOptions<T>): LiveReso
     inFlight?.controller.abort();
     const request = { controller: new AbortController(), events: [] as RealtimeEvent[] };
     inFlight = request;
+    outdated = false;
     if (!quiet) {
       publish({ error: null });
     }
@@ -129,12 +142,33 @@ export function createLiveResource<T>(options: LiveResourceOptions<T>): LiveReso
         return;
       }
       inFlight = null;
+      outdated = true;
       handleFailure(caught, quiet);
     }
   }
 
-  const retry = (): void => void start(false);
-  const refresh = (): void => void start(true);
+  function reload(quiet: boolean): void {
+    if (paused) {
+      outdated = true;
+    } else {
+      void start(quiet);
+    }
+  }
+
+  const retry = (): void => reload(false);
+  const refresh = (): void => reload(true);
+
+  function connect(): void {
+    if (disconnect !== null) {
+      return;
+    }
+    const stops = [
+      realtime.subscribe(handleEvent),
+      realtime.onReconnect(options.keepContent === true ? refresh : retry),
+    ];
+    disconnect = () => stops.forEach((stop) => stop());
+    retry();
+  }
 
   return {
     subscribe(listener) {
@@ -144,22 +178,23 @@ export function createLiveResource<T>(options: LiveResourceOptions<T>): LiveReso
       };
     },
     getSnapshot: () => snapshot,
-    connect() {
-      if (disconnect !== null) {
-        return;
-      }
-      const stops = [
-        realtime.subscribe(handleEvent),
-        realtime.onReconnect(options.keepContent === true ? refresh : retry),
-      ];
-      disconnect = () => stops.forEach((stop) => stop());
-      retry();
-    },
+    connect,
     dispose() {
       disconnect?.();
       disconnect = null;
       inFlight?.controller.abort();
       inFlight = null;
+    },
+    pause() {
+      paused = true;
+    },
+    resume() {
+      paused = false;
+      if (disconnect === null) {
+        connect();
+      } else if (outdated) {
+        reload(loaded);
+      }
     },
     retry,
     refresh,
