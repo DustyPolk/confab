@@ -4,15 +4,15 @@
 
 **Blocked by:** 02 (Member changes reach every open tab)
 
-**Status:** ready-for-agent
+**Status:** done
 
 **Spec:** `.scratch/architecture-deepening/spec.md`, user stories 5, 6, 7
 
 **Pull request:** 1 (Channel member list)
 
-- [ ] Accepting an Invite sends the event for `#general`.
-- [ ] Deactivating a Member sends it for every Channel they were in, including the private Channels that deactivation removes them from.
-- [ ] Reactivating a Member sends it for every Channel they belong to. It does not give back private Channels, as today.
-- [ ] Nothing is sent when the Member's status did not change, for example on a role change alone.
-- [ ] One integration test covers each case, including who receives nothing for a private Channel.
-- [ ] Existing Invite and Member administration tests pass unchanged.
+- [x] Accepting an Invite sends the event for `#general`.
+- [x] Deactivating a Member sends it for every Channel they were in, including the private Channels that deactivation removes them from.
+- [x] Reactivating a Member sends it for every Channel they belong to. It does not give back private Channels, as today.
+- [x] Nothing is sent when the Member's status did not change, for example on a role change alone.
+- [x] One integration test covers each case, including who receives nothing for a private Channel.
+- [x] Existing Invite and Member administration tests pass unchanged.
