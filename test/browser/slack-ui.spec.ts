@@ -129,6 +129,9 @@ test("delivers Slack UX: Quick Switcher, persisted theme switcher, formatting to
     await accountMenuWithTheme.getByRole("button", { name: "Confab" }).click();
     await accountMenuWithTheme.getByRole("button", { name: "Light" }).click();
     expect(await background()).toBe("rgb(255, 255, 255)");
+    // The open menu covers the sidebar.
+    await page.keyboard.press("Escape");
+    await expect(accountMenuWithTheme).toBeHidden();
 
     // 7. Collapsible sidebar sections.
     const channelsToggle = page
