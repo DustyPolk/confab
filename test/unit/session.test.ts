@@ -8,7 +8,6 @@ import {
   attachRolledSessionCookie,
   buildClearSessionCookie,
   buildSessionCookie,
-  computeSessionExpiry,
   isSessionActive,
   isSessionExpired,
   parseCookieValue,
@@ -20,6 +19,8 @@ import {
 const NOW = Date.UTC(2026, 11, 16, 12, 0, 0);
 const NOW_ISO = new Date(NOW).toISOString();
 const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
+/** When a session that starts then expires if it is never used again. */
+const firstExpiry = (nowMs: number): string => rollSession(new Date(nowMs).toISOString(), nowMs).expiresAt;
 
 describe("session lifetime helpers", () => {
   it("defines a 30-day rolling session lifetime", () => {
@@ -34,12 +35,12 @@ describe("session lifetime helpers", () => {
   });
 
   it("computes expiry as 30 days after the injected current time", () => {
-    expect(computeSessionExpiry(NOW)).toBe(new Date(NOW + THIRTY_DAYS_MS).toISOString());
-    expect(computeSessionExpiry(NOW + 1000)).toBe(new Date(NOW + 1000 + THIRTY_DAYS_MS).toISOString());
+    expect(firstExpiry(NOW)).toBe(new Date(NOW + THIRTY_DAYS_MS).toISOString());
+    expect(firstExpiry(NOW + 1000)).toBe(new Date(NOW + 1000 + THIRTY_DAYS_MS).toISOString());
   });
 
   it("treats a session as expired at and after the expiry instant", () => {
-    const expiresAt = computeSessionExpiry(NOW);
+    const expiresAt = firstExpiry(NOW);
     expect(isSessionExpired(expiresAt, NOW)).toBe(false);
     expect(isSessionExpired(expiresAt, NOW + THIRTY_DAYS_MS - 1)).toBe(false);
     expect(isSessionExpired(expiresAt, NOW + THIRTY_DAYS_MS)).toBe(true);
@@ -48,7 +49,7 @@ describe("session lifetime helpers", () => {
   });
 
   it("requires a session to be both unrevoked and unexpired", () => {
-    const expiresAt = computeSessionExpiry(NOW);
+    const expiresAt = firstExpiry(NOW);
     expect(isSessionActive({ expiresAt, revokedAt: null }, NOW)).toBe(true);
     expect(isSessionActive({ expiresAt, revokedAt: null }, NOW + THIRTY_DAYS_MS)).toBe(false);
     expect(isSessionActive({ expiresAt, revokedAt: NOW_ISO }, NOW)).toBe(false);
@@ -62,7 +63,7 @@ describe("session lifetime helpers", () => {
     expect(rolled.lastUsedAt).toBe(new Date(tenDaysLater).toISOString());
     expect(rolled.expiresAt).toBe(new Date(tenDaysLater + THIRTY_DAYS_MS).toISOString());
     // Rolling is relative to now, not to the previous expiry.
-    expect(rolled.expiresAt).not.toBe(computeSessionExpiry(NOW));
+    expect(rolled.expiresAt).not.toBe(firstExpiry(NOW));
   });
 
   it("never rolls expiry past 90 days after sign-in", () => {

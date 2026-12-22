@@ -39,11 +39,6 @@ export function sessionCookieName(options: SessionCookieOptions): string {
   return options.secure ? "__Host-confab_session" : "confab_session";
 }
 
-/** When a session that starts at `nowMs` expires if it is never used again. */
-export function computeSessionExpiry(nowMs: number): string {
-  return new Date(nowMs + SESSION_TTL_MS).toISOString();
-}
-
 /** A session is expired at or after its expiry instant (invalid dates count as expired). */
 export function isSessionExpired(expiresAtIso: string, nowMs: number): boolean {
   const expiresAtMs = Date.parse(expiresAtIso);
@@ -73,7 +68,7 @@ function remainingLifetimeMs(createdAtIso: string, nowMs: number): number {
   return Number.isFinite(endsAtMs) ? Math.max(0, Math.min(SESSION_TTL_MS, endsAtMs - nowMs)) : 0;
 }
 
-/** New last-used and expiry timestamps for a used session that began at `createdAtIso`. */
+/** Last-used and expiry timestamps for a session used at `nowMs` that began at `createdAtIso`. */
 export function rollSession(
   createdAtIso: string,
   nowMs: number,

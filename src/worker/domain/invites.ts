@@ -617,6 +617,7 @@ export function completeInviteAccept(
       userId: input.userId,
       tokenHash: input.sessionTokenHash,
       device: input.device,
+      keepsDeviceCopy: true,
     },
     nowMs,
   );

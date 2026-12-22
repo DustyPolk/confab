@@ -112,6 +112,21 @@ describe("the opening answer", () => {
     expect(await signedInWith({ keepsDeviceCopy: "no" })).toBe(false);
   });
 
+  it.each([false, true])("remembers through a password change that it may keep Messages: %s", async (keepsDeviceCopy) => {
+    const password = "correct-horse-battery";
+    const joined = await joinViaInvite(app, admin.client, { password });
+    const client = app.client();
+    const login = await client.post("/api/auth/login", {
+      json: { email: joined.email, password, keepsDeviceCopy },
+    });
+    expect(login.status).toBe(200);
+    const changed = await client.post("/api/auth/me/password", {
+      json: { currentPassword: password, newPassword: "another-horse-battery" },
+    });
+    expect(changed.status).toBe(200);
+    expect((await open(client, "/")).opened?.keepsDeviceCopy).toBe(keepsDeviceCopy);
+  });
+
   it("holds exactly what the separate requests answer", async () => {
     const at = `/channels/secret?message=${rootSequence}&thread=${rootId}`;
     const { setupRequired, emailEnabled, opened } = await open(alice.client, at);
