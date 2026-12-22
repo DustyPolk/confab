@@ -6,12 +6,12 @@ import { MIGRATIONS, planMigrations } from "../../src/worker/migrations";
 
 const NOW = "2026-12-20T12:00:00.000Z";
 
-describe("Migration 26: backup status", () => {
-  it("upgrades a schema 25 database, with its Projects, Tasks, and Whiteboards as they were", () => {
+describe("Migration 27: backup status", () => {
+  it("upgrades a schema 26 database, with its Projects, Tasks, Whiteboards, and push devices as they were", () => {
     const db = new DatabaseSync(":memory:");
     db.exec("PRAGMA foreign_keys = ON");
     for (const { version, statements } of MIGRATIONS) {
-      if (version <= 25) {
+      if (version <= 26) {
         statements.forEach((statement) => db.exec(statement));
       }
     }
@@ -26,6 +26,9 @@ describe("Migration 26: backup status", () => {
         ('tsk_2', 'prj_1', 'Ship', '', 'done', 'none', NULL, NULL, 1536.5, 'usr_ada', '${NOW}', '${NOW}', '${NOW}', 2);
       INSERT INTO whiteboards (id, conversation_id, name, created_by, created_at, updated_at, version, element_count, size) VALUES ('wbd_1', 'cnv_general', 'Plan', 'usr_ada', '${NOW}', '${NOW}', 2, 1, 12);
       INSERT INTO whiteboard_elements (whiteboard_id, element_id, version, version_nonce, deleted_at, revision, size, json) VALUES ('wbd_1', 'el_1', 1, 7, NULL, 2, 12, '{"id":"el_1"}');
+      INSERT INTO sessions (id, user_id, token_hash, created_at, expires_at, last_used_at) VALUES ('ses_1', 'usr_ada', 'hash', '${NOW}', '${NOW}', '${NOW}');
+      INSERT INTO push_server_key (id, public_key, private_key, created_at) VALUES (1, 'public', 'private', '${NOW}');
+      INSERT INTO push_subscriptions (session_id, endpoint, p256dh, auth, created_at) VALUES ('ses_1', 'https://push.example.test/1', 'p256dh', 'auth', '${NOW}');
     `);
     const read = () => ({
       schema: db.prepare("SELECT type, name, sql FROM sqlite_master WHERE tbl_name <> 'backup_status' ORDER BY name").all(),
@@ -33,14 +36,18 @@ describe("Migration 26: backup status", () => {
       tasks: db.prepare("SELECT * FROM tasks ORDER BY id").all(),
       whiteboards: db.prepare("SELECT * FROM whiteboards").all(),
       elements: db.prepare("SELECT * FROM whiteboard_elements").all(),
+      pushKey: db.prepare("SELECT * FROM push_server_key").all(),
+      pushDevices: db.prepare("SELECT * FROM push_subscriptions").all(),
     });
     const before = read();
     expect(before.projects).toHaveLength(1);
     expect(before.tasks).toHaveLength(2);
     expect(before.elements).toHaveLength(1);
+    expect(before.pushKey).toHaveLength(1);
+    expect(before.pushDevices).toHaveLength(1);
 
-    const pending = planMigrations(25);
-    expect(pending[0]).toMatchObject({ version: 26, name: "backup_status" });
+    const pending = planMigrations(26);
+    expect(pending[0]).toMatchObject({ version: 27, name: "backup_status" });
     pending[0]!.statements.forEach((statement) => db.exec(statement));
 
     expect(read()).toEqual(before);

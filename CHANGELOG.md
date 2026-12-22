@@ -24,7 +24,7 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 - `status.json` is now version 2. The scripts read a version 1 file and keep its history. A release
   before this one cannot read version 2 and starts a new history.
 - Backup status for Admins is off until you set it up (`docs/deployment.md`, "Backup status for
-  Admins"). The database migrates to schema 26 (Migration 26 adds the `backup_status` table).
+  Admins"). The database migrates to schema 27 (Migration 27 adds the `backup_status` table).
 
 ### Added
 
@@ -47,6 +47,13 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   its own time. `local.snapshotId` and `local.bytes` now always belong to `local.lastSuccessAt`;
   version 1 could put tonight's id beside an earlier night's time. **A monitor that reads
   `local.snapshotId` after a failed run must read `savedSnapshot`.**
+- Push notifications. Confab can be added to a phone's home screen and notifies the phone, or a
+  computer, while it is closed. Each Member turns it on per device under Your profile,
+  Notifications. The rules are those of the existing alerts: the Conversation's notification
+  preference decides, and a Message already read elsewhere sends nothing. Off by default: set
+  `PUSH_NOTIFICATIONS=true` and turn on the `compose.email.yaml` override, which gives workerd a
+  route out. `PUSH_EXTRA_HOSTS` accepts a self-hosted push service. Migration 26 adds the
+  `push_server_key` and `push_subscriptions` tables. See ADR 0011.
 - Phone, foldable, and tablet support. The web app is laid out for every page size from 360 px wide,
   including iPhone Duo closed, open, and on its side, and iPad. Phones get one header bar instead of
   two and a one-row composer that stays above the keyboard; Threads, Pins, Members, and Tasks fill

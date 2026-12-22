@@ -11,6 +11,7 @@
  * bodies cannot reach the application logs by construction.
  */
 
+import type { PushDeliveryReport } from "./push/send";
 import { applyBaselineSecurityHeaders } from "./http-security";
 import { describeMailConfigProblem, type MailConfigProblem } from "./mail/config";
 import type { SendResult, SmtpStep } from "./mail/types";
@@ -180,6 +181,20 @@ export interface MailSendLogEvent {
   reason?: string;
 }
 
+/** One round of push notifications. Never an endpoint, a Member, or any Message content. */
+export interface PushDeliveryLogEvent {
+  ts: string;
+  level: "info" | "warn";
+  event: "push";
+  msg: "push sent" | "push failed";
+  sent: number;
+  failed: number;
+  /** Devices dropped because their push service no longer knows them. */
+  gone: number;
+  /** HTTP status of the first failure; 0 when the push service could not be reached. */
+  status?: number;
+}
+
 /**
  * What became of one public reset request, as a category. It never carries an
  * address, a token, or a link. These categories are for the operator's log
@@ -211,6 +226,7 @@ export type AppLogEvent =
   | SearchIndexRebuildLogEvent
   | MailConfigInvalidLogEvent
   | MailSendLogEvent
+  | PushDeliveryLogEvent
   | PasswordResetRequestLogEvent
   | StorageQuotaReachedLogEvent
   | R2DeleteGraceInvalidLogEvent
@@ -623,6 +639,25 @@ export function logMailConfigInvalid(
     },
     write,
   );
+}
+
+export function logPushDelivery(
+  report: PushDeliveryReport,
+  write: LogWriter = defaultLogWriter,
+): void {
+  const event: PushDeliveryLogEvent = {
+    ts: new Date().toISOString(),
+    level: report.failed === 0 ? "info" : "warn",
+    event: "push",
+    msg: report.failed === 0 ? "push sent" : "push failed",
+    sent: report.sent,
+    failed: report.failed,
+    gone: report.goneEndpoints.length,
+  };
+  if (report.firstFailureStatus !== null) {
+    event.status = report.firstFailureStatus;
+  }
+  writeSafely(event, write);
 }
 
 export function logMailSend(

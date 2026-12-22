@@ -1,0 +1,50 @@
+/** Entry point for route handlers that send push notifications. */
+import type { ConfigEnv } from "../config";
+import type { Env } from "../env";
+import type { ApiAuthContext } from "../http";
+import { logPushDelivery } from "../logging";
+import { deliverPush } from "./send";
+
+/**
+ * How long a new Message waits before it is pushed. A Member who is looking at
+ * the Conversation marks it read within this time, and their phone stays quiet.
+ */
+export const PUSH_GRACE_MS = 3_000;
+
+/** Whether this deployment sends push notifications (`PUSH_NOTIFICATIONS=true`). */
+export function isPushEnabled(env: ConfigEnv): boolean {
+  return env.PUSH_NOTIFICATIONS?.trim().toLowerCase() === "true";
+}
+
+/**
+ * Pushes a newly created Message to the devices of the Members it alerts,
+ * after the response is sent. A push that is pending when workerd stops is
+ * lost, as email is (ADR 0008); the Message itself is already stored.
+ */
+export function pushNewMessage(
+  context: { readonly env: Env } & Pick<ApiAuthContext, "ctx" | "workspace">,
+  messageId: string,
+): void {
+  const { ctx, env, workspace } = context;
+  if (!isPushEnabled(env)) {
+    return;
+  }
+  ctx.waitUntil(
+    (async () => {
+      try {
+        await new Promise((resolve) => setTimeout(resolve, PUSH_GRACE_MS));
+        const plan = await workspace.planMessagePush({ messageId });
+        if (plan === null) {
+          return;
+        }
+        const report = await deliverPush(env, plan.keys, plan.payload, plan.targets);
+        logPushDelivery(report);
+        if (report.goneEndpoints.length > 0) {
+          await workspace.forgetPushEndpoints({ endpoints: report.goneEndpoints });
+        }
+      } catch {
+        logPushDelivery({ sent: 0, failed: 1, goneEndpoints: [], firstFailureStatus: null });
+      }
+    })(),
+  );
+}

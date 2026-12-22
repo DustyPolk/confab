@@ -39,6 +39,7 @@ import {
   validationErrorResponse,
   type ApiAuthContext,
 } from "../http";
+import { pushNewMessage } from "../push";
 import { generateId } from "../security/tokens";
 import { attachmentClaimErrorResponse } from "./attachments";
 
@@ -172,6 +173,8 @@ export async function handleConversationMessagesList({
  */
 export async function handleConversationMessageSend({
   request,
+  env,
+  ctx,
   auth,
   workspace,
   params,
@@ -196,6 +199,7 @@ export async function handleConversationMessageSend({
   });
   switch (result.status) {
     case "created": {
+      pushNewMessage({ env, ctx, workspace }, result.message.id);
       const responseBody: SendMessageResponse = { message: result.message };
       return jsonResponse(responseBody, { status: 201 });
     }
@@ -228,6 +232,8 @@ export async function handleConversationMessageSend({
  */
 export async function handleDirectMessageSend({
   request,
+  env,
+  ctx,
   auth,
   workspace,
   params,
@@ -254,6 +260,7 @@ export async function handleDirectMessageSend({
 
   switch (result.status) {
     case "created": {
+      pushNewMessage({ env, ctx, workspace }, result.message.id);
       const responseBody: SendDirectMessageResponse = {
         conversation: result.conversation,
         message: result.message,
@@ -432,6 +439,8 @@ export async function handleConversationThreadGet({
  */
 export async function handleConversationThreadReplySend({
   request,
+  env,
+  ctx,
   auth,
   workspace,
   params,
@@ -460,6 +469,7 @@ export async function handleConversationThreadReplySend({
   });
   switch (result.status) {
     case "created": {
+      pushNewMessage({ env, ctx, workspace }, result.message.id);
       const responseBody: SendReplyResponse = {
         message: result.message,
         thread: result.thread,

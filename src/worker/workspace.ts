@@ -84,7 +84,9 @@ import {
   type UpdateDisplayNameResult,
 } from "./domain/auth";
 import {
+  consumeRateLimit,
   hasRateLimitBuckets as hasRateLimitBucketsInTransaction,
+  messageSendRateLimitBucket,
   pruneExpiredRateLimitBuckets as pruneExpiredRateLimitBucketsInTransaction,
 } from "./domain/rate-limit";
 import {
@@ -240,6 +242,17 @@ import {
   type UpdateTaskDomainInput,
 } from "./domain/projects";
 import {
+  forgetPushEndpoints as forgetPushEndpointsInTransaction,
+  planMessagePush as planMessagePushInTransaction,
+  readPushTarget,
+  readVapidKeys,
+  removePushSubscription as removePushSubscriptionInTransaction,
+  savePushSubscription as savePushSubscriptionInTransaction,
+  storeVapidKeys,
+  type MessagePushPlan,
+  type SavePushSubscriptionInput,
+} from "./domain/push";
+import {
   createWhiteboard as createWhiteboardInTransaction,
   deleteWhiteboard as deleteWhiteboardInTransaction,
   getWhiteboard as getWhiteboardInTransaction,
@@ -376,6 +389,8 @@ import {
   publishReplyCreated,
   publishUserUpdated,
 } from "./realtime/hub";
+import { generateVapidKeys, type VapidKeys } from "./push/crypto";
+import type { PushTarget } from "./push/send";
 import { generateSetupToken, hashSetupToken } from "./security/tokens";
 import { attachmentMaintenanceAt } from "../shared/attachments";
 import { REALTIME_CLOSE_REASONS } from "../shared/realtime";
@@ -388,6 +403,12 @@ export interface WorkspaceHealth {
   /** The local R2 `FILES` binding is reachable (non-mutating `head` probe). */
   files: boolean;
 }
+
+/** What `beginPushTest` allows: a send to the session's device, or why not. */
+export type BeginPushTestResult =
+  | { status: "ok"; keys: VapidKeys; target: PushTarget }
+  | { status: "not_subscribed" }
+  | { status: "rate_limited"; retryAfterSeconds: number };
 
 const CREATE_SCHEMA_MIGRATIONS_TABLE = `CREATE TABLE IF NOT EXISTS schema_migrations (
   version INTEGER PRIMARY KEY,
@@ -2315,5 +2336,61 @@ export class Workspace extends DurableObject<Env> {
     input: ResolveAttachmentDownloadInput,
   ): Promise<ResolveAttachmentDownloadResult> {
     return this.runner.run((sql) => resolveAttachmentDownloadInTransaction(sql, input));
+  }
+
+  /** The public key browsers subscribe with. Makes the server's key pair on first use. */
+  async pushPublicKey(): Promise<string> {
+    const existing = await this.runner.run((sql) => readVapidKeys(sql));
+    if (existing !== null) {
+      return existing.publicKey;
+    }
+    const generated = await generateVapidKeys();
+    // Concurrent first calls each generate a pair; the first one stored wins.
+    const stored = await this.runner.run((sql, nowMs) => storeVapidKeys(sql, generated, nowMs));
+    return stored.publicKey;
+  }
+
+  /** Registers the device a session receives push notifications on. */
+  async savePushSubscription(input: SavePushSubscriptionInput): Promise<void> {
+    await this.runner.run((sql, nowMs) => savePushSubscriptionInTransaction(sql, input, nowMs));
+  }
+
+  async removePushSubscription(input: { sessionId: string }): Promise<void> {
+    await this.runner.run((sql) => removePushSubscriptionInTransaction(sql, input.sessionId));
+  }
+
+  /** Drops devices whose push service answered that they no longer exist. */
+  async forgetPushEndpoints(input: { endpoints: readonly string[] }): Promise<void> {
+    await this.runner.run((sql) => forgetPushEndpointsInTransaction(sql, input.endpoints));
+  }
+
+  /** Which devices a new Message should reach now, and what to tell them; null for none. */
+  async planMessagePush(input: { messageId: string }): Promise<MessagePushPlan | null> {
+    return this.runner.run((sql, nowMs) => planMessagePushInTransaction(sql, input.messageId, nowMs));
+  }
+
+  /** Authorizes one test push. It counts against the Member's Message send limit. */
+  async beginPushTest(input: { userId: string; sessionId: string }): Promise<BeginPushTestResult> {
+    return this.runner.run<BeginPushTestResult>(
+      (sql, nowMs) => {
+        const keys = readVapidKeys(sql);
+        const target = readPushTarget(sql, input.sessionId);
+        if (keys === null || target === null) {
+          return { status: "not_subscribed" };
+        }
+        const limit = consumeRateLimit(
+          sql,
+          {
+            bucket: messageSendRateLimitBucket(input.userId),
+            ...resolveRateLimit(this.env, "messageSend"),
+          },
+          nowMs,
+        );
+        return limit.allowed
+          ? { status: "ok", keys, target }
+          : { status: "rate_limited", retryAfterSeconds: limit.retryAfterSeconds };
+      },
+      () => ({ maintenance: "ensure_alarm" }),
+    );
   }
 }

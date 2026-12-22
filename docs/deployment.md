@@ -204,6 +204,8 @@ print the text to the terminal, so fix the value rather than ignore the warning.
 | `ATTACHMENT_PENDING_TTL_SECONDS` | no | `86400` | Optional pending Attachment lifetime in seconds. Unclaimed uploads expire after this period (24 hours by default); expired uploads are rejected on claim/download and removed with their local R2 objects by the Workspace DO maintenance alarm. Keep the default in production. |
 | `ATTACHMENT_CLEANUP_SWEEP_SECONDS` | no | `60` | Optional Attachment maintenance sweep cadence in seconds. The DO alarm sweeps expired pending uploads on this cadence, and it is also the first delay before a failed R2 object deletion is retried (the delay doubles after each failure, up to an hour). Keep the default in production. |
 | `ATTACHMENT_R2_DELETE_GRACE_SECONDS` | no | `21600` | Optional time in seconds that an R2 object stays on disk after its last reference is removed (6 hours by default), so that a backup that is still copying files finds them. A whole number from 1 to 604800 (7 days); any other value logs a `warn` line at startup and the default is used. Files waiting out the grace count toward the storage quota. Keep the default in production; the tests shorten it. The value in force is recorded in the `backup_contract` view. |
+| `PUSH_NOTIFICATIONS` | no | workerd app | `true` turns on phone and desktop [push notifications](#push-notifications-in-production). Default off. Needs `compose.email.yaml` for a route out. |
+| `PUSH_EXTRA_HOSTS` | no | workerd app | Extra push service hosts to accept, comma separated, as exact `host` or `host:port` values. Only for browsers that use a self-hosted push service. |
 | `SMTP_HOST` | no | workerd app | Optional outbound email: DNS name of a public SMTP submission server with a publicly trusted certificate. Email is on only when `SMTP_HOST` and `MAIL_FROM` are both set; one without the other, or any other `SMTP_*` value without both, makes every request, the health check included, answer `503` with code `configuration_error` and no details. The logs name the setting once. With email on, invites are emailed, an Admin can resend one, and the Workspace page can send a test email to the Admin's own address. |
 | `SMTP_PORT` | no | workerd app | Submission port. Defaults to `587` for `starttls` and `465` for `tls`. Port `465` with `starttls`, or `587` with `tls`, is a startup error. |
 | `SMTP_SECURITY` | no | workerd app | `starttls` (default) or `tls` (implicit TLS). There is no plaintext mode. |
@@ -1523,6 +1525,34 @@ can copy the link. A Member whose reset email never arrives requests it again. A
 requested just before workerd stops or restarts can be lost. Setting only one of `SMTP_HOST` and
 `MAIL_FROM`, or an invalid `SMTP_*` value, makes every request answer `503 configuration_error`
 until fixed. See [Troubleshooting](#troubleshooting).
+
+### Push notifications in production
+
+Push notifications reach phones and computers while Confab is closed. They are off by default, and
+like email they need a route out of the internal network. To turn them on:
+
+1. Serve Confab over HTTPS on a certificate the devices trust. Browsers allow push nowhere else.
+2. Add these lines to `env/production.env`. `compose.email.yaml` is the override that lets workerd
+   reach the internet; push uses it too, and email settings are not needed.
+
+   ```sh
+   PUSH_NOTIFICATIONS=true
+   COMPOSE_FILE=compose.yaml:compose.email.yaml
+   ```
+
+3. Recreate the stack from the repository directory: `docker compose up -d`.
+4. Each Member turns it on per device, under Your profile, Notifications, and can press
+   "Send test". On iPhone and iPad (iOS 16.4 or later) they first open Confab in Safari, tap Share,
+   then Add to Home Screen, and sign in to the app that creates.
+
+workerd connects to port 443 of `fcm.googleapis.com` (Chrome and most Android browsers),
+`*.push.services.mozilla.com` (Firefox), `*.push.apple.com` (Safari, iPhone, iPad), and
+`*.notify.windows.com` (Edge on Windows). Allow those in a host firewall rule on `confab-egress`.
+The message is encrypted for the receiving browser, so these services cannot read it (ADR 0011).
+
+Sends are logged as `"event":"push"` with counts and, on failure, the HTTP status of the first one.
+`"status":0` means the push service was not reached: check step 2. Nothing is retried. Notifications
+stop when the device's session ends, which happens after 30 days without opening Confab.
 
 ## TLS requirements
 
@@ -3213,7 +3243,7 @@ returns `503` and WebSockets reconnect), and the application owns all schema mig
 | Build stage Node | `node:26.12.1-trixie-slim` | `docker/production.Dockerfile`, snapshot `image.pinned.nodeBuildImage` |
 | Application image | `ghcr.io/dustypolk/confab:<version>`; a published version is never replaced | snapshot `image.app.id` and `image.app.ref` |
 | Worker name / state layout | Worker `confab`; Durable Object `Workspace` (`storage: sqlite`) in `confab-Workspace/`; local R2 binding `FILES` in `r2/` | `wrangler.jsonc`, snapshot `worker` |
-| SQLite migrations | Application-owned, versioned, idempotent; run on Workspace DO startup. V1 ships migrations 1–12: tickets 01–13 use migrations 1–8 (migration 8 is `attachments`/`attachment_cleanup`); ticket 14 adds migration 9 (`messages.reactions_version`/`message_reactions`); ticket 15 adds migration 10 (`conversation_read_positions`/`thread_participants`, with backfill); ticket 16 adds migration 11 (`message_mentions`); ticket 17 adds migration 12 (`message_mentions_user_created_idx` plus mention-created Thread-participant backfill). Migrations 13 to 26 followed and are listed under [Schema migrations](#schema-migrations). The next free migration number is **27**; later changes append migrations 27+, listed in `src/worker/migrations.ts` at the commit being deployed. | `src/worker/migrations.ts`, this document |
+| SQLite migrations | Application-owned, versioned, idempotent; run on Workspace DO startup. V1 ships migrations 1–12: tickets 01–13 use migrations 1–8 (migration 8 is `attachments`/`attachment_cleanup`); ticket 14 adds migration 9 (`messages.reactions_version`/`message_reactions`); ticket 15 adds migration 10 (`conversation_read_positions`/`thread_participants`, with backfill); ticket 16 adds migration 11 (`message_mentions`); ticket 17 adds migration 12 (`message_mentions_user_created_idx` plus mention-created Thread-participant backfill). Migrations 13 to 27 followed and are listed under [Schema migrations](#schema-migrations). The next free migration number is **28**; later changes append migrations 28+, listed in `src/worker/migrations.ts` at the commit being deployed. | `src/worker/migrations.ts`, this document |
 
 Keep the Worker name, `Workspace` Durable Object class, SQLite storage layout, local R2 binding
 (`FILES`), and `/data` path stable across upgrades and restores. workerd does not migrate stored
@@ -3372,8 +3402,8 @@ it writes anything and points here.
   backfill for existing Channel memberships, DM participants, and Thread authors, and ticket 16
   adds migration 11 (`message_mentions`) for structured Message Mentions, and ticket 17 adds
   migration 12 (`message_mentions_user_created_idx` and the mention-created Thread-participant
-  backfill). V1 shipped migrations 1–12. Migrations 13 to 26 are in the table below, and the next
-  free migration number is **27**; later changes append migrations 27+. Confirm the new commit's
+  backfill). V1 shipped migrations 1–12. Migrations 13 to 27 are in the table below, and the next
+  free migration number is **28**; later changes append migrations 28+. Confirm the new commit's
   migration numbers and tests before deploying.
 
   | Migration | Name | What it does |
@@ -3391,7 +3421,8 @@ it writes anything and points here.
   | 23 | `backup_contract_and_r2_delete_grace` | Adds the `backup_contract` and `r2_object_references` views and the R2 delete grace (below). |
   | 24 | `projects_and_tasks` | Adds the empty `projects` and `tasks` tables for Channel Projects. |
   | 25 | `whiteboards` | Adds the empty `whiteboards` and `whiteboard_elements` tables for Channel Whiteboards. |
-  | 26 | `backup_status` | Adds the empty `backup_status` table, which keeps the last [backup status](#backup-status-for-admins) the host posted. |
+  | 26 | `push_subscriptions` | Adds the empty `push_server_key` and `push_subscriptions` tables for push notifications. |
+  | 27 | `backup_status` | Adds the empty `backup_status` table, which keeps the last [backup status](#backup-status-for-admins) the host posted. |
 
 - Migration 23 (`backup_contract_and_r2_delete_grace`) prepares online backups. It adds two views
   that a backup reads from a copy of the database, `backup_contract` (the contract version, `1`,

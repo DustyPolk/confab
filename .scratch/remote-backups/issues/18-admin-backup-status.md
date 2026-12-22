@@ -5,15 +5,15 @@ Status: done on `feature/backup-status`, two reviews' findings fixed
 ## Built
 
 - `status.json` version 2 (issue 06), defined once in `src/shared/backup-status.ts`.
-- `POST /api/internal/backup-status`, `GET /api/admin/backup-status`, Migration 26.
+- `POST /api/internal/backup-status`, `GET /api/admin/backup-status`, Migration 27.
 - Caddy answers 404 for `/api/internal/*`.
 - The backup run and the restore drill post the status they recorded from a throwaway container.
 - The Workspace settings page's Backups section, and `pnpm backup:status`.
 
 ## Where this differs from the plan
 
-- Migration 26, not 21 (it was 24 on this branch until the merges with Projects, which took 24, and
-  Whiteboards, which took 25).
+- Migration 27, not 21 (it was 24 on this branch until the merges with Projects, which took 24,
+  Whiteboards, which took 25, and push notifications, which took 26).
 - The body limit is 16 KiB, not 4 KiB: the largest file the scripts can write is about 12 KiB.
 - `status.json` holds at most 16 destinations and 16 drills.
 - The restore drill posts too, since it writes `status.json`.
