@@ -16,7 +16,7 @@ import {
 } from "./conversation-sync";
 import { createLiveResource, type AccessEndHandlers, type LiveResourceStore } from "./live-resource";
 import { MAX_KEPT_CONVERSATIONS, MAX_KEPT_MESSAGES, type SavedConversation } from "./saved-copy";
-import type { WebTransportPort } from "./transport";
+import { ApiRequestError, type WebTransportPort } from "./transport";
 
 /** How many Conversations are kept: as many as the Device copy may hold. */
 export const MAX_OPENED_CONVERSATIONS = MAX_KEPT_CONVERSATIONS;
@@ -54,6 +54,11 @@ export interface OpenedConversations {
   save(): void;
   /** Forgets one Conversation. */
   drop(conversationId: string): void;
+  /**
+   * Forgets a Conversation, on the device too, when `caught` says that the Member can't
+   * open it any more. A refusal of something in it, such as one deleted Message, changes nothing.
+   */
+  refused(conversationId: string, caught: unknown): void;
   /** Forgets every Conversation that is not in the Member's list any more. */
   keepOnly(conversationIds: ReadonlySet<string>): void;
   /** Forgets everything. */
@@ -73,8 +78,13 @@ export interface OpenedConversationsOptions extends AccessEndHandlers {
   onDropped?: (conversationId: string) => void;
 }
 
+/** How the server answers for a Conversation that the Member can't open. */
+const REFUSAL_CODES: ReadonlySet<string> = new Set(["channel_member_required", "channel_not_found"]);
+
 interface Entry extends OpenedConversation {
   openedAt: number;
+  /** Nothing was loaded for it, or all of it was forgotten. */
+  isEmpty(): boolean;
   save(): void;
   /** Starts following events with what was saved, without requesting anything. */
   follow(currentUser: MessageAuthor): void;
@@ -119,6 +129,18 @@ export function createOpenedConversations(options: OpenedConversationsOptions): 
     }
   }
 
+  function refused(conversationId: string, caught: unknown): void {
+    if (!(caught instanceof ApiRequestError) || !REFUSAL_CODES.has(caught.code)) {
+      return;
+    }
+    if (entries.get(conversationId)?.isEmpty() === true) {
+      // A screen may still show it. Another new entry would only ask, and be refused, once more.
+      options.onDropped?.(conversationId);
+    } else {
+      drop(conversationId);
+    }
+  }
+
   function add(conversationId: string, entry: Entry): void {
     entries.set(conversationId, entry);
     followEvents();
@@ -139,6 +161,13 @@ export function createOpenedConversations(options: OpenedConversationsOptions): 
   }
 
   function create(conversationId: string, saved: SavedConversation | null = null): Entry {
+    const handlers: AccessEndHandlers = {
+      onSignedOut,
+      onAccessLost: (caught) => {
+        refused(conversationId, caught);
+        return onAccessLost(caught);
+      },
+    };
     let engine: ConversationSyncEngine | null = null;
     let saveTimer: ReturnType<typeof setTimeout> | null = null;
     const members = createChannelMembersStore({
@@ -174,26 +203,29 @@ export function createOpenedConversations(options: OpenedConversationsOptions): 
       }
     }
     members.subscribe(saveSoon);
-    members.setHandlers({ onSignedOut, onAccessLost });
+    members.setHandlers(handlers);
     const pins = createConversationPinsStore({
       realtime: transport.realtime,
       conversationId,
       load: (signal) => fetchPins(conversationId, signal),
-      onSignedOut,
-      onAccessLost,
+      ...handlers,
     });
     const entry: Entry = {
       place: null,
       openedAt: saved?.openedAt ?? Date.now(),
       members,
       pins,
+      isEmpty: () =>
+        (engine?.getNewest(1) ?? null) === null &&
+        members.getSnapshot().members === null &&
+        pins.getSnapshot().value === null,
       timeline(currentUser, anchorSequence = null) {
         if (engine === null) {
           engine = createConversationSyncEngine({
             target: { kind: "conversation", conversationId },
             currentUser,
             transport,
-            callbacks: { onSignedOut, onAccessLost },
+            callbacks: handlers,
             saved,
             initialAnchorSequence: anchorSequence,
             deferConnect: true,
@@ -281,6 +313,7 @@ export function createOpenedConversations(options: OpenedConversationsOptions): 
       }
     },
     drop,
+    refused,
     keepOnly(conversationIds) {
       for (const conversationId of [...entries.keys()]) {
         if (!conversationIds.has(conversationId)) {

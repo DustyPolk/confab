@@ -200,6 +200,53 @@ describe("a Member's signed-in devices", () => {
 });
 
 describe("90 days after sign-in", () => {
+  it("still counts from the sign-in after a password change", async () => {
+    const dataDir = await mkdtemp(path.join(tmpdir(), "confab-session-password-"));
+    try {
+      const password = uniquePassword("renewing");
+      const first = await startApp({ dataDir });
+      let token = "";
+      try {
+        const { client } = await completeFirstRunSetup(first, { password });
+        token = client.jar.get("confab_session")!;
+      } finally {
+        await first.stop();
+      }
+      const signedInAt = new Date(Date.now() - 80 * DAY_MS).toISOString();
+      const db = new DatabaseSync(await workspaceSqlitePath(dataDir));
+      db.prepare("UPDATE sessions SET created_at = ?").run(signedInAt);
+      db.close();
+
+      const second = await startApp({ dataDir });
+      try {
+        const client = second.client();
+        client.jar.store([`confab_session=${token}; Path=/`]);
+        const changed = await client.post("/api/auth/me/password", {
+          json: { currentPassword: password, newPassword: uniquePassword("renewed") },
+        });
+        expect(changed.status).toBe(200);
+        const cookie = parseSetCookie(changed.setCookies[0] ?? "");
+        expect(cookie?.value).not.toBe(token);
+        expect(cookie?.maxAge).toBeLessThanOrEqual((10 * DAY_MS) / 1000);
+        expect(cookie?.maxAge).toBeGreaterThan((9 * DAY_MS) / 1000);
+        expect(await devices(client)).toMatchObject([{ createdAt: signedInAt, current: true }]);
+      } finally {
+        await second.stop();
+      }
+      const after = new DatabaseSync(await workspaceSqlitePath(dataDir), { readOnly: true });
+      try {
+        const live = after.prepare("SELECT expires_at FROM sessions WHERE revoked_at IS NULL").all();
+        expect(live).toEqual([
+          { expires_at: new Date(Date.parse(signedInAt) + 90 * DAY_MS).toISOString() },
+        ]);
+      } finally {
+        after.close();
+      }
+    } finally {
+      await rm(dataDir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
   it("ends a session in use: its requests, WebSocket, push notifications, and cookie", async () => {
     const dataDir = await mkdtemp(path.join(tmpdir(), "confab-session-age-"));
     const push = await startFakePushService();

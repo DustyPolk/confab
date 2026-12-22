@@ -5,7 +5,6 @@
  */
 import type { ChannelVisibility, MembershipStatus, Role } from "../../shared/api";
 import {
-  computeSessionExpiry,
   isSessionActive,
   rollSession,
   shouldRollSession,
@@ -445,13 +444,16 @@ export interface NewSessionRecord {
   readonly userId: string;
   readonly tokenHash: string;
   readonly device: SessionDevice;
-  /** Only the sign-in page offers to keep nothing on the device. Defaults to true. */
-  readonly keepsDeviceCopy?: boolean;
+  /** Whether Messages may be kept on the device. Only the sign-in page offers to keep nothing. */
+  readonly keepsDeviceCopy: boolean;
+  /** When the Member signed in, for a session that goes on under a new token. Defaults to now. */
+  readonly signedInAt?: string;
 }
 
-/** Stores a session that begins at `nowMs`. The only place a session row is created. */
+/** Stores a session that is used first at `nowMs`. The only place a session row is created. */
 export function insertSession(sql: DomainSqlStorage, session: NewSessionRecord, nowMs: number): void {
-  const now = new Date(nowMs).toISOString();
+  const createdAt = session.signedInAt ?? new Date(nowMs).toISOString();
+  const { lastUsedAt, expiresAt } = rollSession(createdAt, nowMs);
   sql.exec(
     `INSERT INTO sessions
        (id, user_id, token_hash, created_at, last_used_at, expires_at, revoked_at, browser, system,
@@ -460,12 +462,12 @@ export function insertSession(sql: DomainSqlStorage, session: NewSessionRecord, 
     session.sessionId,
     session.userId,
     session.tokenHash,
-    now,
-    now,
-    computeSessionExpiry(nowMs),
+    createdAt,
+    lastUsedAt,
+    expiresAt,
     session.device.browser,
     session.device.system,
-    session.keepsDeviceCopy === false ? 0 : 1,
+    session.keepsDeviceCopy ? 1 : 0,
   );
 }
 
@@ -578,7 +580,7 @@ export interface CompleteSignInInput {
   previousSessionTokenHash: string | null;
   /** Browser and system names for the Member's list of signed-in devices. */
   device: SessionDevice;
-  keepsDeviceCopy?: boolean;
+  keepsDeviceCopy: boolean;
   /** What the Worker found out about the code of the second step, or null without one. */
   secondStep: SecondStepProof | null;
 }
@@ -956,11 +958,11 @@ export interface CompletePasswordChangeInput {
   newSessionTokenHash: string;
   /** Browser and system names for the Member's list of signed-in devices. */
   device: SessionDevice;
-  keepsDeviceCopy?: boolean;
 }
 
 export type CompletePasswordChangeResult =
-  | { status: "changed" }
+  /** `signedInAt` is when the Member signed in, which the renewed session keeps. */
+  | { status: "changed"; signedInAt: string }
   | { status: "invalid_current_password" }
   | { status: "unauthenticated" };
 
@@ -968,7 +970,8 @@ export type CompletePasswordChangeResult =
  * Atomically installs the new salted password hash, revokes every prior session
  * for the User (including the old current session) and every pending reset link
  * for them, inserts a freshly minted rotated session, and clears the
- * password-change throttling window.
+ * password-change throttling window. The rotated session keeps the sign-in time
+ * of the old one, so its 90 days go on, and what the Member chose for the device.
  */
 export function completePasswordChange(
   sql: DomainSqlStorage,
@@ -985,6 +988,12 @@ export function completePasswordChange(
   if (user === undefined || user.password_hash !== input.expectedPasswordHash) {
     return { status: "invalid_current_password" };
   }
+  const old = sql
+    .exec<{ created_at: string; keeps_device_copy: number }>(
+      "SELECT created_at, keeps_device_copy FROM sessions WHERE id = ?",
+      input.sessionId,
+    )
+    .one();
 
   const now = new Date(nowMs).toISOString();
   sql.exec(
@@ -1010,7 +1019,8 @@ export function completePasswordChange(
       userId: input.userId,
       tokenHash: input.newSessionTokenHash,
       device: input.device,
-      keepsDeviceCopy: input.keepsDeviceCopy,
+      keepsDeviceCopy: old.keeps_device_copy !== 0,
+      signedInAt: old.created_at,
     },
     nowMs,
   );
@@ -1026,7 +1036,7 @@ export function completePasswordChange(
     "passwordChange",
     passwordChangeRateLimitBucket(input.userId),
   );
-  return { status: "changed" };
+  return { status: "changed", signedInAt: old.created_at };
 }
 
 /**

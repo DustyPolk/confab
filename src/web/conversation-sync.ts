@@ -114,7 +114,8 @@ export interface ConversationSyncSnapshot {
 
 export interface ConversationSyncCallbacks {
   onSignedOut?: () => void;
-  onAccessLost?: () => Promise<void> | void;
+  /** `caught` is what the server answered, when it was a request that was refused. */
+  onAccessLost?: (caught?: unknown) => Promise<void> | void;
   onRefreshConversations?: () => Promise<ConversationSummary[] | null>;
   onConversationReadState?: (state: ConversationReadState) => void;
   onDirectMessageSent?: (
@@ -600,7 +601,7 @@ export function createConversationSyncEngine(
         publish();
       }
       if (caught.status === 403 || caught.status === 404) {
-        await callbacks.onAccessLost?.();
+        await callbacks.onAccessLost?.(caught);
       }
       return;
     }
@@ -620,7 +621,7 @@ export function createConversationSyncEngine(
         caught.code === "message_not_found" ||
         caught.code === "forbidden"
       ) {
-        await callbacks.onAccessLost?.();
+        await callbacks.onAccessLost?.(caught);
       }
     }
     throw caught;

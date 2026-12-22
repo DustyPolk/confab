@@ -944,7 +944,7 @@ export function AppShell({
         </div>
       ) : null}
 
-      <AdminResetWarning onSignedOut={onSignedOut} />
+      <AdminResetWarning emailEnabled={session.emailEnabled} onSignedOut={onSignedOut} />
       <TwoFactorNotices onSignedOut={onSignedOut} />
 
       <div className="slack-frame">

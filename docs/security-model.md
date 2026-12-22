@@ -36,9 +36,9 @@ rule, and new code must keep it.
 | S4 | Something a person can't access answers exactly like something that doesn't exist. The one known exception is a taken Channel name (SECURITY.md, "Known limits"). | `test/integration/http-hardening.test.ts`, `test/integration/channel-content-access.test.ts`, `test/integration/opening.test.ts` | |
 | S5 | Realtime events, push notifications, search, and Mentions follow the same access rule as opening the Conversation. | `test/unit/security-fanout-audience.test.ts`, `test/unit/search-access-parity.test.ts`, `test/integration/push.test.ts` | |
 | S6 | Passwords are stored only as slow, salted hashes. Session, Invite, reset, and setup tokens are 256 random bits, stored only as hashes, and never put in a path or query string. So are two-factor recovery codes (80 bits). The one secret stored readable is a Member's authenticator key, which the server needs to check codes; every backup contains it. | `test/unit/password.test.ts`, `test/unit/tokens.test.ts`, `test/integration/password-resets.test.ts`, `test/integration/two-factor.test.ts` | |
-| S7 | A session lives on the server, ends the moment it is revoked, and lasts at most 90 days. A Member can see and end their own sessions. | `test/unit/session.test.ts`, `test/integration/auth.test.ts`, `test/integration/sessions.test.ts` | |
+| S7 | A session lives on the server, ends the moment it is revoked, and lasts at most 90 days from sign-in; changing the password does not start them again. A Member can see and end their own sessions. | `test/unit/session.test.ts`, `test/integration/auth.test.ts`, `test/integration/sessions.test.ts` | |
 | S8 | The session cookie can't be read by scripts or sent over plain HTTP in production. Every request that changes something must come from exactly `APP_URL`. | `test/integration/browser-surface-security.test.ts` | |
-| S9 | Every request body has a size limit. Every route that writes, sends, or searches has a rate limit, except signing out. | `test/unit/worker/route-rate-limits.test.ts`, `test/integration/route-rate-limits.test.ts`, `test/unit/http-body.test.ts`, `test/unit/rate-limit.test.ts` | |
+| S9 | Every request body has a size limit. Every route that writes, sends, or searches has a rate limit, except signing out. Confirming two-factor set-up counts as trying a sign-in code only while a set-up is waiting, which takes the password. | `test/unit/worker/route-rate-limits.test.ts`, `test/integration/route-rate-limits.test.ts`, `test/unit/http-body.test.ts`, `test/unit/rate-limit.test.ts` | |
 | S10 | Nothing a person writes or uploads runs as code. No raw HTML, no inline scripts, and uploads are served in a sandbox. | `test/browser/security-xss.spec.ts`, `test/integration/browser-surface-security.test.ts` | |
 | S11 | The browser loads nothing from other hosts. The server contacts only the operator's mail host and known push services, and only when turned on. | `test/browser/smoke.spec.ts`, `test/integration/push.test.ts`, `test/unit/mail-config.test.ts` | |
 | S12 | Logs hold a fixed set of fields: never Message text, passwords, cookies, or tokens. The one exception is the first-run setup token, while setup is open. | `test/unit/logging.test.ts`, `test/integration/logging.test.ts` | |
@@ -64,7 +64,7 @@ Confab shows it at once on opening, while it asks the server. These limits are p
 - **One Conversation is wiped** when the Member loses access to it, or 7 days after the server last
   refreshed it. That also bounds how long a deleted Message can stay on a device that missed the deletion.
 - **Nothing is kept** when the Member chose "Don't keep Messages on this device" at sign-in. The
-  server remembers that choice with the session.
+  server remembers that choice with the session, also when changing the password renews it.
 - **It is only for display.** The server still checks every request. Nothing in the copy grants access.
 - **Several tabs share one copy.** Wiping it changes its key, and a tab can write only under the key it
   read before it asked the server who is signed in. So no tab writes back what another one wiped.

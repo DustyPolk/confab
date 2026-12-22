@@ -12,6 +12,7 @@ import { ConversationTimeline } from "./ConversationTimeline";
 import { PinIcon } from "./Icons";
 import { NotificationPreferencePicker } from "./NotificationPreferencePicker";
 import { usePresence } from "./presence";
+import { useOpenedConversations } from "./opened-conversations-context";
 import { useConversationPins } from "./use-conversation-pins";
 import { useUserIdentity } from "./user-identity";
 import { UserAvatar } from "./UserAvatar";
@@ -91,9 +92,14 @@ export function DirectMessagePage({
     }
   }, [initialThreadRootId]);
 
-  const handleAccessLost = useCallback(async (): Promise<void> => {
-    await onRefreshConversations();
-  }, [onRefreshConversations]);
+  const openedConversations = useOpenedConversations();
+  const handleAccessLost = useCallback(
+    async (caught?: unknown): Promise<void> => {
+      openedConversations.refused(conversationId, caught);
+      await onRefreshConversations();
+    },
+    [conversationId, onRefreshConversations, openedConversations],
+  );
 
   const pins = useConversationPins(conversation !== null ? conversationId : null, {
     onSignedOut,

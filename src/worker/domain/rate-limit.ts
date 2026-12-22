@@ -120,6 +120,7 @@ const POLICY_BUCKET_PREFIX: Readonly<Record<RateLimitPolicyName, string>> = {
   reactionToggle: "reaction_toggle:",
   profileUpdate: "profile_update:",
   sessionEnd: "session_end:",
+  adminResetCancel: "admin_reset_cancel:",
   realtimeUpgrade: "realtime_upgrade:",
   realtimeUpgradeIp: "realtime_upgrade_ip:",
   search: "search:",
@@ -264,11 +265,6 @@ export function reactionToggleRateLimitBucket(userId: string): string {
 /** Display name updates are throttled per Member. */
 export function profileUpdateRateLimitBucket(userId: string): string {
   return `${POLICY_BUCKET_PREFIX.profileUpdate}${userId}`;
-}
-
-/** Ending a signed-in device's session is throttled per Member. */
-export function sessionEndRateLimitBucket(userId: string): string {
-  return `${POLICY_BUCKET_PREFIX.sessionEnd}${userId}`;
 }
 
 /** Authenticated WebSocket upgrades are throttled per User. */

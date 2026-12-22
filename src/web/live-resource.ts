@@ -18,7 +18,8 @@ export interface LiveResourceSnapshot<T> {
 /** What a screen does when a request shows that the session or access has ended. */
 export interface AccessEndHandlers {
   onSignedOut: () => void;
-  onAccessLost: () => Promise<void>;
+  /** `caught` is what the server answered, when it was a request that was refused. */
+  onAccessLost: (caught?: unknown) => Promise<void>;
 }
 
 export interface LiveResourceOptions<T> extends AccessEndHandlers {
@@ -111,7 +112,7 @@ export function createLiveResource<T>(options: LiveResourceOptions<T>): LiveReso
       });
     }
     if (accessLost) {
-      void options.onAccessLost();
+      void options.onAccessLost(caught);
     }
   }
 

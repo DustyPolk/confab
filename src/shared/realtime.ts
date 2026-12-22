@@ -315,7 +315,6 @@ export type AdminResetUpdatedEvent = RealtimeEventEnvelope<
 >;
 export type SessionRevokedEvent = RealtimeEventEnvelope<"session.revoked", SessionRevokedPayload>;
 
-/** Event types known to this build. */
 /**
  * `two-factor.updated` tells one Member's open sockets that something about their
  * two-factor sign-in changed. What it means differs for each session, so each
@@ -334,6 +333,8 @@ export type OpeningOutdatedEvent = RealtimeEventEnvelope<
   "opening.outdated",
   Record<string, never>
 >;
+
+/** Event types known to this build. */
 export type RealtimeEvent =
   | MessageCreatedEvent
   | MessageUpdatedEvent

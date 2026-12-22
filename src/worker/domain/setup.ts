@@ -239,6 +239,7 @@ export function completeSetup(
       userId: input.userId,
       tokenHash: input.sessionTokenHash,
       device: input.device,
+      keepsDeviceCopy: true,
     },
     nowMs,
   );

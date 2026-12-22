@@ -41,7 +41,7 @@ export function useLiveResourceStore<T>(
         load: load ?? loadNothing,
         applyEvent,
         onSignedOut: () => handlersRef.current.onSignedOut(),
-        onAccessLost: () => handlersRef.current.onAccessLost(),
+        onAccessLost: (caught) => handlersRef.current.onAccessLost(caught),
         keepContent,
         needsRefresh,
       }),

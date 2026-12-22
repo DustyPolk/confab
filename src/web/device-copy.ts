@@ -81,6 +81,8 @@ export interface DeviceCopy {
    */
   signOut(): Promise<boolean>;
   signOutFinished(): Promise<void>;
+  /** Whether the server still has to be told, as any tab left it. Null when that can't be read. */
+  isSignOutPending(): Promise<boolean | null>;
   /** Someone signed in: whatever is there belongs to an earlier session. */
   startOver(): Promise<void>;
   /** Tells this tab that another one ended the session that both show. */
@@ -240,6 +242,8 @@ export function createDeviceCopy(): DeviceCopy {
   let database: Promise<IDBDatabase> | null = null;
   /** The key of the copy that this tab opened with; null when it knows none. */
   let key: string | null = null;
+  /** The storage did not answer in time, so there may be a copy whose key this tab doesn't know. */
+  let unread = false;
   /** Whether this tab may write under that key. */
   let writable = false;
   /** Settles when the copy has begun. Null until the server said who is signed in. */
@@ -447,6 +451,7 @@ export function createDeviceCopy(): DeviceCopy {
     sessionGoesOn?: boolean;
   }): Promise<boolean> {
     key = null;
+    unread = false;
     writable = false;
     begun = null;
     opening += 1;
@@ -542,6 +547,7 @@ export function createDeviceCopy(): DeviceCopy {
     async open(route) {
       listenToOtherTabs();
       key = null;
+      unread = false;
       writable = false;
       begun = null;
       opening += 1;
@@ -553,6 +559,9 @@ export function createDeviceCopy(): DeviceCopy {
         }
         return result.start;
       } catch {
+        if (current === opening) {
+          unread = true;
+        }
         return { signOutPending: false, saved: null };
       }
     },
@@ -675,25 +684,39 @@ export function createDeviceCopy(): DeviceCopy {
       });
       if (!forgotten && own !== null) {
         await wipeAll({ onlyKey: own, sessionGoesOn: true });
+      } else if (unread) {
+        await wipeAll({ sessionGoesOn: true });
       }
     },
     async wipe() {
       await begun;
       if (key !== null) {
         await wipeAll({ onlyKey: key });
+      } else if (unread) {
+        await wipeAll({});
       }
     },
     signOut: () => wipeAll({ signOutPending: true }),
     async signOutFinished() {
       try {
-        await transact("readwrite", async (stores) => {
-          const state = await readState(stores);
-          if (state !== null) {
-            writeState(stores, { ...state, signOutPending: false });
-          }
-        });
+        await withTimeout(
+          transact("readwrite", async (stores) => {
+            const state = await readState(stores);
+            if (state !== null) {
+              writeState(stores, { ...state, signOutPending: false });
+            }
+          }),
+        );
       } catch {
-        // The next opening signs out once more, which changes nothing.
+        // The next opening asks the server to sign out once more.
+      }
+    },
+    async isSignOutPending() {
+      try {
+        const state = await withTimeout(transact("readonly", readState));
+        return state?.signOutPending ?? null;
+      } catch {
+        return null;
       }
     },
     async startOver() {

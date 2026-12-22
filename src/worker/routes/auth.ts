@@ -398,7 +398,7 @@ export async function handleChangePassword({
   const responseBody: PasswordChangeResponse = { passwordChanged: true };
   return jsonResponse(responseBody, {
     headers: {
-      "set-cookie": buildSessionCookie(newSession, {
+      "set-cookie": buildSessionCookie({ token: newSession.token, createdAt: completion.signedInAt }, {
         secure: resolveCookieSecure(env),
       }),
     },

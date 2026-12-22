@@ -253,7 +253,7 @@ starts a fresh server-side session carried in the session cookie (`__Host-confab
 `SameSite=Lax`, `Path=/`, `Max-Age=2592000`, and `Secure` by default in production (see
 `SESSION_COOKIE_SECURE` above). Sessions last 30 rolling days from the latest authenticated request, and at
 most 90 days from sign-in; an authenticated request (any protected HTTP route or `/ws` upgrade) rolls
-the server-side `last_used_at` and expiry forward, at most once an hour and never past the 90 days. The browser cookie itself is re-issued/refreshed only by
+the server-side `last_used_at` and expiry forward, at most once an hour and never past the 90 days, which go on through a password change. The browser cookie itself is re-issued/refreshed only by
 setup completion, sign-in, invite acceptance, password change, and `GET`/`PATCH /api/auth/me`; the
 SPA calls `GET /api/auth/me` on load and on realtime reconnect, so an active browser session keeps a
 fresh cookie (30 days, or what is left of the 90) without re-issuing it on every API response. Logout clears the cookie, and

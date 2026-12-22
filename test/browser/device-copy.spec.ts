@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 
 import {
   completeFirstRunSetup,
@@ -347,6 +347,86 @@ test("signing out without a connection wipes the copy at once, and ends the sess
   });
 });
 
+test("a sign-in after a sign-out without a connection is not ended by another tab", async ({ page, context }) => {
+  await withTeam(async (team) => {
+    const { gateway } = team;
+    await openBoth(page, team);
+    const other = await context.newPage();
+    await other.goto(gateway.app.url("/"));
+    await waitForRealtimeConnected(other);
+    gateway.state = "down";
+    gateway.disconnect();
+    await signOutThroughUi(page);
+    for (const tab of [page, other]) {
+      await expect(tab.getByText("You are signed out on this device.")).toBeVisible();
+    }
+
+    gateway.state = "up";
+    gateway.requests.length = 0;
+    const logouts = () => gateway.requests.filter((request) => request === "POST /api/auth/logout");
+    const retryInOther = () => other.evaluate(() => window.dispatchEvent(new Event("online")));
+    // The other tab tries again while the sign-in is under way, and after it.
+    const answer = gateway.hold("/api/auth/login");
+    await page.getByLabel("Email").fill(ADA.email);
+    await page.getByLabel("Password").fill(ADA.password);
+    await page.getByRole("button", { name: "Sign in" }).click();
+    await expect.poll(() => gateway.requests).toContain("POST /api/auth/login");
+    await retryInOther();
+    await other.waitForTimeout(500);
+    expect(logouts()).toEqual([]);
+    answer();
+    await expect(page.locator(".shell")).toBeVisible();
+    await waitForRealtimeConnected(page);
+    await retryInOther();
+    await expect(other.getByText("You are signed out on this device.")).toHaveCount(0);
+    expect(logouts()).toEqual([]);
+    await page.reload();
+    await expect(page.getByText("hello everyone")).toBeVisible();
+  });
+});
+
+/** Keeps the storage busy, as a slow device would, until the returned function is called. */
+async function slowStorage(context: BrowserContext, gateway: Gateway): Promise<() => Promise<void>> {
+  const busy = await context.newPage();
+  await busy.goto(gateway.app.url("/api/health"));
+  await busy.evaluate(async () => {
+    const database = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open("confab-device-copy");
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const store = database.transaction("state", "readwrite").objectStore("state");
+    const keepBusy = (): void => {
+      store.get("state").onsuccess = keepBusy;
+    };
+    await new Promise<void>((resolve) => {
+      store.get("state").onsuccess = () => {
+        resolve();
+        keepBusy();
+      };
+    });
+  });
+  return () => busy.close();
+}
+
+test("a session that ended wipes the copy even when the storage was slow to open", async ({ page, context }) => {
+  await withTeam(async (team) => {
+    const { gateway } = team;
+    await openBoth(page, team);
+    await page.goto("about:blank");
+    await context.clearCookies();
+    const ready = await slowStorage(context, gateway);
+    await page.goto(gateway.app.url("/"));
+    await expect(page.getByRole("button", { name: "Sign in" })).toBeVisible();
+    await ready();
+    await expect
+      .poll(async () => JSON.stringify(await readStored(page).catch(() => "the secret plan")))
+      .not.toContain("the secret plan");
+    await passSaves(page);
+    expect(JSON.stringify(await readStored(page))).not.toContain("hello everyone");
+  });
+});
+
 test("a session that ended elsewhere wipes the copy, in an open tab and at the next opening", async ({ page }) => {
   await withTeam(async (team) => {
     const { gateway, admin } = team;
@@ -484,6 +564,42 @@ test("losing access to one Conversation wipes it, in an open tab and at the next
     await expect(page.getByRole("heading", { name: "Channel unavailable" })).toBeVisible();
     await expect(page.getByText("the secret plan")).toHaveCount(0);
     await expectGone();
+  });
+});
+
+test("a refused request wipes the Conversation, even when the list can't be loaded again", async ({ page }) => {
+  await withTeam(async (team) => {
+    const { gateway, admin, bob, plansId } = team;
+    await signInThroughUi(page, gateway.app, bob.email, bob.password);
+    // This tab never hears that Bob was removed.
+    await page.routeWebSocket(/\/ws(\?|$)/, (connection) => {
+      const server = connection.connectToServer();
+      server.onMessage((message) => {
+        if (!String(message).includes('"removed":true')) {
+          connection.send(message);
+        }
+      });
+    });
+    await page.goto(gateway.app.url("/channels/plans"));
+    await expect(page.getByText("the secret plan")).toBeVisible();
+    await waitForRealtimeConnected(page);
+    await expectStored(page, "the secret plan");
+    await page.route("**/api/conversations", (route) => route.abort());
+    await admin.delete(`/api/channels/${plansId}/members/${bob.userId}`);
+    await passSaves(page);
+    await expectStored(page, "the secret plan");
+
+    await composer(page).fill("am I still here?");
+    await page.getByRole("button", { name: "Send" }).click();
+    await expect.poll(async () => JSON.stringify(await readStored(page))).not.toContain("the secret plan");
+    await passSaves(page);
+    const stored = await readStored(page);
+    expect(Object.keys(stored.conversations)).not.toContain(plansId);
+    expect(JSON.stringify(stored.shell)).not.toContain('"plans"');
+    // A screen that still shows it does not go on asking.
+    const asked = gateway.requests.length;
+    await page.waitForTimeout(1_000);
+    expect(gateway.requests.length - asked).toBeLessThan(5);
   });
 });
 

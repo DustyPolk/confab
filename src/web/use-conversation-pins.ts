@@ -55,7 +55,7 @@ export function useConversationPins(
           return;
         }
         if (caught.status === 403 || caught.status === 404) {
-          await onAccessLost();
+          await onAccessLost(caught);
         }
       }
       throw caught;
