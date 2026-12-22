@@ -6,6 +6,7 @@ import { formatThreadReplyCount } from "../shared/threads";
 import { validateMessageComposition } from "../shared/validation";
 import { ApiRequestError } from "./api";
 import { useConnection } from "./connection";
+import { dateText } from "./date-text";
 import { onMessageCommand, type MessageCommand } from "./context-menu/message-commands";
 import { resolveMessageCapabilities } from "./message-capabilities";
 import {
@@ -23,6 +24,9 @@ import { ReactionBar, useMessageReactions } from "./ReactionBar";
 import { useUserIdentity } from "./user-identity";
 import { UserAvatar } from "./UserAvatar";
 
+const dayAndTimeText = dateText({ month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+const timeText = dateText({ hour: "numeric", minute: "2-digit" });
+const fullText = dateText();
 
 /** Formats a Message timestamp for compact display (local time zone). */
 export function formatMessageTimestamp(iso: string): string {
@@ -30,12 +34,7 @@ export function formatMessageTimestamp(iso: string): string {
   if (Number.isNaN(date.getTime())) {
     return "";
   }
-  return date.toLocaleString(undefined, {
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  });
+  return dayAndTimeText(date);
 }
 
 /** Compact Slack time-of-day display (`3:45 PM`), used inside date-divided feeds. */
@@ -44,15 +43,12 @@ export function formatCompactTime(iso: string): string {
   if (Number.isNaN(date.getTime())) {
     return "";
   }
-  return date.toLocaleTimeString(undefined, {
-    hour: "numeric",
-    minute: "2-digit",
-  });
+  return timeText(date);
 }
 
 function formatFullTimestamp(iso: string): string {
   const date = new Date(iso);
-  return Number.isNaN(date.getTime()) ? iso : date.toLocaleString();
+  return Number.isNaN(date.getTime()) ? iso : fullText(date);
 }
 
 function formatEditedTitle(iso: string): string {
@@ -60,7 +56,7 @@ function formatEditedTitle(iso: string): string {
   if (Number.isNaN(date.getTime())) {
     return "Edited";
   }
-  return `Edited ${date.toLocaleString()}`;
+  return `Edited ${fullText(date)}`;
 }
 
 /** Human-readable error for inline edit/delete forms without echoing Message bodies. */

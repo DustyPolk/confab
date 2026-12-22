@@ -61,6 +61,7 @@ import {
   UsersIcon,
 } from "./Icons";
 import { NeedsServer, useConnection } from "./connection";
+import { dateText } from "./date-text";
 import { deviceCopy, type DeviceStart } from "./device-copy";
 import { MentionsPage } from "./MentionsPage";
 import { LeaveChannelConfirm } from "./LeaveChannelConfirm";
@@ -129,9 +130,11 @@ interface AdminNavLink {
   icon: "members" | "invites" | "workspace";
 }
 
+const fullText = dateText();
+
 function formatLastActivityTitle(iso: string): string {
   const date = new Date(iso);
-  return Number.isNaN(date.getTime()) ? iso : date.toLocaleString();
+  return Number.isNaN(date.getTime()) ? iso : fullText(date);
 }
 
 function workspaceMonogram(name: string): string {
