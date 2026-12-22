@@ -122,6 +122,8 @@ test("two members write one note together", async ({ browser }) => {
       await expect(first(member)).toHaveText(sentence);
 
       // One turns the paragraph into a heading while the other types in it.
+      // Undo joins changes made within 500 ms, so the heading must come later than the typing.
+      await admin.waitForTimeout(600);
       await Promise.all([
         member.keyboard.type("all of you, ", { delay: 40 }),
         admin.keyboard.press("ControlOrMeta+Alt+1"),

@@ -2,7 +2,6 @@
  * Channel Project, Task, and Chart routes.
  */
 import {
-  MAX_PROJECTS_PER_CHANNEL,
   MAX_TASKS_PER_PROJECT,
   TASK_DESCRIPTION_MAX_LENGTH,
   validateCreateTaskInput,
@@ -19,17 +18,14 @@ import { MAX_CHARTS_PER_PROJECT, readChartSettings } from "../../shared/project-
 import type { ChangeChartResult, TaskWriteResult } from "../domain/projects";
 import {
   MAX_JSON_BODY_BYTES,
-  activeMembershipRequiredResponse,
-  channelMemberRequiredResponse,
-  conversationAccessErrorResponse,
   errorResponse,
   jsonResponse,
-  rateLimitedResponse,
   readJsonObject,
   validationErrorResponse,
   type ApiAuthContext,
 } from "../http";
 import { generateId } from "../security/tokens";
+import { channelRefusal, itemRefusal } from "./channel-content";
 
 /** A full-length description in escaped JSON (up to 12 bytes a character) plus the other fields. */
 const MAX_TASK_BODY_BYTES = Math.max(MAX_JSON_BODY_BYTES, TASK_DESCRIPTION_MAX_LENGTH * 12 + 8_192);
@@ -39,33 +35,9 @@ type ChartParams = ApiAuthContext<{ readonly projectId: string; readonly chartId
 type TaskParams = ApiAuthContext<{ readonly taskId: string }>;
 type ChannelParams = ApiAuthContext<{ readonly channelId: string }>;
 
-/**
- * Access failures for a Project or Task ID. One in a private Channel the
- * caller cannot see answers exactly like one that does not exist.
- */
-function accessErrorResponse(
-  status: "forbidden" | "not_found" | "member_required",
-  noun: "project" | "task",
-): Response {
-  switch (status) {
-    case "forbidden":
-      return activeMembershipRequiredResponse();
-    case "member_required":
-      return channelMemberRequiredResponse();
-    case "not_found":
-      return noun === "project"
-        ? errorResponse(404, "project_not_found", "Project not found.")
-        : errorResponse(404, "task_not_found", "Task not found.");
-  }
-}
-
-function throttledResponse(retryAfterSeconds: number): Response {
-  return rateLimitedResponse(retryAfterSeconds, "Too many Project changes. Try again shortly.");
-}
-
 function taskWriteResponse(
   result: TaskWriteResult,
-  noun: "project" | "task",
+  noun: "Project" | "Task",
   okStatus: number,
 ): Response {
   switch (result.status) {
@@ -89,10 +61,8 @@ function taskWriteResponse(
         "task_place_changed",
         "The board changed while you were moving that Task. Try again.",
       );
-    case "rate_limited":
-      return throttledResponse(result.retryAfterSeconds);
     default:
-      return accessErrorResponse(result.status, noun);
+      return itemRefusal(noun, result);
   }
 }
 
@@ -107,7 +77,7 @@ export async function handleProjectsList({
     conversationId: params.channelId,
   });
   if (result.status !== "ok") {
-    return conversationAccessErrorResponse(result.status);
+    return channelRefusal("Project", result);
   }
   const body: ProjectListResponse = { projects: result.projects };
   return jsonResponse(body);
@@ -134,22 +104,11 @@ export async function handleProjectCreate({
     projectId: generateId("prj"),
     name: validation.values.name,
   });
-  switch (result.status) {
-    case "ok": {
-      const responseBody: ProjectResponse = { project: result.project };
-      return jsonResponse(responseBody, { status: 201 });
-    }
-    case "limit_reached":
-      return errorResponse(
-        422,
-        "project_limit_reached",
-        `A Channel can have at most ${MAX_PROJECTS_PER_CHANNEL} Projects.`,
-      );
-    case "rate_limited":
-      return throttledResponse(result.retryAfterSeconds);
-    default:
-      return conversationAccessErrorResponse(result.status);
+  if (result.status !== "ok") {
+    return channelRefusal("Project", result);
   }
+  const responseBody: ProjectResponse = { project: result.project };
+  return jsonResponse(responseBody, { status: 201 });
 }
 
 /** GET /api/projects/:projectId */
@@ -163,7 +122,7 @@ export async function handleProjectGet({
     projectId: params.projectId,
   });
   if (result.status !== "ok") {
-    return accessErrorResponse(result.status, "project");
+    return itemRefusal("Project", result);
   }
   const body: ProjectDetailResponse = { project: result.project, tasks: result.tasks };
   return jsonResponse(body);
@@ -189,16 +148,11 @@ export async function handleProjectRename({
     projectId: params.projectId,
     name: validation.values.name,
   });
-  switch (result.status) {
-    case "ok": {
-      const responseBody: ProjectResponse = { project: result.project };
-      return jsonResponse(responseBody);
-    }
-    case "rate_limited":
-      return throttledResponse(result.retryAfterSeconds);
-    default:
-      return accessErrorResponse(result.status, "project");
+  if (result.status !== "ok") {
+    return itemRefusal("Project", result);
   }
+  const responseBody: ProjectResponse = { project: result.project };
+  return jsonResponse(responseBody);
 }
 
 /** DELETE /api/projects/:projectId */
@@ -211,22 +165,11 @@ export async function handleProjectDelete({
     actingUserId: auth.identity.user.id,
     projectId: params.projectId,
   });
-  switch (result.status) {
-    case "ok": {
-      const body: DeleteProjectResponse = { projectId: result.projectId };
-      return jsonResponse(body);
-    }
-    case "not_allowed":
-      return errorResponse(
-        403,
-        "project_delete_forbidden",
-        "Only the Member who created this Project, or an Admin in a public Channel, can delete it.",
-      );
-    case "rate_limited":
-      return throttledResponse(result.retryAfterSeconds);
-    default:
-      return accessErrorResponse(result.status, "project");
+  if (result.status !== "ok") {
+    return itemRefusal("Project", result);
   }
+  const body: DeleteProjectResponse = { projectId: result.projectId };
+  return jsonResponse(body);
 }
 
 function chartWriteResponse(result: ChangeChartResult, okStatus: number): Response {
@@ -243,10 +186,8 @@ function chartWriteResponse(result: ChangeChartResult, okStatus: number): Respon
       );
     case "chart_not_found":
       return errorResponse(404, "chart_not_found", "That chart was deleted.");
-    case "rate_limited":
-      return throttledResponse(result.retryAfterSeconds);
     default:
-      return accessErrorResponse(result.status, "project");
+      return itemRefusal("Project", result);
   }
 }
 
@@ -335,7 +276,7 @@ export async function handleTaskCreate({
     taskId: generateId("tsk"),
     fields: validation.values,
   });
-  return taskWriteResponse(result, "project", 201);
+  return taskWriteResponse(result, "Project", 201);
 }
 
 /** PATCH /api/tasks/:taskId */
@@ -358,7 +299,7 @@ export async function handleTaskUpdate({
     taskId: params.taskId,
     fields: validation.values,
   });
-  return taskWriteResponse(result, "task", 200);
+  return taskWriteResponse(result, "Task", 200);
 }
 
 /** DELETE /api/tasks/:taskId */
@@ -371,14 +312,9 @@ export async function handleTaskDelete({
     actingUserId: auth.identity.user.id,
     taskId: params.taskId,
   });
-  switch (result.status) {
-    case "ok": {
-      const body: DeleteTaskResponse = { taskId: result.taskId, project: result.project };
-      return jsonResponse(body);
-    }
-    case "rate_limited":
-      return throttledResponse(result.retryAfterSeconds);
-    default:
-      return accessErrorResponse(result.status, "task");
+  if (result.status !== "ok") {
+    return itemRefusal("Task", result);
   }
+  const body: DeleteTaskResponse = { taskId: result.taskId, project: result.project };
+  return jsonResponse(body);
 }

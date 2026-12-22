@@ -2,7 +2,6 @@
  * Channel Note routes.
  */
 import {
-  MAX_NOTES_PER_CHANNEL,
   MAX_NOTE_SAVE_BYTES,
   NOTE_FORMAT,
   encodeUpdate,
@@ -15,39 +14,17 @@ import {
 } from "../../shared/notes";
 import { isYjsUpdate } from "../domain/notes";
 import {
-  activeMembershipRequiredResponse,
-  channelMemberRequiredResponse,
-  conversationAccessErrorResponse,
   errorResponse,
   jsonResponse,
-  rateLimitedResponse,
   readJsonObject,
   validationErrorResponse,
   type ApiAuthContext,
 } from "../http";
 import { generateId } from "../security/tokens";
+import { channelRefusal, itemRefusal } from "./channel-content";
 
 type NoteParams = ApiAuthContext<{ readonly noteId: string }>;
 type ChannelParams = ApiAuthContext<{ readonly channelId: string }>;
-
-/**
- * Access failures for a Note ID. One in a private Channel the caller
- * cannot see answers exactly like one that does not exist.
- */
-function accessErrorResponse(status: "forbidden" | "not_found" | "member_required"): Response {
-  switch (status) {
-    case "forbidden":
-      return activeMembershipRequiredResponse();
-    case "member_required":
-      return channelMemberRequiredResponse();
-    case "not_found":
-      return errorResponse(404, "note_not_found", "Note not found.");
-  }
-}
-
-function throttledResponse(retryAfterSeconds: number): Response {
-  return rateLimitedResponse(retryAfterSeconds, "Too many Note changes. Try again shortly.");
-}
 
 /** GET /api/channels/:channelId/notes */
 export async function handleNotesList({
@@ -60,9 +37,9 @@ export async function handleNotesList({
     conversationId: params.channelId,
   });
   if (result.status !== "ok") {
-    return conversationAccessErrorResponse(result.status);
+    return channelRefusal("Note", result);
   }
-  const body: NoteListResponse = { notes: result.notes };
+  const body: NoteListResponse = { notes: result.items };
   return jsonResponse(body);
 }
 
@@ -87,22 +64,11 @@ export async function handleNoteCreate({
     noteId: generateId("not"),
     name: validation.values.name,
   });
-  switch (result.status) {
-    case "ok": {
-      const responseBody: NoteResponse = { note: result.note };
-      return jsonResponse(responseBody, { status: 201 });
-    }
-    case "limit_reached":
-      return errorResponse(
-        422,
-        "note_limit_reached",
-        `A Channel can have at most ${MAX_NOTES_PER_CHANNEL} Notes.`,
-      );
-    case "rate_limited":
-      return throttledResponse(result.retryAfterSeconds);
-    default:
-      return conversationAccessErrorResponse(result.status);
+  if (result.status !== "ok") {
+    return channelRefusal("Note", result);
   }
+  const responseBody: NoteResponse = { note: result.item };
+  return jsonResponse(responseBody, { status: 201 });
 }
 
 /** GET /api/notes/:noteId, with an optional `?since=<version>`. */
@@ -123,10 +89,10 @@ export async function handleNoteGet({
     since,
   });
   if (result.status !== "ok") {
-    return accessErrorResponse(result.status);
+    return itemRefusal("Note", result);
   }
   const body: NoteDetailResponse = {
-    note: result.note,
+    note: result.item,
     format: NOTE_FORMAT,
     updates: result.updates.map(encodeUpdate),
   };
@@ -153,16 +119,11 @@ export async function handleNoteRename({
     noteId: params.noteId,
     name: validation.values.name,
   });
-  switch (result.status) {
-    case "ok": {
-      const responseBody: NoteResponse = { note: result.note };
-      return jsonResponse(responseBody);
-    }
-    case "rate_limited":
-      return throttledResponse(result.retryAfterSeconds);
-    default:
-      return accessErrorResponse(result.status);
+  if (result.status !== "ok") {
+    return itemRefusal("Note", result);
   }
+  const responseBody: NoteResponse = { note: result.item };
+  return jsonResponse(responseBody);
 }
 
 /** DELETE /api/notes/:noteId */
@@ -175,22 +136,11 @@ export async function handleNoteDelete({
     actingUserId: auth.identity.user.id,
     noteId: params.noteId,
   });
-  switch (result.status) {
-    case "ok": {
-      const body: DeleteNoteResponse = { noteId: result.noteId };
-      return jsonResponse(body);
-    }
-    case "not_allowed":
-      return errorResponse(
-        403,
-        "note_delete_forbidden",
-        "Only the Member who created this Note, or an Admin in a public Channel, can delete it.",
-      );
-    case "rate_limited":
-      return throttledResponse(result.retryAfterSeconds);
-    default:
-      return accessErrorResponse(result.status);
+  if (result.status !== "ok") {
+    return itemRefusal("Note", result);
   }
+  const body: DeleteNoteResponse = { noteId: result.item.id };
+  return jsonResponse(body);
 }
 
 /** POST /api/notes/:noteId/updates */
@@ -222,14 +172,12 @@ export async function handleNoteSave({
   });
   switch (result.status) {
     case "ok": {
-      const responseBody: NoteResponse = { note: result.note };
+      const responseBody: NoteResponse = { note: result.item };
       return jsonResponse(responseBody);
     }
     case "too_large":
       return errorResponse(422, "note_full", "This Note is full. Remove some text or start another.");
-    case "rate_limited":
-      return throttledResponse(result.retryAfterSeconds);
     default:
-      return accessErrorResponse(result.status);
+      return itemRefusal("Note", result);
   }
 }

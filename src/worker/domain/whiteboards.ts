@@ -1,12 +1,9 @@
 /**
  * Channel Whiteboards against the Workspace DO database.
  *
- * Callers run these functions inside one DO `transactionSync`. Rules enforced:
- * - Channel membership is the only access boundary, for reads and writes
- *   (ADR-0003). An unknown Whiteboard and one in a private Channel the caller
- *   cannot see are indistinguishable (`not_found`).
- * - Any Channel member can create, rename, and draw on Whiteboards. Deleting a
- *   whole one follows `canDeleteFromChannel`.
+ * Callers run these functions inside one DO `transactionSync`. Who may do what,
+ * the write throttle, and the limit per Channel come from `channel-content`.
+ * What is a Whiteboard's own:
  * - Elements are stored one per row, so Members drawing different shapes never
  *   overwrite each other. Two edits of one element settle by `supersedes`.
  * - A deleted element stays as a marker for a day, so that open editors learn
@@ -20,14 +17,23 @@ import {
   type Whiteboard,
 } from "../../shared/whiteboards";
 import type { RateLimitConfig } from "../config";
-import { isActiveMember } from "./auth";
 import {
-  admitWrite,
-  canDeleteFromChannel,
-  checkChannelAccess,
+  admitToContent,
+  createContent,
+  deleteContent,
+  listContent,
+  openContent,
+  readWritten,
+  renameContent,
   toPerson,
   type AccessFailure,
+  type ChannelRefInput,
+  type ContentKind,
+  type CreateContentResult,
+  type DeleteContentResult,
+  type ListContentResult,
   type RateLimited,
+  type WriteContentResult,
 } from "./channel-content";
 import { whiteboardWriteRateLimitBucket } from "./rate-limit";
 import type { DomainSqlStorage } from "./sql-storage";
@@ -74,103 +80,53 @@ function toWhiteboard(row: WhiteboardRow): Whiteboard {
   };
 }
 
-function findWhiteboard(sql: DomainSqlStorage, whiteboardId: string): Whiteboard | null {
-  const row = sql
-    .exec<WhiteboardRow>(`${WHITEBOARD_SELECT} WHERE w.id = ?`, whiteboardId)
-    .toArray()[0];
-  return row === undefined ? null : toWhiteboard(row);
-}
+const WHITEBOARDS: ContentKind<Whiteboard> = {
+  table: "whiteboards",
+  limitPerChannel: MAX_WHITEBOARDS_PER_CHANNEL,
+  writeBucket: whiteboardWriteRateLimitBucket,
+  find(sql, id) {
+    const row = sql.exec<WhiteboardRow>(`${WHITEBOARD_SELECT} WHERE w.id = ?`, id).toArray()[0];
+    return row === undefined ? null : toWhiteboard(row);
+  },
+  list(sql, conversationId) {
+    return sql
+      .exec<WhiteboardRow>(
+        `${WHITEBOARD_SELECT} WHERE w.conversation_id = ? ORDER BY w.created_at, w.id`,
+        conversationId,
+      )
+      .toArray()
+      .map(toWhiteboard);
+  },
+  insert(sql, { id, conversationId, name, actingUserId }, now) {
+    sql.exec(
+      `INSERT INTO whiteboards (
+         id, conversation_id, name, created_by, created_at, updated_at, version,
+         element_count, size
+       ) VALUES (?, ?, ?, ?, ?, ?, 1, 0, 0)`,
+      id,
+      conversationId,
+      name,
+      actingUserId,
+      now,
+      now,
+    );
+  },
+  rename(sql, { id, name }) {
+    sql.exec("UPDATE whiteboards SET name = ?, version = version + 1 WHERE id = ?", name, id);
+  },
+  deleteInside(sql, id) {
+    sql.exec("DELETE FROM whiteboard_elements WHERE whiteboard_id = ?", id);
+  },
+};
 
-function readWhiteboard(sql: DomainSqlStorage, whiteboardId: string): Whiteboard {
-  const whiteboard = findWhiteboard(sql, whiteboardId);
-  if (whiteboard === null) {
-    throw new Error("Whiteboard write did not leave a readable Whiteboard.");
-  }
-  return whiteboard;
-}
-
-export interface ListWhiteboardsInput {
-  actingUserId: string;
-  conversationId: string;
-}
-
-export type ListWhiteboardsResult =
-  | { status: "ok"; whiteboards: Whiteboard[] }
-  | AccessFailure;
+export type ListWhiteboardsInput = ChannelRefInput;
+export type ListWhiteboardsResult = ListContentResult<Whiteboard>;
 
 export function listWhiteboards(
   sql: DomainSqlStorage,
   input: ListWhiteboardsInput,
 ): ListWhiteboardsResult {
-  const access = checkChannelAccess(sql, input.conversationId, input.actingUserId);
-  if (access.status !== "allowed") {
-    return access;
-  }
-  const rows = sql
-    .exec<WhiteboardRow>(
-      `${WHITEBOARD_SELECT} WHERE w.conversation_id = ? ORDER BY w.created_at, w.id`,
-      input.conversationId,
-    )
-    .toArray();
-  return { status: "ok", whiteboards: rows.map(toWhiteboard) };
-}
-
-export interface CreateWhiteboardInput {
-  actingUserId: string;
-  conversationId: string;
-  whiteboardId: string;
-  name: string;
-}
-
-export type CreateWhiteboardResult =
-  | { status: "ok"; whiteboard: Whiteboard }
-  | { status: "limit_reached" }
-  | AccessFailure
-  | RateLimited;
-
-export function createWhiteboard(
-  sql: DomainSqlStorage,
-  input: CreateWhiteboardInput,
-  rateLimit: RateLimitConfig,
-  nowMs: number = Date.now(),
-): CreateWhiteboardResult {
-  const refused = admitWrite(
-    sql,
-    input.actingUserId,
-    whiteboardWriteRateLimitBucket,
-    rateLimit,
-    nowMs,
-  );
-  if (refused !== null) {
-    return refused;
-  }
-  const access = checkChannelAccess(sql, input.conversationId, input.actingUserId);
-  if (access.status !== "allowed") {
-    return access;
-  }
-  const { count } = sql
-    .exec<{ count: number }>(
-      "SELECT COUNT(*) AS count FROM whiteboards WHERE conversation_id = ?",
-      input.conversationId,
-    )
-    .one();
-  if (Number(count) >= MAX_WHITEBOARDS_PER_CHANNEL) {
-    return { status: "limit_reached" };
-  }
-  const now = new Date(nowMs).toISOString();
-  sql.exec(
-    `INSERT INTO whiteboards (
-       id, conversation_id, name, created_by, created_at, updated_at, version,
-       element_count, size
-     ) VALUES (?, ?, ?, ?, ?, ?, 1, 0, 0)`,
-    input.whiteboardId,
-    input.conversationId,
-    input.name,
-    input.actingUserId,
-    now,
-    now,
-  );
-  return { status: "ok", whiteboard: readWhiteboard(sql, input.whiteboardId) };
+  return listContent(sql, WHITEBOARDS, input);
 }
 
 export interface WhiteboardRefInput {
@@ -178,31 +134,47 @@ export interface WhiteboardRefInput {
   whiteboardId: string;
 }
 
-type OpenWhiteboard =
-  | { status: "ok"; whiteboard: Whiteboard; visibility: "public" | "private" }
-  | AccessFailure;
-
-function openWhiteboard(sql: DomainSqlStorage, input: WhiteboardRefInput): OpenWhiteboard {
-  const whiteboard = findWhiteboard(sql, input.whiteboardId);
-  if (whiteboard === null) {
-    return { status: "not_found" };
-  }
-  const access = checkChannelAccess(sql, whiteboard.conversationId, input.actingUserId);
-  return access.status === "allowed"
-    ? { status: "ok", whiteboard, visibility: access.visibility }
-    : access;
+export interface CreateWhiteboardInput extends WhiteboardRefInput {
+  conversationId: string;
+  name: string;
 }
 
-function admitToWhiteboard(
+export type CreateWhiteboardResult = CreateContentResult<Whiteboard>;
+
+export function createWhiteboard(
+  sql: DomainSqlStorage,
+  input: CreateWhiteboardInput,
+  rateLimit: RateLimitConfig,
+  nowMs: number = Date.now(),
+): CreateWhiteboardResult {
+  return createContent(sql, WHITEBOARDS, { ...input, id: input.whiteboardId }, rateLimit, nowMs);
+}
+
+export interface RenameWhiteboardInput extends WhiteboardRefInput {
+  name: string;
+}
+
+export type RenameWhiteboardResult = WriteContentResult<Whiteboard>;
+
+export function renameWhiteboard(
+  sql: DomainSqlStorage,
+  input: RenameWhiteboardInput,
+  rateLimit: RateLimitConfig,
+  nowMs: number = Date.now(),
+): RenameWhiteboardResult {
+  return renameContent(sql, WHITEBOARDS, { ...input, id: input.whiteboardId }, rateLimit, nowMs);
+}
+
+export type DeleteWhiteboardResult = DeleteContentResult<Whiteboard>;
+
+/** Deletes a Whiteboard with everything drawn on it. */
+export function deleteWhiteboard(
   sql: DomainSqlStorage,
   input: WhiteboardRefInput,
   rateLimit: RateLimitConfig,
-  nowMs: number,
-): OpenWhiteboard | RateLimited {
-  return (
-    admitWrite(sql, input.actingUserId, whiteboardWriteRateLimitBucket, rateLimit, nowMs) ??
-    openWhiteboard(sql, input)
-  );
+  nowMs: number = Date.now(),
+): DeleteWhiteboardResult {
+  return deleteContent(sql, WHITEBOARDS, { ...input, id: input.whiteboardId }, rateLimit, nowMs);
 }
 
 export interface GetWhiteboardInput extends WhiteboardRefInput {
@@ -213,7 +185,7 @@ export interface GetWhiteboardInput extends WhiteboardRefInput {
 export type GetWhiteboardResult =
   | {
       status: "ok";
-      whiteboard: Whiteboard;
+      item: Whiteboard;
       /** One JSON document per element. */
       elements: string[];
     }
@@ -223,84 +195,27 @@ export function getWhiteboard(
   sql: DomainSqlStorage,
   input: GetWhiteboardInput,
 ): GetWhiteboardResult {
-  if (!isActiveMember(sql, input.actingUserId)) {
-    return { status: "forbidden" };
-  }
-  const open = openWhiteboard(sql, input);
+  const { actingUserId, whiteboardId, since } = input;
+  const open = openContent(sql, WHITEBOARDS, { actingUserId, id: whiteboardId });
   if (open.status !== "ok") {
     return open;
   }
   const rows =
-    input.since === null
+    since === null
       ? sql.exec<{ json: string }>(
           "SELECT json FROM whiteboard_elements WHERE whiteboard_id = ? AND deleted_at IS NULL",
-          input.whiteboardId,
+          whiteboardId,
         )
       : sql.exec<{ json: string }>(
           "SELECT json FROM whiteboard_elements WHERE whiteboard_id = ? AND revision > ?",
-          input.whiteboardId,
-          input.since,
+          whiteboardId,
+          since,
         );
   return {
     status: "ok",
-    whiteboard: open.whiteboard,
+    item: open.item,
     elements: rows.toArray().map((row) => row.json),
   };
-}
-
-export interface RenameWhiteboardInput extends WhiteboardRefInput {
-  name: string;
-}
-
-export type RenameWhiteboardResult =
-  | { status: "ok"; whiteboard: Whiteboard }
-  | AccessFailure
-  | RateLimited;
-
-export function renameWhiteboard(
-  sql: DomainSqlStorage,
-  input: RenameWhiteboardInput,
-  rateLimit: RateLimitConfig,
-  nowMs: number = Date.now(),
-): RenameWhiteboardResult {
-  const open = admitToWhiteboard(sql, input, rateLimit, nowMs);
-  if (open.status !== "ok") {
-    return open;
-  }
-  sql.exec(
-    "UPDATE whiteboards SET name = ?, version = version + 1 WHERE id = ?",
-    input.name,
-    input.whiteboardId,
-  );
-  return { status: "ok", whiteboard: readWhiteboard(sql, input.whiteboardId) };
-}
-
-export type DeleteWhiteboardResult =
-  | { status: "ok"; whiteboardId: string; conversationId: string }
-  | { status: "not_allowed" }
-  | AccessFailure
-  | RateLimited;
-
-/** Deletes a Whiteboard with everything drawn on it. */
-export function deleteWhiteboard(
-  sql: DomainSqlStorage,
-  input: WhiteboardRefInput,
-  rateLimit: RateLimitConfig,
-  nowMs: number = Date.now(),
-): DeleteWhiteboardResult {
-  const open = admitToWhiteboard(sql, input, rateLimit, nowMs);
-  if (open.status !== "ok") {
-    return open;
-  }
-  const { conversationId, createdBy } = open.whiteboard;
-  if (
-    !canDeleteFromChannel(sql, open.visibility, conversationId, createdBy.id, input.actingUserId)
-  ) {
-    return { status: "not_allowed" };
-  }
-  sql.exec("DELETE FROM whiteboard_elements WHERE whiteboard_id = ?", input.whiteboardId);
-  sql.exec("DELETE FROM whiteboards WHERE id = ?", input.whiteboardId);
-  return { status: "ok", whiteboardId: input.whiteboardId, conversationId };
 }
 
 /** One element as it is stored: the fields the server needs, and its full JSON. */
@@ -319,7 +234,7 @@ export interface SaveElementsInput extends WhiteboardRefInput {
 export type SaveElementsResult =
   | {
       status: "ok";
-      whiteboard: Whiteboard;
+      item: Whiteboard;
       /** Whether any sent element was stored. */
       changed: boolean;
       /** Stored JSON of each sent element that lost to an edit already saved. */
@@ -366,11 +281,17 @@ export function saveElements(
   rateLimit: RateLimitConfig,
   nowMs: number = Date.now(),
 ): SaveElementsResult {
-  const open = admitToWhiteboard(sql, input, rateLimit, nowMs);
+  const { actingUserId, whiteboardId } = input;
+  const open = admitToContent(
+    sql,
+    WHITEBOARDS,
+    { actingUserId, id: whiteboardId },
+    rateLimit,
+    nowMs,
+  );
   if (open.status !== "ok") {
     return open;
   }
-  const { whiteboardId } = input;
   purgeDeletedElements(sql, whiteboardId, nowMs);
 
   // Decide everything first: a refused save must leave nothing half written.
@@ -406,12 +327,7 @@ export function saveElements(
   }
 
   if (accepted.length === 0) {
-    return {
-      status: "ok",
-      whiteboard: open.whiteboard,
-      changed: false,
-      newer,
-    };
+    return { status: "ok", item: open.item, changed: false, newer };
   }
 
   const totals = sql
@@ -443,7 +359,7 @@ export function saveElements(
     sizeChange,
     whiteboardId,
   );
-  const whiteboard = readWhiteboard(sql, whiteboardId);
+  const whiteboard = readWritten(sql, WHITEBOARDS, whiteboardId);
   for (const element of accepted) {
     sql.exec(
       `INSERT INTO whiteboard_elements (
@@ -463,5 +379,5 @@ export function saveElements(
       element.json,
     );
   }
-  return { status: "ok", whiteboard, changed: true, newer };
+  return { status: "ok", item: whiteboard, changed: true, newer };
 }

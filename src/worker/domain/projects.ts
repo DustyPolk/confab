@@ -1,19 +1,14 @@
 /**
  * Channel Projects and Tasks against the Workspace DO database.
  *
- * Callers run these functions inside one DO `transactionSync`. Rules enforced:
- * - Channel membership is the only access boundary, for reads and writes
- *   (ADR-0003). Admins get no override on private Channels, and a DM has no
- *   Projects, so it answers `not_found`.
- * - An unknown Project or Task and one in a private Channel the caller cannot
- *   see are indistinguishable (`not_found`).
- * - Any Channel member can create and rename Projects and create, change, and
- *   delete Tasks. Deleting a whole Project is limited to its creator, to an
- *   Admin in a public Channel, or to any member once the creator has left.
+ * Callers run these functions inside one DO `transactionSync`. Who may reach,
+ * change, and delete a Project, and the write throttle, come from
+ * `channel-content`. What is a Project's own:
+ * - Any Channel member can create, change, and delete Tasks. A Task is reached
+ *   by its own ID, and otherwise checked as part of its Project.
  * - Any Channel member can add, change, and delete Charts.
  * - A Task can be assigned only to a current Channel member. An assignee who
  *   leaves later stays on the Task until someone changes it.
- * - Mutations are throttled per Member through the `projectWrite` policy.
  */
 import {
   MAX_PROJECTS_PER_CHANNEL,
@@ -32,14 +27,16 @@ import {
   type ProjectChart,
 } from "../../shared/project-charts";
 import type { RateLimitConfig } from "../config";
-import { isActiveMember } from "./auth";
 import {
-  admitWrite,
-  canDeleteFromChannel,
+  admitToChannel,
+  admitToContent,
+  canDelete,
   checkChannelAccess,
   isChannelMember,
+  openContent,
   toPerson,
   type AccessFailure,
+  type ContentAccess,
   type RateLimited,
 } from "./channel-content";
 import { projectWriteRateLimitBucket } from "./rate-limit";
@@ -194,6 +191,23 @@ function readTask(sql: DomainSqlStorage, taskId: string): Task {
   return task;
 }
 
+const PROJECTS: ContentAccess<Project> = {
+  writeBucket: projectWriteRateLimitBucket,
+  find: findProject,
+};
+
+/** Tasks by their own ID, each with the Project it belongs to. */
+const TASKS: ContentAccess<{ conversationId: string; task: Task; project: Project }> = {
+  writeBucket: projectWriteRateLimitBucket,
+  find(sql, id) {
+    const task = findTask(sql, id);
+    const project = task === null ? null : findProject(sql, task.projectId);
+    return task === null || project === null
+      ? null
+      : { conversationId: project.conversationId, task, project };
+  },
+};
+
 function touchProject(sql: DomainSqlStorage, projectId: string): void {
   sql.exec("UPDATE projects SET version = version + 1 WHERE id = ?", projectId);
 }
@@ -241,11 +255,7 @@ export function createProject(
   rateLimit: RateLimitConfig,
   nowMs: number = Date.now(),
 ): CreateProjectResult {
-  const refused = admitWrite(sql, input.actingUserId, projectWriteRateLimitBucket, rateLimit, nowMs);
-  if (refused !== null) {
-    return refused;
-  }
-  const access = checkChannelAccess(sql, input.conversationId, input.actingUserId);
+  const access = admitToChannel(sql, PROJECTS, input, rateLimit, nowMs);
   if (access.status !== "allowed") {
     return access;
   }
@@ -278,24 +288,18 @@ export interface ProjectRefInput {
 export type GetProjectResult = { status: "ok"; project: Project; tasks: Task[] } | AccessFailure;
 
 export function getProject(sql: DomainSqlStorage, input: ProjectRefInput): GetProjectResult {
-  if (!isActiveMember(sql, input.actingUserId)) {
-    return { status: "forbidden" };
-  }
-  const project = findProject(sql, input.projectId);
-  if (project === null) {
-    return { status: "not_found" };
-  }
-  const access = checkChannelAccess(sql, project.conversationId, input.actingUserId);
-  if (access.status !== "allowed") {
-    return access;
+  const { actingUserId, projectId } = input;
+  const open = openContent(sql, PROJECTS, { actingUserId, id: projectId });
+  if (open.status !== "ok") {
+    return open;
   }
   const rows = sql
     .exec<TaskRow>(
       `${TASK_SELECT} WHERE t.project_id = ?`,
-      input.projectId,
+      projectId,
     )
     .toArray();
-  return { status: "ok", project, tasks: rows.map(toTask).sort(compareTasks) };
+  return { status: "ok", project: open.item, tasks: rows.map(toTask).sort(compareTasks) };
 }
 
 export interface RenameProjectInput extends ProjectRefInput {
@@ -313,24 +317,17 @@ export function renameProject(
   rateLimit: RateLimitConfig,
   nowMs: number = Date.now(),
 ): RenameProjectResult {
-  const refused = admitWrite(sql, input.actingUserId, projectWriteRateLimitBucket, rateLimit, nowMs);
-  if (refused !== null) {
-    return refused;
-  }
-  const project = findProject(sql, input.projectId);
-  if (project === null) {
-    return { status: "not_found" };
-  }
-  const access = checkChannelAccess(sql, project.conversationId, input.actingUserId);
-  if (access.status !== "allowed") {
-    return access;
+  const { actingUserId, projectId } = input;
+  const open = admitToContent(sql, PROJECTS, { actingUserId, id: projectId }, rateLimit, nowMs);
+  if (open.status !== "ok") {
+    return open;
   }
   sql.exec(
     "UPDATE projects SET name = ?, version = version + 1 WHERE id = ?",
     input.name,
-    input.projectId,
+    projectId,
   );
-  return { status: "ok", project: readProject(sql, input.projectId) };
+  return { status: "ok", project: readProject(sql, projectId) };
 }
 
 /** `add` appends a Chart, `update` replaces its settings, and `remove` deletes it. */
@@ -355,18 +352,12 @@ export function changeChart(
   rateLimit: RateLimitConfig,
   nowMs: number = Date.now(),
 ): ChangeChartResult {
-  const refused = admitWrite(sql, input.actingUserId, projectWriteRateLimitBucket, rateLimit, nowMs);
-  if (refused !== null) {
-    return refused;
+  const { actingUserId, projectId } = input;
+  const open = admitToContent(sql, PROJECTS, { actingUserId, id: projectId }, rateLimit, nowMs);
+  if (open.status !== "ok") {
+    return open;
   }
-  const project = findProject(sql, input.projectId);
-  if (project === null) {
-    return { status: "not_found" };
-  }
-  const access = checkChannelAccess(sql, project.conversationId, input.actingUserId);
-  if (access.status !== "allowed") {
-    return access;
-  }
+  const project = open.item;
   const { change } = input;
   let { charts } = project;
   if (change.kind === "add") {
@@ -386,9 +377,9 @@ export function changeChart(
   sql.exec(
     "UPDATE projects SET charts = ?, version = version + 1 WHERE id = ?",
     JSON.stringify(charts),
-    input.projectId,
+    projectId,
   );
-  return { status: "ok", project: readProject(sql, input.projectId) };
+  return { status: "ok", project: readProject(sql, projectId) };
 }
 
 export type DeleteProjectResult =
@@ -404,25 +395,17 @@ export function deleteProject(
   rateLimit: RateLimitConfig,
   nowMs: number = Date.now(),
 ): DeleteProjectResult {
-  const refused = admitWrite(sql, input.actingUserId, projectWriteRateLimitBucket, rateLimit, nowMs);
-  if (refused !== null) {
-    return refused;
+  const { actingUserId, projectId } = input;
+  const open = admitToContent(sql, PROJECTS, { actingUserId, id: projectId }, rateLimit, nowMs);
+  if (open.status !== "ok") {
+    return open;
   }
-  const project = findProject(sql, input.projectId);
-  if (project === null) {
-    return { status: "not_found" };
-  }
-  const { conversationId, createdBy } = project;
-  const access = checkChannelAccess(sql, conversationId, input.actingUserId);
-  if (access.status !== "allowed") {
-    return access;
-  }
-  if (!canDeleteFromChannel(sql, access.visibility, conversationId, createdBy.id, input.actingUserId)) {
+  if (!canDelete(sql, open, actingUserId)) {
     return { status: "not_allowed" };
   }
-  sql.exec("DELETE FROM tasks WHERE project_id = ?", input.projectId);
-  sql.exec("DELETE FROM projects WHERE id = ?", input.projectId);
-  return { status: "ok", projectId: input.projectId, conversationId };
+  sql.exec("DELETE FROM tasks WHERE project_id = ?", projectId);
+  sql.exec("DELETE FROM projects WHERE id = ?", projectId);
+  return { status: "ok", projectId, conversationId: open.item.conversationId };
 }
 
 /** The end of one status column. */
@@ -462,18 +445,12 @@ export function createTask(
   rateLimit: RateLimitConfig,
   nowMs: number = Date.now(),
 ): TaskWriteResult {
-  const refused = admitWrite(sql, input.actingUserId, projectWriteRateLimitBucket, rateLimit, nowMs);
-  if (refused !== null) {
-    return refused;
+  const { actingUserId, projectId } = input;
+  const open = admitToContent(sql, PROJECTS, { actingUserId, id: projectId }, rateLimit, nowMs);
+  if (open.status !== "ok") {
+    return open;
   }
-  const project = findProject(sql, input.projectId);
-  if (project === null) {
-    return { status: "not_found" };
-  }
-  const access = checkChannelAccess(sql, project.conversationId, input.actingUserId);
-  if (access.status !== "allowed") {
-    return access;
-  }
+  const project = open.item;
   if (project.taskCount >= MAX_TASKS_PER_PROJECT) {
     return { status: "limit_reached" };
   }
@@ -490,24 +467,24 @@ export function createTask(
        position, created_by, created_at, updated_at, completed_at, version
      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
     input.taskId,
-    input.projectId,
+    projectId,
     fields.title,
     fields.description ?? "",
     status,
     fields.priority ?? "none",
     assigneeId,
     fields.dueDate ?? null,
-    appendPosition(sql, input.projectId, status),
-    input.actingUserId,
+    appendPosition(sql, projectId, status),
+    actingUserId,
     now,
     now,
     status === "done" ? now : null,
   );
-  touchProject(sql, input.projectId);
+  touchProject(sql, projectId);
   return {
     status: "ok",
     task: readTask(sql, input.taskId),
-    project: readProject(sql, input.projectId),
+    project: readProject(sql, projectId),
     renumbered: [],
   };
 }
@@ -581,19 +558,12 @@ export function updateTask(
   rateLimit: RateLimitConfig,
   nowMs: number = Date.now(),
 ): TaskWriteResult {
-  const refused = admitWrite(sql, input.actingUserId, projectWriteRateLimitBucket, rateLimit, nowMs);
-  if (refused !== null) {
-    return refused;
+  const { actingUserId, taskId } = input;
+  const open = admitToContent(sql, TASKS, { actingUserId, id: taskId }, rateLimit, nowMs);
+  if (open.status !== "ok") {
+    return open;
   }
-  const task = findTask(sql, input.taskId);
-  const project = task === null ? null : findProject(sql, task.projectId);
-  if (task === null || project === null) {
-    return { status: "not_found" };
-  }
-  const access = checkChannelAccess(sql, project.conversationId, input.actingUserId);
-  if (access.status !== "allowed") {
-    return access;
-  }
+  const { task, project } = open.item;
 
   const { fields } = input;
   const currentAssigneeId = task.assignee?.id ?? null;
@@ -655,19 +625,12 @@ export function deleteTask(
   rateLimit: RateLimitConfig,
   nowMs: number = Date.now(),
 ): DeleteTaskResult {
-  const refused = admitWrite(sql, input.actingUserId, projectWriteRateLimitBucket, rateLimit, nowMs);
-  if (refused !== null) {
-    return refused;
+  const { actingUserId, taskId } = input;
+  const open = admitToContent(sql, TASKS, { actingUserId, id: taskId }, rateLimit, nowMs);
+  if (open.status !== "ok") {
+    return open;
   }
-  const task = findTask(sql, input.taskId);
-  const project = task === null ? null : findProject(sql, task.projectId);
-  if (task === null || project === null) {
-    return { status: "not_found" };
-  }
-  const access = checkChannelAccess(sql, project.conversationId, input.actingUserId);
-  if (access.status !== "allowed") {
-    return access;
-  }
+  const { task, project } = open.item;
   sql.exec("DELETE FROM tasks WHERE id = ?", task.id);
   touchProject(sql, project.id);
   return { status: "ok", taskId: task.id, project: readProject(sql, project.id) };

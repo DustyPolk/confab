@@ -1,28 +1,33 @@
 /**
  * Channel Notes against the Workspace DO database.
  *
- * Callers run these functions inside one DO `transactionSync`. Rules enforced:
- * - Channel membership is the only access boundary, for reads and writes
- *   (ADR-0003). An unknown Note and one in a private Channel the caller cannot
- *   see are indistinguishable (`not_found`).
- * - Any Channel member can create, rename, and write in Notes. Deleting a whole
- *   one follows `canDeleteFromChannel`.
- * - Every save is kept as its own Yjs update, so nothing is ever overwritten.
- *   Now and then the updates of a Note are merged into one, which also drops
- *   text that was deleted.
+ * Callers run these functions inside one DO `transactionSync`. Who may do what,
+ * the write throttle, and the limit per Channel come from `channel-content`.
+ *
+ * Every save is kept as its own Yjs update, so nothing is ever overwritten. Now
+ * and then the updates of a Note are merged into one, which also drops text that
+ * was deleted.
  */
 import * as Y from "yjs";
 
 import { MAX_NOTES_PER_CHANNEL, MAX_NOTE_SIZE, type Note } from "../../shared/notes";
 import type { RateLimitConfig } from "../config";
-import { isActiveMember } from "./auth";
 import {
-  admitWrite,
-  canDeleteFromChannel,
-  checkChannelAccess,
+  admitToContent,
+  createContent,
+  deleteContent,
+  listContent,
+  openContent,
+  readWritten,
+  renameContent,
   toPerson,
   type AccessFailure,
-  type RateLimited,
+  type ChannelRefInput,
+  type ContentKind,
+  type CreateContentResult,
+  type DeleteContentResult,
+  type ListContentResult,
+  type WriteContentResult,
 } from "./channel-content";
 import { noteWriteRateLimitBucket } from "./rate-limit";
 import type { DomainSqlStorage } from "./sql-storage";
@@ -84,18 +89,51 @@ function toNote(row: NoteRow): Note {
   };
 }
 
-function findNote(sql: DomainSqlStorage, noteId: string): Note | null {
-  const row = sql.exec<NoteRow>(`${NOTE_SELECT} WHERE n.id = ?`, noteId).toArray()[0];
-  return row === undefined ? null : toNote(row);
-}
-
-function readNote(sql: DomainSqlStorage, noteId: string): Note {
-  const note = findNote(sql, noteId);
-  if (note === null) {
-    throw new Error("Note write did not leave a readable Note.");
-  }
-  return note;
-}
+const NOTES: ContentKind<Note> = {
+  table: "notes",
+  limitPerChannel: MAX_NOTES_PER_CHANNEL,
+  writeBucket: noteWriteRateLimitBucket,
+  find(sql, id) {
+    const row = sql.exec<NoteRow>(`${NOTE_SELECT} WHERE n.id = ?`, id).toArray()[0];
+    return row === undefined ? null : toNote(row);
+  },
+  list(sql, conversationId) {
+    return sql
+      .exec<NoteRow>(
+        `${NOTE_SELECT} WHERE n.conversation_id = ? ORDER BY n.created_at, n.id`,
+        conversationId,
+      )
+      .toArray()
+      .map(toNote);
+  },
+  insert(sql, { id, conversationId, name, actingUserId }, now) {
+    sql.exec(
+      `INSERT INTO notes (
+         id, conversation_id, name, created_by, created_at, updated_by, updated_at, version
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, 1)`,
+      id,
+      conversationId,
+      name,
+      actingUserId,
+      now,
+      actingUserId,
+      now,
+    );
+  },
+  rename(sql, { id, name, actingUserId }, now) {
+    sql.exec(
+      `UPDATE notes SET name = ?, version = version + 1, updated_by = ?, updated_at = ?
+        WHERE id = ?`,
+      name,
+      actingUserId,
+      now,
+      id,
+    );
+  },
+  deleteInside(sql, id) {
+    sql.exec("DELETE FROM note_updates WHERE note_id = ?", id);
+  },
+};
 
 /** Whether `update` is a well-formed Yjs update that changes something. */
 export function isYjsUpdate(update: Uint8Array): boolean {
@@ -132,77 +170,11 @@ function readUpdates(sql: DomainSqlStorage, noteId: string, since: number): Uint
     .map((row) => new Uint8Array(row.data));
 }
 
-export interface ListNotesInput {
-  actingUserId: string;
-  conversationId: string;
-}
-
-export type ListNotesResult = { status: "ok"; notes: Note[] } | AccessFailure;
+export type ListNotesInput = ChannelRefInput;
+export type ListNotesResult = ListContentResult<Note>;
 
 export function listNotes(sql: DomainSqlStorage, input: ListNotesInput): ListNotesResult {
-  const access = checkChannelAccess(sql, input.conversationId, input.actingUserId);
-  if (access.status !== "allowed") {
-    return access;
-  }
-  const rows = sql
-    .exec<NoteRow>(
-      `${NOTE_SELECT} WHERE n.conversation_id = ? ORDER BY n.created_at, n.id`,
-      input.conversationId,
-    )
-    .toArray();
-  return { status: "ok", notes: rows.map(toNote) };
-}
-
-export interface CreateNoteInput {
-  actingUserId: string;
-  conversationId: string;
-  noteId: string;
-  name: string;
-}
-
-export type CreateNoteResult =
-  | { status: "ok"; note: Note }
-  | { status: "limit_reached" }
-  | AccessFailure
-  | RateLimited;
-
-export function createNote(
-  sql: DomainSqlStorage,
-  input: CreateNoteInput,
-  rateLimit: RateLimitConfig,
-  nowMs: number = Date.now(),
-): CreateNoteResult {
-  const refused = admitWrite(sql, input.actingUserId, noteWriteRateLimitBucket, rateLimit, nowMs);
-  if (refused !== null) {
-    return refused;
-  }
-  const access = checkChannelAccess(sql, input.conversationId, input.actingUserId);
-  if (access.status !== "allowed") {
-    return access;
-  }
-  const { count } = sql
-    .exec<{ count: number }>(
-      "SELECT COUNT(*) AS count FROM notes WHERE conversation_id = ?",
-      input.conversationId,
-    )
-    .one();
-  if (Number(count) >= MAX_NOTES_PER_CHANNEL) {
-    return { status: "limit_reached" };
-  }
-  const now = new Date(nowMs).toISOString();
-  sql.exec(
-    `INSERT INTO notes (
-       id, conversation_id, name, created_by, created_at, updated_by, updated_at, version
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, 1)`,
-    input.noteId,
-    input.conversationId,
-    input.name,
-    input.actingUserId,
-    now,
-    input.actingUserId,
-    now,
-  );
-  return { status: "ok", note: readNote(sql, input.noteId) };
+  return listContent(sql, NOTES, input);
 }
 
 export interface NoteRefInput {
@@ -210,68 +182,27 @@ export interface NoteRefInput {
   noteId: string;
 }
 
-type OpenNote =
-  | { status: "ok"; note: Note; visibility: "public" | "private" }
-  | AccessFailure;
-
-function openNote(sql: DomainSqlStorage, input: NoteRefInput): OpenNote {
-  const note = findNote(sql, input.noteId);
-  if (note === null) {
-    return { status: "not_found" };
-  }
-  const access = checkChannelAccess(sql, note.conversationId, input.actingUserId);
-  return access.status === "allowed"
-    ? { status: "ok", note, visibility: access.visibility }
-    : access;
+export interface CreateNoteInput extends NoteRefInput {
+  conversationId: string;
+  name: string;
 }
 
-function admitToNote(
+export type CreateNoteResult = CreateContentResult<Note>;
+
+export function createNote(
   sql: DomainSqlStorage,
-  input: NoteRefInput,
+  input: CreateNoteInput,
   rateLimit: RateLimitConfig,
-  nowMs: number,
-): OpenNote | RateLimited {
-  return (
-    admitWrite(sql, input.actingUserId, noteWriteRateLimitBucket, rateLimit, nowMs) ??
-    openNote(sql, input)
-  );
-}
-
-export interface GetNoteInput extends NoteRefInput {
-  /** Return only what was stored after this version. 0 returns everything. */
-  since: number;
-}
-
-export type GetNoteResult =
-  | { status: "ok"; note: Note; updates: Uint8Array[] }
-  | AccessFailure;
-
-export function getNote(sql: DomainSqlStorage, input: GetNoteInput): GetNoteResult {
-  if (!isActiveMember(sql, input.actingUserId)) {
-    return { status: "forbidden" };
-  }
-  const open = openNote(sql, input);
-  return open.status === "ok"
-    ? { status: "ok", note: open.note, updates: readUpdates(sql, input.noteId, input.since) }
-    : open;
-}
-
-/** Counts one more change by this Member, and returns the Note after it. */
-function touchNote(sql: DomainSqlStorage, input: NoteRefInput, nowMs: number): Note {
-  sql.exec(
-    "UPDATE notes SET version = version + 1, updated_by = ?, updated_at = ? WHERE id = ?",
-    input.actingUserId,
-    new Date(nowMs).toISOString(),
-    input.noteId,
-  );
-  return readNote(sql, input.noteId);
+  nowMs: number = Date.now(),
+): CreateNoteResult {
+  return createContent(sql, NOTES, { ...input, id: input.noteId }, rateLimit, nowMs);
 }
 
 export interface RenameNoteInput extends NoteRefInput {
   name: string;
 }
 
-export type RenameNoteResult = { status: "ok"; note: Note } | AccessFailure | RateLimited;
+export type RenameNoteResult = WriteContentResult<Note>;
 
 export function renameNote(
   sql: DomainSqlStorage,
@@ -279,40 +210,33 @@ export function renameNote(
   rateLimit: RateLimitConfig,
   nowMs: number = Date.now(),
 ): RenameNoteResult {
-  const open = admitToNote(sql, input, rateLimit, nowMs);
-  if (open.status !== "ok") {
-    return open;
-  }
-  sql.exec("UPDATE notes SET name = ? WHERE id = ?", input.name, input.noteId);
-  return { status: "ok", note: touchNote(sql, input, nowMs) };
+  return renameContent(sql, NOTES, { ...input, id: input.noteId }, rateLimit, nowMs);
 }
 
-export type DeleteNoteResult =
-  | { status: "ok"; noteId: string; conversationId: string }
-  | { status: "not_allowed" }
-  | AccessFailure
-  | RateLimited;
+export type DeleteNoteResult = DeleteContentResult<Note>;
 
-/** Deletes a Note with its text. */
 export function deleteNote(
   sql: DomainSqlStorage,
   input: NoteRefInput,
   rateLimit: RateLimitConfig,
   nowMs: number = Date.now(),
 ): DeleteNoteResult {
-  const open = admitToNote(sql, input, rateLimit, nowMs);
-  if (open.status !== "ok") {
-    return open;
-  }
-  const { conversationId, createdBy } = open.note;
-  if (
-    !canDeleteFromChannel(sql, open.visibility, conversationId, createdBy.id, input.actingUserId)
-  ) {
-    return { status: "not_allowed" };
-  }
-  sql.exec("DELETE FROM note_updates WHERE note_id = ?", input.noteId);
-  sql.exec("DELETE FROM notes WHERE id = ?", input.noteId);
-  return { status: "ok", noteId: input.noteId, conversationId };
+  return deleteContent(sql, NOTES, { ...input, id: input.noteId }, rateLimit, nowMs);
+}
+
+export interface GetNoteInput extends NoteRefInput {
+  /** Return only what was stored after this version. 0 returns everything. */
+  since: number;
+}
+
+export type GetNoteResult = { status: "ok"; item: Note; updates: Uint8Array[] } | AccessFailure;
+
+export function getNote(sql: DomainSqlStorage, input: GetNoteInput): GetNoteResult {
+  const { actingUserId, noteId, since } = input;
+  const open = openContent(sql, NOTES, { actingUserId, id: noteId });
+  return open.status === "ok"
+    ? { status: "ok", item: open.item, updates: readUpdates(sql, noteId, since) }
+    : open;
 }
 
 export interface SaveNoteInput extends NoteRefInput {
@@ -320,11 +244,7 @@ export interface SaveNoteInput extends NoteRefInput {
   update: Uint8Array;
 }
 
-export type SaveNoteResult =
-  | { status: "ok"; note: Note }
-  | { status: "too_large" }
-  | AccessFailure
-  | RateLimited;
+export type SaveNoteResult = WriteContentResult<Note> | { status: "too_large" };
 
 export function saveNote(
   sql: DomainSqlStorage,
@@ -332,11 +252,11 @@ export function saveNote(
   rateLimit: RateLimitConfig,
   nowMs: number = Date.now(),
 ): SaveNoteResult {
-  const open = admitToNote(sql, input, rateLimit, nowMs);
+  const { actingUserId, noteId } = input;
+  const open = admitToContent(sql, NOTES, { actingUserId, id: noteId }, rateLimit, nowMs);
   if (open.status !== "ok") {
     return open;
   }
-  const { noteId } = input;
   const stored = sql
     .exec<{ count: number; size: number }>(
       `SELECT COUNT(*) AS count, COALESCE(SUM(length(data)), 0) AS size
@@ -356,12 +276,18 @@ export function saveNote(
     }
     sql.exec("DELETE FROM note_updates WHERE note_id = ?", noteId);
   }
-  const note = touchNote(sql, input, nowMs);
+  sql.exec(
+    "UPDATE notes SET version = version + 1, updated_by = ?, updated_at = ? WHERE id = ?",
+    actingUserId,
+    new Date(nowMs).toISOString(),
+    noteId,
+  );
+  const note = readWritten(sql, NOTES, noteId);
   sql.exec(
     "INSERT INTO note_updates (note_id, revision, data) VALUES (?, ?, ?)",
     noteId,
     note.version,
     update,
   );
-  return { status: "ok", note };
+  return { status: "ok", item: note };
 }
