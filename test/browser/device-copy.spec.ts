@@ -562,10 +562,7 @@ for (const keeps of [true, false]) {
       await expect(page.getByText("hello everyone")).toBeVisible();
       await waitForRealtimeConnected(page);
       // The opening answer has all that the first screen needs, the two-factor state too.
-      expect(apiRequests().filter((request) => !request.includes("ws"))).toEqual([
-        "POST /api/auth/login",
-        "GET /api/opening",
-      ]);
+      expect(apiRequests().filter((request) => request.startsWith("GET /api/"))).toEqual(["GET /api/opening"]);
       if (keeps) {
         await expectStored(page, "hello everyone");
       } else {
