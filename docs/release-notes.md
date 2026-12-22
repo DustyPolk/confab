@@ -40,7 +40,7 @@ WebSocket event stream, with one SQLite-backed Workspace Durable Object for all 
 workerd's local R2 binding for Attachment bytes, fronted by Caddy for TLS, compression, JSON access
 logs, and active health checks.
 
-## Upgrade notes for the next release
+## Upgrade notes for 0.3.0-beta.1
 
 - A restore by 0.2.0-beta.2 or earlier that was interrupted left `/data/.confab-restore-old` in the
   data volume with no `/data/.confab-restore-phase` next to it (`ls -la /data` in a helper
