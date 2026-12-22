@@ -86,8 +86,10 @@ import {
 import {
   consumeRateLimit,
   hasRateLimitBuckets as hasRateLimitBucketsInTransaction,
+  memberRateLimitBucket,
   messageSendRateLimitBucket,
   pruneExpiredRateLimitBuckets as pruneExpiredRateLimitBucketsInTransaction,
+  type MemberRateLimitPolicyName,
 } from "./domain/rate-limit";
 import {
   beginSetupAttempt as evaluateSetupAttempt,
@@ -326,6 +328,7 @@ import {
   type GetBackupReportResult,
   type ThrottleBackupStatusInput,
 } from "./domain/backup-status";
+import type { RateLimited } from "./domain/channel-content";
 import type { BackupStatusPost } from "../shared/backup-status";
 import {
   beginPasswordResetAccept as beginPasswordResetAcceptInTransaction,
@@ -472,6 +475,9 @@ const SEARCH_INDEX_REBUILD = {
   progressLogMs: 10_000,
 } as const;
 
+/** A counted attempt left a bucket behind, which the maintenance alarm has to prune. */
+const PRUNE_RATE_LIMIT_BUCKETS: WorkspacePostCommitEffects = { maintenance: "ensure_alarm" };
+
 /** Post-commit effects of one Member joining, leaving, being added to, or removed from a Channel. */
 function channelMembershipEffects(
   channelId: string,
@@ -486,6 +492,7 @@ function channelMembershipEffects(
       },
       { kind: "channel-members.updated", channelId },
     ],
+    maintenance: "ensure_alarm",
   };
 }
 
@@ -1240,13 +1247,38 @@ export class Workspace extends DurableObject<Env> {
   }
 
   /**
+   * Counts one attempt against the Member's limit and runs `write` only if it is within it. Call it
+   * inside the write's transaction. It counts before the write looks anything up, so a refusal says
+   * nothing about what exists.
+   */
+  private limited<Result>(
+    sql: SqlStorage,
+    policy: MemberRateLimitPolicyName,
+    userId: string,
+    nowMs: number,
+    write: () => Result,
+  ): Result | RateLimited {
+    const { allowed, retryAfterSeconds } = consumeRateLimit(
+      sql,
+      { bucket: memberRateLimitBucket(policy, userId), ...resolveRateLimit(this.env, policy) },
+      nowMs,
+    );
+    return allowed ? write() : { status: "rate_limited", retryAfterSeconds };
+  }
+
+  /**
    * Removes an active User's custom Avatar so they fall back to generated
    * initials, broadcasts `user.updated` when an Avatar was removed, and
    * awaits cleanup of the removed R2 object key after commit.
    */
-  async removeUserAvatar(input: RemoveUserAvatarInput): Promise<RemoveUserAvatarResult> {
+  async removeUserAvatar(
+    input: RemoveUserAvatarInput,
+  ): Promise<RemoveUserAvatarResult | RateLimited> {
     return this.runner.run(
-      (sql, nowMs) => removeUserAvatarInTransaction(sql, input, nowMs),
+      (sql, nowMs) =>
+        this.limited(sql, "avatarUpload", input.userId, nowMs, () =>
+          removeUserAvatarInTransaction(sql, input, nowMs),
+        ),
       (result) =>
         result.status === "updated" && result.queuedCleanup
           ? {
@@ -1258,7 +1290,7 @@ export class Workspace extends DurableObject<Env> {
               ],
               maintenance: "run_maintenance",
             }
-          : undefined,
+          : PRUNE_RATE_LIMIT_BUCKETS,
     );
   }
 
@@ -1548,9 +1580,12 @@ export class Workspace extends DurableObject<Env> {
    */
   async setConversationNotificationPreference(
     input: SetConversationNotificationPreferenceInput,
-  ): Promise<SetConversationNotificationPreferenceResult> {
+  ): Promise<SetConversationNotificationPreferenceResult | RateLimited> {
     return this.runner.run(
-      (sql, nowMs) => setConversationNotificationPreferenceInTransaction(sql, input, nowMs),
+      (sql, nowMs) =>
+        this.limited(sql, "notificationPreference", input.actingUserId, nowMs, () =>
+          setConversationNotificationPreferenceInTransaction(sql, input, nowMs),
+        ),
       (result) =>
         result.status === "ok"
           ? {
@@ -1562,8 +1597,9 @@ export class Workspace extends DurableObject<Env> {
                   level: result.level,
                 },
               ],
+              maintenance: "ensure_alarm",
             }
-          : undefined,
+          : PRUNE_RATE_LIMIT_BUCKETS,
     );
   }
 
@@ -1583,9 +1619,14 @@ export class Workspace extends DurableObject<Env> {
    * still reports the current state. Only the requesting Member's position can
    * change.
    */
-  async markConversationRead(input: MarkConversationReadInput): Promise<MarkConversationReadResult> {
+  async markConversationRead(
+    input: MarkConversationReadInput,
+  ): Promise<MarkConversationReadResult | RateLimited> {
     return this.runner.run(
-      (sql, nowMs) => markConversationReadInTransaction(sql, input, nowMs),
+      (sql, nowMs) =>
+        this.limited(sql, "readMark", input.actingUserId, nowMs, () =>
+          markConversationReadInTransaction(sql, input, nowMs),
+        ),
       (result) =>
         result.status === "ok"
           ? {
@@ -1601,8 +1642,9 @@ export class Workspace extends DurableObject<Env> {
                   },
                 },
               ],
+              maintenance: "ensure_alarm",
             }
-          : undefined,
+          : PRUNE_RATE_LIMIT_BUCKETS,
     );
   }
 
@@ -1612,9 +1654,12 @@ export class Workspace extends DurableObject<Env> {
    * read-only non-participant state without a write. Only the requesting
    * Member's position can change.
    */
-  async markThreadRead(input: MarkThreadReadInput): Promise<MarkThreadReadResult> {
+  async markThreadRead(input: MarkThreadReadInput): Promise<MarkThreadReadResult | RateLimited> {
     return this.runner.run(
-      (sql, nowMs) => markThreadReadInTransaction(sql, input, nowMs),
+      (sql, nowMs) =>
+        this.limited(sql, "readMark", input.actingUserId, nowMs, () =>
+          markThreadReadInTransaction(sql, input, nowMs),
+        ),
       (result) =>
         result.status === "ok" && result.threadState.participant
           ? {
@@ -1633,8 +1678,9 @@ export class Workspace extends DurableObject<Env> {
                   },
                 },
               ],
+              maintenance: "ensure_alarm",
             }
-          : undefined,
+          : PRUNE_RATE_LIMIT_BUCKETS,
     );
   }
 
@@ -1992,9 +2038,12 @@ export class Workspace extends DurableObject<Env> {
    * decrease everywhere; deleting a root keeps its Replies and Thread
    * readable. Message bodies are never logged.
    */
-  async deleteMessage(input: DeleteMessageInput): Promise<DeleteMessageResult> {
+  async deleteMessage(input: DeleteMessageInput): Promise<DeleteMessageResult | RateLimited> {
     return this.runner.run(
-      (sql, nowMs) => deleteMessageInTransaction(sql, input, nowMs),
+      (sql, nowMs) =>
+        this.limited(sql, "messageDelete", input.actingUserId, nowMs, () =>
+          deleteMessageInTransaction(sql, input, nowMs),
+        ),
       (result) =>
         result.status === "deleted"
           ? {
@@ -2014,7 +2063,7 @@ export class Workspace extends DurableObject<Env> {
               // retrying via the alarm if any delete fails.
               maintenance: "run_maintenance",
             }
-          : undefined,
+          : PRUNE_RATE_LIMIT_BUCKETS,
     );
   }
 
@@ -2157,13 +2206,16 @@ export class Workspace extends DurableObject<Env> {
    * private joins. A newly joined Member's sockets receive their updated
    * Conversation summary, and the Channel's members hear that its list changed.
    */
-  async joinChannel(input: JoinChannelInput): Promise<JoinChannelResult> {
+  async joinChannel(input: JoinChannelInput): Promise<JoinChannelResult | RateLimited> {
     return this.runner.run(
-      (sql, nowMs) => joinChannelInTransaction(sql, input, nowMs),
+      (sql, nowMs) =>
+        this.limited(sql, "channelMembership", input.actingUserId, nowMs, () =>
+          joinChannelInTransaction(sql, input, nowMs),
+        ),
       (result) =>
         result.status === "joined" && result.changed
           ? channelMembershipEffects(input.channelId, input.actingUserId)
-          : undefined,
+          : PRUNE_RATE_LIMIT_BUCKETS,
     );
   }
 
@@ -2172,13 +2224,16 @@ export class Workspace extends DurableObject<Env> {
    * leaves. A leaving Member's sockets receive a removal event so their sidebar
    * drops the Conversation, and the remaining members hear that its list changed.
    */
-  async leaveChannel(input: LeaveChannelInput): Promise<LeaveChannelResult> {
+  async leaveChannel(input: LeaveChannelInput): Promise<LeaveChannelResult | RateLimited> {
     return this.runner.run(
-      (sql) => leaveChannelInTransaction(sql, input),
+      (sql, nowMs) =>
+        this.limited(sql, "channelMembership", input.actingUserId, nowMs, () =>
+          leaveChannelInTransaction(sql, input),
+        ),
       (result) =>
         result.status === "left" && result.changed
           ? channelMembershipEffects(input.channelId, input.actingUserId)
-          : undefined,
+          : PRUNE_RATE_LIMIT_BUCKETS,
     );
   }
 
@@ -2193,13 +2248,18 @@ export class Workspace extends DurableObject<Env> {
    * the Channel appears in their sidebar live, and the Channel's members hear
    * that its list changed.
    */
-  async addChannelMember(input: AddChannelMemberInput): Promise<AddChannelMemberResult> {
+  async addChannelMember(
+    input: AddChannelMemberInput,
+  ): Promise<AddChannelMemberResult | RateLimited> {
     return this.runner.run(
-      (sql, nowMs) => addChannelMemberInTransaction(sql, input, nowMs),
+      (sql, nowMs) =>
+        this.limited(sql, "channelMembership", input.actingUserId, nowMs, () =>
+          addChannelMemberInTransaction(sql, input, nowMs),
+        ),
       (result) =>
         result.status === "added" && result.changed
           ? channelMembershipEffects(input.channelId, input.targetUserId)
-          : undefined,
+          : PRUNE_RATE_LIMIT_BUCKETS,
     );
   }
 
@@ -2209,13 +2269,18 @@ export class Workspace extends DurableObject<Env> {
    * Conversation and any open Channel view moves to its access-lost state. The
    * remaining members hear that the Channel's list changed.
    */
-  async removeChannelMember(input: RemoveChannelMemberInput): Promise<RemoveChannelMemberResult> {
+  async removeChannelMember(
+    input: RemoveChannelMemberInput,
+  ): Promise<RemoveChannelMemberResult | RateLimited> {
     return this.runner.run(
-      (sql) => removeChannelMemberInTransaction(sql, input),
+      (sql, nowMs) =>
+        this.limited(sql, "channelMembership", input.actingUserId, nowMs, () =>
+          removeChannelMemberInTransaction(sql, input),
+        ),
       (result) =>
         result.status === "removed" && result.removed
           ? channelMembershipEffects(input.channelId, input.targetUserId)
-          : undefined,
+          : PRUNE_RATE_LIMIT_BUCKETS,
     );
   }
 
@@ -2426,12 +2491,32 @@ export class Workspace extends DurableObject<Env> {
   }
 
   /** Registers the device a session receives push notifications on. */
-  async savePushSubscription(input: SavePushSubscriptionInput): Promise<void> {
-    await this.runner.run((sql, nowMs) => savePushSubscriptionInTransaction(sql, input, nowMs));
+  async savePushSubscription(
+    input: SavePushSubscriptionInput & { readonly actingUserId: string },
+  ): Promise<{ status: "ok" } | RateLimited> {
+    return this.runner.run<{ status: "ok" } | RateLimited>(
+      (sql, nowMs) =>
+        this.limited(sql, "pushSubscription", input.actingUserId, nowMs, () => {
+          savePushSubscriptionInTransaction(sql, input, nowMs);
+          return { status: "ok" };
+        }),
+      () => PRUNE_RATE_LIMIT_BUCKETS,
+    );
   }
 
-  async removePushSubscription(input: { sessionId: string }): Promise<void> {
-    await this.runner.run((sql) => removePushSubscriptionInTransaction(sql, input.sessionId));
+  /** Stops push notifications to a session's device. */
+  async removePushSubscription(input: {
+    readonly actingUserId: string;
+    readonly sessionId: string;
+  }): Promise<{ status: "ok" } | RateLimited> {
+    return this.runner.run<{ status: "ok" } | RateLimited>(
+      (sql, nowMs) =>
+        this.limited(sql, "pushSubscription", input.actingUserId, nowMs, () => {
+          removePushSubscriptionInTransaction(sql, input.sessionId);
+          return { status: "ok" };
+        }),
+      () => PRUNE_RATE_LIMIT_BUCKETS,
+    );
   }
 
   /** Drops devices whose push service answered that they no longer exist. */

@@ -110,7 +110,7 @@ import {
 } from "./routes/workspace";
 import { handleSpaAsset, handleStaticAsset } from "./static-assets";
 
-const API_ROUTES = defineRoutes<Env, ExecutionContext, AuthContext>((r) => [
+export const API_ROUTES = defineRoutes<Env, ExecutionContext, AuthContext>((r) => [
   // Deployment health
   r.public("GET", "/api/health", handleHealth),
 

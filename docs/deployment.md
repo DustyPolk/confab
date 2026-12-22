@@ -423,9 +423,8 @@ Channel-role controls. Messages and the timeline/composer are described in
   workerd's single-page-application fallback; `#general` remains at `/`. The DM routes `/dm/new` and
   `/dm/:conversationId` use the same fallback and Worker-first boundaries. Channel creation,
   join/leave, and member add/remove require an `Origin` exactly matching `APP_URL`; Message and DM
-  sends require it too. Unauthenticated and deactivated callers receive `401`. Channel, Message,
-  and DM endpoints are not throttled in v1 (the spec defines no Channel, Message, or DM rate
-  limits).
+  sends require it too. Unauthenticated and deactivated callers receive `401`. Every endpoint that
+  changes something is throttled per Member; `README.md` lists the settings.
 
 ### Messages and the Channel timeline in production
 

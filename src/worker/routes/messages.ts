@@ -380,6 +380,11 @@ export async function handleMessageDelete({
       return messageNotAuthorResponse("delete");
     case "message_deleted":
       return messageDeletedResponse("delete");
+    case "rate_limited":
+      return rateLimitedResponse(
+        result.retryAfterSeconds,
+        "Too many Message deletions. Try again shortly.",
+      );
   }
 }
 
