@@ -29,12 +29,29 @@ A sent Message already shows in the very next frame, and the rest of the time is
 
 - Reopening shows the Device copy (`src/web/device-copy.ts`) and waits for no answer from the server.
   The times above are from before that. On the development machine the median went from 176 ms to 141
-  and 131 ms on the laptop, which meets the limit, and from 734 ms to 453 and 461 ms on the slow phone,
-  which does not (one run before, two after, 2026-12-22). What is left is loading and starting the web app.
+  and 131 ms on the laptop, and from 734 ms to 453 and 461 ms on the slow phone (one run before, two
+  after, 2026-12-22).
 - Switching to a Conversation opened before waits for no request: the tab keeps the last 30 in memory
   (`src/web/opened-conversations.ts`). On the development machine that took the laptop from 99 to
   about 40 ms and the slow phone from 331 to 209 and 227 ms (one run before, two after, 2026-12-22).
-  What is left is rendering, so the slow phone does not meet its limit yet.
+- A Conversation opens with only the Messages that fit on screen, without their action buttons. The
+  rest follows a moment later, before anyone can scroll to it, so find in page and screen readers have
+  all of it. Dates are written with a kept formatter (`src/web/date-text.ts`). The development machine
+  is about half as fast as a CI runner. Its medians, two runs before and two after, taking turns,
+  2026-12-22:
+
+  | Journey | Before | After |
+  | --- | --- | --- |
+  | Switch, slow phone | 218 and 160 ms | 60 and 70 ms |
+  | Reopen, slow phone | 511 and 505 ms | 330 and 299 ms |
+  | Switch, laptop | 38 and 33 ms | 16 and 14 ms |
+  | Reopen, laptop | 141 and 130 ms | 100 and 98 ms |
+
+  What is left of reopening is asking the server for the page (100 ms of delay), starting the app, and
+  the first rendering.
+- Screens that Confab doesn't start with, such as the Admin pages, are in `src/web/later-screens.ts`.
+  Their code is loaded once the first screen shows. That took the starting JavaScript from 706 to
+  588 kB, with no measurable difference in time. Add a new screen there.
 
 ## Keeping them
 

@@ -53,6 +53,7 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 - **Confab opens at once.** It shows the sidebar and the newest Messages from a copy on the device, then
   updates them in place when the server answers. The copy holds at most 50 Messages of each of the 30
   Conversations opened last. Signing out wipes it, and `docs/security-model.md` has all the limits.
+- Opening Confab and switching between Conversations take much less work, which shows most on a phone.
 - The sign-in page offers **Don't keep Messages on this device**, for a shared computer.
 - When the server can't be reached, Confab opens anyway, says "Not connected", and shows what the device
   has. Nothing can be sent until the server is back; then Confab updates by itself. Signing out works

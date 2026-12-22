@@ -6,10 +6,10 @@
 
 **Status:** ready-for-agent
 
-- [ ] A profile of opening and switching on the slow phone setting names what takes the time, and is written in this ticket before anything is changed.
-- [ ] Code that the first screen doesn't need, such as the Admin pages, is loaded later, without a visible wait when it is needed.
+- [x] A profile of opening and switching on the slow phone setting names what takes the time, and is written in this ticket before anything is changed.
+- [x] Code that the first screen doesn't need, such as the Admin pages, is loaded later, without a visible wait when it is needed.
 - [ ] Both slow phone limits are met in the speed check, and it now enforces them.
-- [ ] Screen readers, find in page, text selection, and jumping to a Message work as before.
+- [x] Screen readers, find in page, text selection, and jumping to a Message work as before.
 - [ ] The maintainer has tried it on a real iPhone.
 
 ## Profile, before anything was changed
@@ -44,3 +44,25 @@ what the CI runners need.
 
 So the code of the Admin pages costs little time here. What costs time is the work done for each
 Message, and doing it for Messages that are out of view.
+
+## What was done
+
+1. A Conversation opens with only the Messages that fit on screen, without their action buttons. The
+   others and the buttons follow a moment later, and nothing on screen moves. A Conversation left while
+   scrolled up, or opened at a linked Message, still opens whole.
+2. The browser's date formatting is set up once and kept, not twice for each Message.
+3. The signed-in Member is in the list of known people from the start, so Messages render once.
+4. The Admin pages, Search, Mentions, the Channel directory, New message, Projects, Whiteboards, and
+   Notes are loaded once the first screen shows. As the profile said, this made no measurable
+   difference in time.
+
+Median of the speed check on the shared development machine, about half as fast as a CI runner, two runs
+before and two after, taking turns:
+
+| Slow phone | Limit wanted | Before | After |
+| --- | --- | --- | --- |
+| Switch | 100 ms | 218 and 160 ms | 60 and 70 ms |
+| Reopen | 300 ms | 511 and 505 ms | 330 and 299 ms |
+
+**Still open:** the time limits in `test/browser/speed/limits.ts` have to be set from CI runs, so the
+speed check doesn't enforce 100 and 300 ms yet. The maintainer still has to try a real iPhone.
