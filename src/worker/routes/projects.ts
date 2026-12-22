@@ -2,7 +2,6 @@
  * Channel Project, Task, and Chart routes.
  */
 import {
-  MAX_PROJECTS_PER_CHANNEL,
   MAX_TASKS_PER_PROJECT,
   TASK_DESCRIPTION_MAX_LENGTH,
   validateCreateTaskInput,
@@ -35,7 +34,6 @@ type ProjectParams = ApiAuthContext<{ readonly projectId: string }>;
 type ChartParams = ApiAuthContext<{ readonly projectId: string; readonly chartId: string }>;
 type TaskParams = ApiAuthContext<{ readonly taskId: string }>;
 type ChannelParams = ApiAuthContext<{ readonly channelId: string }>;
-
 
 function taskWriteResponse(
   result: TaskWriteResult,
@@ -106,20 +104,11 @@ export async function handleProjectCreate({
     projectId: generateId("prj"),
     name: validation.values.name,
   });
-  switch (result.status) {
-    case "ok": {
-      const responseBody: ProjectResponse = { project: result.project };
-      return jsonResponse(responseBody, { status: 201 });
-    }
-    case "limit_reached":
-      return errorResponse(
-        422,
-        "project_limit_reached",
-        `A Channel can have at most ${MAX_PROJECTS_PER_CHANNEL} Projects.`,
-      );
-    default:
-      return channelRefusal("Project", result);
+  if (result.status !== "ok") {
+    return channelRefusal("Project", result);
   }
+  const responseBody: ProjectResponse = { project: result.project };
+  return jsonResponse(responseBody, { status: 201 });
 }
 
 /** GET /api/projects/:projectId */
@@ -159,14 +148,11 @@ export async function handleProjectRename({
     projectId: params.projectId,
     name: validation.values.name,
   });
-  switch (result.status) {
-    case "ok": {
-      const responseBody: ProjectResponse = { project: result.project };
-      return jsonResponse(responseBody);
-    }
-    default:
-      return itemRefusal("Project", result);
+  if (result.status !== "ok") {
+    return itemRefusal("Project", result);
   }
+  const responseBody: ProjectResponse = { project: result.project };
+  return jsonResponse(responseBody);
 }
 
 /** DELETE /api/projects/:projectId */
@@ -179,20 +165,11 @@ export async function handleProjectDelete({
     actingUserId: auth.identity.user.id,
     projectId: params.projectId,
   });
-  switch (result.status) {
-    case "ok": {
-      const body: DeleteProjectResponse = { projectId: result.projectId };
-      return jsonResponse(body);
-    }
-    case "not_allowed":
-      return errorResponse(
-        403,
-        "project_delete_forbidden",
-        "Only the Member who created this Project, or an Admin in a public Channel, can delete it.",
-      );
-    default:
-      return itemRefusal("Project", result);
+  if (result.status !== "ok") {
+    return itemRefusal("Project", result);
   }
+  const body: DeleteProjectResponse = { projectId: result.projectId };
+  return jsonResponse(body);
 }
 
 function chartWriteResponse(result: ChangeChartResult, okStatus: number): Response {
@@ -335,12 +312,9 @@ export async function handleTaskDelete({
     actingUserId: auth.identity.user.id,
     taskId: params.taskId,
   });
-  switch (result.status) {
-    case "ok": {
-      const body: DeleteTaskResponse = { taskId: result.taskId, project: result.project };
-      return jsonResponse(body);
-    }
-    default:
-      return itemRefusal("Task", result);
+  if (result.status !== "ok") {
+    return itemRefusal("Task", result);
   }
+  const body: DeleteTaskResponse = { taskId: result.taskId, project: result.project };
+  return jsonResponse(body);
 }

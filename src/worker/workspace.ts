@@ -514,7 +514,7 @@ function whiteboardSavedEffects(
   if (result.status !== "ok" || ("changed" in result && !result.changed)) {
     return channelContentEffects();
   }
-  const { whiteboard } = result;
+  const { item: whiteboard } = result;
   return channelContentEffects({
     type: "whiteboard.updated",
     payload: {
@@ -1809,8 +1809,8 @@ export class Workspace extends DurableObject<Env> {
           ? channelContentEffects({
               type: "whiteboard.updated",
               payload: {
-                conversationId: result.conversationId,
-                whiteboardId: result.whiteboardId,
+                conversationId: result.item.conversationId,
+                whiteboardId: result.item.id,
                 whiteboard: null,
               },
             })

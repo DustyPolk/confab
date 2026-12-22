@@ -2,7 +2,6 @@
  * Channel Whiteboard routes.
  */
 import {
-  MAX_WHITEBOARDS_PER_CHANNEL,
   MAX_WHITEBOARD_ELEMENTS,
   MAX_WHITEBOARD_ELEMENT_SIZE,
   MAX_WHITEBOARD_SAVE_BYTES,
@@ -28,7 +27,6 @@ import { channelRefusal, itemRefusal } from "./channel-content";
 type WhiteboardParams = ApiAuthContext<{ readonly whiteboardId: string }>;
 type ChannelParams = ApiAuthContext<{ readonly channelId: string }>;
 
-
 function parseElements(documents: readonly string[]): WhiteboardElement[] {
   return documents.map((json) => JSON.parse(json) as WhiteboardElement);
 }
@@ -46,7 +44,7 @@ export async function handleWhiteboardsList({
   if (result.status !== "ok") {
     return channelRefusal("Whiteboard", result);
   }
-  const body: WhiteboardListResponse = { whiteboards: result.whiteboards };
+  const body: WhiteboardListResponse = { whiteboards: result.items };
   return jsonResponse(body);
 }
 
@@ -71,20 +69,11 @@ export async function handleWhiteboardCreate({
     whiteboardId: generateId("wbd"),
     name: validation.values.name,
   });
-  switch (result.status) {
-    case "ok": {
-      const responseBody: WhiteboardResponse = { whiteboard: result.whiteboard };
-      return jsonResponse(responseBody, { status: 201 });
-    }
-    case "limit_reached":
-      return errorResponse(
-        422,
-        "whiteboard_limit_reached",
-        `A Channel can have at most ${MAX_WHITEBOARDS_PER_CHANNEL} Whiteboards.`,
-      );
-    default:
-      return channelRefusal("Whiteboard", result);
+  if (result.status !== "ok") {
+    return channelRefusal("Whiteboard", result);
   }
+  const responseBody: WhiteboardResponse = { whiteboard: result.item };
+  return jsonResponse(responseBody, { status: 201 });
 }
 
 /** GET /api/whiteboards/:whiteboardId, with an optional `?since=<version>`. */
@@ -108,7 +97,7 @@ export async function handleWhiteboardGet({
     return itemRefusal("Whiteboard", result);
   }
   const body: WhiteboardDetailResponse = {
-    whiteboard: result.whiteboard,
+    whiteboard: result.item,
     elements: parseElements(result.elements),
   };
   return jsonResponse(body);
@@ -134,14 +123,11 @@ export async function handleWhiteboardRename({
     whiteboardId: params.whiteboardId,
     name: validation.values.name,
   });
-  switch (result.status) {
-    case "ok": {
-      const responseBody: WhiteboardResponse = { whiteboard: result.whiteboard };
-      return jsonResponse(responseBody);
-    }
-    default:
-      return itemRefusal("Whiteboard", result);
+  if (result.status !== "ok") {
+    return itemRefusal("Whiteboard", result);
   }
+  const responseBody: WhiteboardResponse = { whiteboard: result.item };
+  return jsonResponse(responseBody);
 }
 
 /** DELETE /api/whiteboards/:whiteboardId */
@@ -154,20 +140,11 @@ export async function handleWhiteboardDelete({
     actingUserId: auth.identity.user.id,
     whiteboardId: params.whiteboardId,
   });
-  switch (result.status) {
-    case "ok": {
-      const body: DeleteWhiteboardResponse = { whiteboardId: result.whiteboardId };
-      return jsonResponse(body);
-    }
-    case "not_allowed":
-      return errorResponse(
-        403,
-        "whiteboard_delete_forbidden",
-        "Only the Member who created this Whiteboard, or an Admin in a public Channel, can delete it.",
-      );
-    default:
-      return itemRefusal("Whiteboard", result);
+  if (result.status !== "ok") {
+    return itemRefusal("Whiteboard", result);
   }
+  const body: DeleteWhiteboardResponse = { whiteboardId: result.item.id };
+  return jsonResponse(body);
 }
 
 /** POST /api/whiteboards/:whiteboardId/elements */
@@ -203,7 +180,7 @@ export async function handleWhiteboardSave({
   switch (result.status) {
     case "ok": {
       const responseBody: SaveWhiteboardElementsResponse = {
-        whiteboard: result.whiteboard,
+        whiteboard: result.item,
         newer: parseElements(result.newer),
       };
       return jsonResponse(responseBody);

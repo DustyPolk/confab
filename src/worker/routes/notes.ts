@@ -2,7 +2,6 @@
  * Channel Note routes.
  */
 import {
-  MAX_NOTES_PER_CHANNEL,
   MAX_NOTE_SAVE_BYTES,
   NOTE_FORMAT,
   encodeUpdate,
@@ -26,7 +25,6 @@ import { channelRefusal, itemRefusal } from "./channel-content";
 
 type NoteParams = ApiAuthContext<{ readonly noteId: string }>;
 type ChannelParams = ApiAuthContext<{ readonly channelId: string }>;
-
 
 /** GET /api/channels/:channelId/notes */
 export async function handleNotesList({
@@ -66,20 +64,11 @@ export async function handleNoteCreate({
     noteId: generateId("not"),
     name: validation.values.name,
   });
-  switch (result.status) {
-    case "ok": {
-      const responseBody: NoteResponse = { note: result.item };
-      return jsonResponse(responseBody, { status: 201 });
-    }
-    case "limit_reached":
-      return errorResponse(
-        422,
-        "note_limit_reached",
-        `A Channel can have at most ${MAX_NOTES_PER_CHANNEL} Notes.`,
-      );
-    default:
-      return channelRefusal("Note", result);
+  if (result.status !== "ok") {
+    return channelRefusal("Note", result);
   }
+  const responseBody: NoteResponse = { note: result.item };
+  return jsonResponse(responseBody, { status: 201 });
 }
 
 /** GET /api/notes/:noteId, with an optional `?since=<version>`. */
@@ -130,14 +119,11 @@ export async function handleNoteRename({
     noteId: params.noteId,
     name: validation.values.name,
   });
-  switch (result.status) {
-    case "ok": {
-      const responseBody: NoteResponse = { note: result.item };
-      return jsonResponse(responseBody);
-    }
-    default:
-      return itemRefusal("Note", result);
+  if (result.status !== "ok") {
+    return itemRefusal("Note", result);
   }
+  const responseBody: NoteResponse = { note: result.item };
+  return jsonResponse(responseBody);
 }
 
 /** DELETE /api/notes/:noteId */
@@ -150,20 +136,11 @@ export async function handleNoteDelete({
     actingUserId: auth.identity.user.id,
     noteId: params.noteId,
   });
-  switch (result.status) {
-    case "ok": {
-      const body: DeleteNoteResponse = { noteId: result.item.id };
-      return jsonResponse(body);
-    }
-    case "not_allowed":
-      return errorResponse(
-        403,
-        "note_delete_forbidden",
-        "Only the Member who created this Note, or an Admin in a public Channel, can delete it.",
-      );
-    default:
-      return itemRefusal("Note", result);
+  if (result.status !== "ok") {
+    return itemRefusal("Note", result);
   }
+  const body: DeleteNoteResponse = { noteId: result.item.id };
+  return jsonResponse(body);
 }
 
 /** POST /api/notes/:noteId/updates */

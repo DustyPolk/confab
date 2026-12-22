@@ -9,8 +9,8 @@
  *
  * A kind that describes itself as a `ContentKind` gets listing, creating, opening,
  * renaming, and deleting from here. Changes to what is inside it are its own, and start
- * with `admitToContent`. Projects use only the checks: `admitWrite`, `openItem`, and
- * `canDeleteFromChannel`.
+ * with `admitToContent`. Projects use only the checks: `checkChannelAccess`,
+ * `admitToChannel`, `openContent`, `admitToContent`, and `canDelete`.
  */
 import type { MessageAuthor } from "../../shared/api";
 import { deriveAvatar } from "../../shared/avatar";
@@ -66,7 +66,7 @@ function isAdmin(sql: DomainSqlStorage, userId: string): boolean {
 }
 
 /** Active Membership, then the write throttle. Null when the write may go on. */
-export function admitWrite(
+function admitWrite(
   sql: DomainSqlStorage,
   actingUserId: string,
   bucketFor: (userId: string) => string,
@@ -90,19 +90,40 @@ export function admitWrite(
     : { status: "rate_limited", retryAfterSeconds: rate.retryAfterSeconds };
 }
 
-export type Opened<Item> =
-  | { status: "ok"; item: Item; visibility: "public" | "private" }
-  | AccessFailure;
+/** What the checks need to know about something that is reached by its own ID. */
+export interface ContentAccess<Item extends { conversationId: string }> {
+  readonly writeBucket: (userId: string) => string;
+  /** Checks nothing. */
+  find(sql: DomainSqlStorage, id: string): Item | null;
+}
 
-/** Active Membership, then existence (`item` is null when there is none), then Channel access. */
-export function openItem<Item extends { conversationId: string }>(
+type OpenItem<Item> = { status: "ok"; item: Item; visibility: "public" | "private" };
+export type Opened<Item> = OpenItem<Item> | AccessFailure;
+
+/** Opens a Channel to create something in it, which counts against the Member's throttle. */
+export function admitToChannel(
   sql: DomainSqlStorage,
-  item: Item | null,
-  actingUserId: string,
+  { writeBucket }: Pick<ContentAccess<never>, "writeBucket">,
+  input: ListContentInput,
+  rateLimit: RateLimitConfig,
+  nowMs: number,
+): ChannelAccess | RateLimited {
+  return (
+    admitWrite(sql, input.actingUserId, writeBucket, rateLimit, nowMs) ??
+    checkChannelAccess(sql, input.conversationId, input.actingUserId)
+  );
+}
+
+/** Opens an item for reading. */
+export function openContent<Item extends { conversationId: string }>(
+  sql: DomainSqlStorage,
+  kind: ContentAccess<Item>,
+  { actingUserId, id }: ContentRefInput,
 ): Opened<Item> {
   if (!isActiveMember(sql, actingUserId)) {
     return { status: "forbidden" };
   }
+  const item = kind.find(sql, id);
   if (item === null) {
     return { status: "not_found" };
   }
@@ -112,21 +133,33 @@ export function openItem<Item extends { conversationId: string }>(
     : access;
 }
 
+/** Opens an item for a write, which counts against the Member's throttle. */
+export function admitToContent<Item extends { conversationId: string }>(
+  sql: DomainSqlStorage,
+  kind: ContentAccess<Item>,
+  input: ContentRefInput,
+  rateLimit: RateLimitConfig,
+  nowMs: number,
+): Opened<Item> | RateLimited {
+  return (
+    admitWrite(sql, input.actingUserId, kind.writeBucket, rateLimit, nowMs) ??
+    openContent(sql, kind, input)
+  );
+}
+
 /**
  * Deleting a whole Project, Whiteboard, or Note is limited to its creator, to an Admin
  * in a public Channel, or to any member once the creator has left the Channel.
  */
-export function canDeleteFromChannel(
+export function canDelete(
   sql: DomainSqlStorage,
-  visibility: "public" | "private",
-  conversationId: string,
-  creatorId: string,
+  { item, visibility }: OpenItem<ContentItem>,
   actingUserId: string,
 ): boolean {
   return (
-    creatorId === actingUserId ||
+    item.createdBy.id === actingUserId ||
     (visibility === "public" && isAdmin(sql, actingUserId)) ||
-    !isChannelMember(sql, conversationId, creatorId)
+    !isChannelMember(sql, item.conversationId, item.createdBy.id)
   );
 }
 
@@ -139,12 +172,10 @@ export interface ContentItem {
 }
 
 /** What sets one kind of Channel content apart. These functions check nothing. */
-export interface ContentKind<Item extends ContentItem> {
+export interface ContentKind<Item extends ContentItem> extends ContentAccess<Item> {
   /** One row per item, with `id` and `conversation_id`. */
   readonly table: "notes" | "whiteboards";
   readonly limitPerChannel: number;
-  readonly writeBucket: (userId: string) => string;
-  find(sql: DomainSqlStorage, id: string): Item | null;
   /** Oldest first. */
   list(sql: DomainSqlStorage, conversationId: string): Item[];
   insert(sql: DomainSqlStorage, input: CreateContentInput, now: string): void;
@@ -196,11 +227,7 @@ export function createContent<Item extends ContentItem>(
   rateLimit: RateLimitConfig,
   nowMs: number,
 ): CreateContentResult<Item> {
-  const refused = admitWrite(sql, input.actingUserId, kind.writeBucket, rateLimit, nowMs);
-  if (refused !== null) {
-    return refused;
-  }
-  const access = checkChannelAccess(sql, input.conversationId, input.actingUserId);
+  const access = admitToChannel(sql, kind, input, rateLimit, nowMs);
   if (access.status !== "allowed") {
     return access;
   }
@@ -215,29 +242,6 @@ export function createContent<Item extends ContentItem>(
   }
   kind.insert(sql, input, new Date(nowMs).toISOString());
   return { status: "ok", item: readWritten(sql, kind, input.id) };
-}
-
-/** Opens an item for reading. */
-export function openContent<Item extends ContentItem>(
-  sql: DomainSqlStorage,
-  kind: ContentKind<Item>,
-  input: ContentRefInput,
-): Opened<Item> {
-  return openItem(sql, kind.find(sql, input.id), input.actingUserId);
-}
-
-/** Opens an item for a write, which counts against the Member's throttle. */
-export function admitToContent<Item extends ContentItem>(
-  sql: DomainSqlStorage,
-  kind: ContentKind<Item>,
-  input: ContentRefInput,
-  rateLimit: RateLimitConfig,
-  nowMs: number,
-): Opened<Item> | RateLimited {
-  return (
-    admitWrite(sql, input.actingUserId, kind.writeBucket, rateLimit, nowMs) ??
-    openContent(sql, kind, input)
-  );
 }
 
 export function renameContent<Item extends ContentItem>(
@@ -267,18 +271,10 @@ export function deleteContent<Item extends ContentItem>(
   if (open.status !== "ok") {
     return open;
   }
-  const { item, visibility } = open;
-  if (
-    !canDeleteFromChannel(
-      sql,
-      visibility,
-      item.conversationId,
-      item.createdBy.id,
-      input.actingUserId,
-    )
-  ) {
+  if (!canDelete(sql, open, input.actingUserId)) {
     return { status: "not_allowed" };
   }
+  const { item } = open;
   kind.deleteInside(sql, item.id);
   sql.exec(`DELETE FROM ${kind.table} WHERE id = ?`, item.id);
   return { status: "ok", item };
