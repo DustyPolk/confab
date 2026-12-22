@@ -902,6 +902,7 @@ Presence, jump-to-message). Run them with `pnpm test` (Vitest) or `pnpm test:e2e
 | `notifications.test.ts` | Conversation Notification preferences |
 | `avatars.test.ts` | User Avatars API |
 | `http-hardening.test.ts` | Request hardening, byte-capped JSON, opaque private-Conversation 404s |
+| `channel-content-access.test.ts` | Access, delete rule, limits, and write throttle for every kind of Channel content |
 | `stack-client-and-seed.test.ts` | `StackClient` and `scripts/seed-dev.mjs` against real workerd |
 
 ### Browser (`test/browser/`)
