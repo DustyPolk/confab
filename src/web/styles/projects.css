@@ -70,6 +70,17 @@ h3#content-heading {
   padding: var(--space-6) 0;
 }
 
+/* A list that loads quickly appears without a flash of this text first. */
+.projects-loading {
+  animation: projects-loading-appear 1ms 300ms both;
+}
+
+@keyframes projects-loading-appear {
+  from {
+    opacity: 0;
+  }
+}
+
 .project-head {
   display: flex;
   flex-wrap: wrap;

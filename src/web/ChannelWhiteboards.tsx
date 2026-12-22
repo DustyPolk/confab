@@ -4,11 +4,13 @@ import { ContentList, type ContentColumn } from "./ContentList";
 import { CalendarIcon, TitleIcon, UsersIcon, WhiteboardIcon } from "./Icons";
 import { channelWhiteboardsPath, handleSpaLinkClick } from "./router";
 import { PersonLabel } from "./TaskFieldControls";
-import type { AccessEndHandlers } from "./live-resource";
+import type { AccessEndHandlers, LiveResourceStore } from "./live-resource";
 import { useWhiteboardList } from "./use-whiteboards";
 import { WhiteboardView } from "./WhiteboardView";
 
 export interface ChannelWhiteboardsProps extends AccessEndHandlers {
+  /** Kept by the Channel's page, so that coming back to this section shows it at once. */
+  list: LiveResourceStore<readonly Whiteboard[]>;
   channel: ChannelSummary;
   session: AuthSessionResponse;
   members: readonly MemberDirectoryEntry[] | null;
@@ -48,12 +50,12 @@ export function ChannelWhiteboards(props: ChannelWhiteboardsProps): React.JSX.El
 }
 
 function WhiteboardList({
+  list: store,
   channel,
   onNavigate,
   onSignedOut,
-  onAccessLost,
 }: ChannelWhiteboardsProps): React.JSX.Element {
-  const list = useWhiteboardList(channel.id, { onSignedOut, onAccessLost });
+  const list = useWhiteboardList(channel.id, store);
   return (
     <ContentList
       noun="whiteboard"

@@ -5,10 +5,12 @@ import { CalendarIcon, NoteIcon, TitleIcon, UsersIcon } from "./Icons";
 import { NoteView } from "./NoteView";
 import { channelNotesPath, handleSpaLinkClick } from "./router";
 import { PersonLabel } from "./TaskFieldControls";
-import type { AccessEndHandlers } from "./live-resource";
+import type { AccessEndHandlers, LiveResourceStore } from "./live-resource";
 import { useNoteList } from "./use-notes";
 
 export interface ChannelNotesProps extends AccessEndHandlers {
+  /** Kept by the Channel's page, so that coming back to this section shows it at once. */
+  list: LiveResourceStore<readonly Note[]>;
   channel: ChannelSummary;
   session: AuthSessionResponse;
   members: readonly MemberDirectoryEntry[] | null;
@@ -48,12 +50,12 @@ export function ChannelNotes(props: ChannelNotesProps): React.JSX.Element {
 }
 
 function NoteList({
+  list: store,
   channel,
   onNavigate,
   onSignedOut,
-  onAccessLost,
 }: ChannelNotesProps): React.JSX.Element {
-  const list = useNoteList(channel.id, { onSignedOut, onAccessLost });
+  const list = useNoteList(channel.id, store);
   return (
     <ContentList
       noun="note"
