@@ -1554,6 +1554,40 @@ console.log(JSON.stringify((() => { ${body} })()));`;
     expect(inOwnSession(`return failure("sh", ["-c", "trap '' TERM; sleep 30 & wait; wait"], { timeoutMs: 200, killSignal: "SIGKILL" });`)).toMatch(/ETIMEDOUT/);
     expect(inOwnSession(`return failure("confab-no-such-command", ["x"]);`)).toMatch(/^Command failed .*: confab-no-such-command x\n[\s\S]*(ENOENT|not found)/);
   });
+
+  /** Puts the shell script `first` in place of the first child, and counts the children in `starts`. */
+  const firstChild = (first: string) => `
+const childProcess = process.getBuiltinModule("node:child_process");
+const real = childProcess.spawnSync;
+const starts = [];
+childProcess.spawnSync = (file, args, options) => {
+  const result = starts.length === 0 ? real("/bin/sh", ["-c", ${JSON.stringify(first)}], options) : real(file, args, options);
+  starts.push([result.signal, result.error?.code ?? null, result.output[3]]);
+  return result;
+};
+process.getBuiltinModule("node:module").syncBuiltinESMExports();
+// More than a pipe holds, so node is still writing it when the child ends.
+const input = "x".repeat(4 * 1024 * 1024);
+`;
+
+  it.each(["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"])("starts again, with all its input, when a %s ends it before it runs while its input is being written", (signal) => {
+    const result = inOwnSession(`${firstChild(`kill -${signal.slice(3)} $$`)}
+const { status, stdout } = ops.run("wc", ["-c"], { input });
+return { status, bytes: Number(stdout), starts };`);
+    expect(result.starts).toEqual([[signal, "EPIPE", ""], [null, null, "s"]]);
+    expect(result).toMatchObject({ status: 0, bytes: 4 * 1024 * 1024 });
+  });
+
+  it.each([
+    ["had started when the signal came", "printf s >&3; kill -INT $$", ["SIGINT", "EPIPE", "s"]],
+    ["was ended by a signal that no terminal sends", "kill -KILL $$", ["SIGKILL", "EPIPE", ""]],
+    ["timed out before it ran", "sleep 30", ["SIGTERM", "ETIMEDOUT", ""]],
+  ])("is never started again with input when it %s", (_case, first, start) => {
+    const result = inOwnSession(`${firstChild(first)}
+return { message: failure("wc", ["-c"], { input, timeoutMs: 1000 }), starts };`);
+    expect(result.starts).toEqual([start]);
+    expect(result.message).toContain(`spawnSync wc ${start[1]}`);
+  });
 });
 
 describe("a restore over a running stack whose env file the scripts refuse", () => {

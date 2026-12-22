@@ -162,8 +162,10 @@ const GROUP_SIGNALS = new Set(["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"]);
  * it before it runs anything, and node reports that just as it does a command
  * the signal cut short. The shell tells the two apart: its byte is sent before
  * the command can start, so with no byte the command never ran, and starting
- * it is not a second run. Anything else, a byte or a spawn error such as a
- * timeout, is the command's result and is never tried again.
+ * it is not a second run. If node was still writing `input` to it, node reports
+ * EPIPE besides the signal; the next start gets all of `input` again. Anything
+ * else, a byte or any other spawn error such as a timeout, is the command's
+ * result and is never tried again.
  */
 function spawnSyncInOwnSession(command, args, options) {
   for (;;) {
@@ -172,14 +174,15 @@ function spawnSyncInOwnSession(command, args, options) {
       detached: true,
       stdio: ["pipe", "pipe", "pipe", "pipe"],
     });
+    const neverRan = result.output?.[3] === "" && GROUP_SIGNALS.has(result.signal);
+    if (neverRan && (!result.error || result.error.code === "EPIPE")) {
+      continue;
+    }
     if (result.error) {
       // Name the command, not the shell: "spawnSync docker ETIMEDOUT".
       result.error.message = result.error.message.replace("/bin/sh", () => command);
-      return result;
     }
-    if (result.output[3] !== "" || !GROUP_SIGNALS.has(result.signal)) {
-      return result;
-    }
+    return result;
   }
 }
 
