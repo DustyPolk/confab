@@ -71,3 +71,4 @@ Status: done on `feature/backup-status`, two reviews' findings fixed
   does), so under systemd it shows only in the journal.
 - With rootless Docker or user-namespace remapping the posting container may not be able to read a
   `0600` token file. Not tested.
+- Clicking Retry on the Backups section unmounts the button while it loads, so keyboard focus is lost.
