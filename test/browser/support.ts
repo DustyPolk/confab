@@ -101,14 +101,14 @@ export async function signInThroughUi(
   await expect(page).toHaveURL(`${app.baseUrl}/`);
 }
 
-/** Ensures the slide-over navigation drawer is open on mobile viewports (`<= 760px`). */
-export async function ensureMobileNavOpen(page: Page): Promise<void> {
-  const toggle = page.getByTestId("mobile-nav-toggle");
-  if (await toggle.isVisible()) {
-    const expanded = await toggle.getAttribute("aria-expanded");
-    if (expanded !== "true") {
-      await toggle.click();
-    }
+/** On a phone (`<= 760px`), goes to the Home screen, where the Channels and DMs are. */
+export async function openPhoneHome(page: Page): Promise<void> {
+  const tabs = page.getByRole("navigation", { name: "Main" });
+  const back = page.getByTestId("phone-back");
+  if (await tabs.isVisible()) {
+    await tabs.getByRole("link", { name: "Home" }).click();
+  } else if (await back.isVisible()) {
+    await back.click();
   }
 }
 
@@ -132,10 +132,11 @@ export async function expectSignedInIdentity(
 
 /** Opens the Account menu popover from the sidebar footer. */
 export async function openAccountMenu(page: Page): Promise<Locator> {
-  await ensureMobileNavOpen(page);
+  await openPhoneHome(page);
   const menu = page.getByTestId("account-menu");
   if (!(await menu.isVisible())) {
-    await page.getByTestId("account-menu-trigger").click();
+    const youTab = page.getByTestId("you-tab");
+    await ((await youTab.isVisible()) ? youTab : page.getByTestId("account-menu-trigger")).click();
     await expect(menu).toBeVisible();
   }
   return menu;

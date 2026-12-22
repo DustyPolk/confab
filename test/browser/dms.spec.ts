@@ -8,7 +8,7 @@ import {
   uniquePassword,
 } from "../harness";
 import {
-  ensureMobileNavOpen,
+  openPhoneHome,
   horizontalOverflow,
   monitorPage,
   signInThroughUi,
@@ -231,7 +231,7 @@ test("starts a DM from the New message picker only when the first Message is sen
     ).toBeVisible();
     await expect(dmItems(page, "Bob Browser")).toHaveCount(2);
     expect(await horizontalOverflow(page)).toBeLessThanOrEqual(0);
-    await ensureMobileNavOpen(page);
+    await openPhoneHome(page);
     await dmNav.getByRole("link", { name: "New message" }).click();
     await expect(page).toHaveURL(`${app.baseUrl}/dm/new`);
     await expect(

@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 
-import { ensureMobileNavOpen, expectSignedInIdentity, recordFailedRequests } from "./support";
+import { openAccountMenu, expectSignedInIdentity, recordFailedRequests } from "./support";
 
 import {
   acceptInvite,
@@ -428,11 +428,8 @@ test("renders the invite and Admin invitations pages without horizontal overflow
     await page.getByLabel("Password").fill(adminPassword);
     await page.getByRole("button", { name: "Sign in" }).click();
     await expect(page).toHaveURL(`${app.baseUrl}/`);
-    await ensureMobileNavOpen(page);
-    await page
-      .getByRole("navigation", { name: "Administration" })
-      .getByRole("link", { name: "Invites" })
-      .click();
+    const account = await openAccountMenu(page);
+    await account.getByRole("menuitem", { name: "Invites" }).click();
     await expect(page.getByRole("heading", { level: 2, name: "Invitations" })).toBeVisible();
     expect(await horizontalOverflow(page)).toBeLessThanOrEqual(0);
 

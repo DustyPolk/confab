@@ -39,6 +39,7 @@ function canVisitAuthenticatedRoute(
 ): boolean {
   switch (route.kind) {
     case "home":
+    case "conversation_list":
     case "reset":
     case "mentions":
     case "search":

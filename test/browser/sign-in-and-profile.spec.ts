@@ -7,7 +7,7 @@ import {
   type RunningApp,
 } from "../harness";
 import {
-  ensureMobileNavOpen,
+  openPhoneHome,
   expectSignedInIdentity,
   openProfileDialog,
   signOutThroughUi,
@@ -319,7 +319,7 @@ test("renders sign-in and the profile surface without horizontal overflow at mob
     await page.getByLabel("Password").fill(password);
     await page.getByRole("button", { name: "Sign in" }).click();
     await expect(page).toHaveURL(`${app.baseUrl}/`);
-    await ensureMobileNavOpen(page);
+    await openPhoneHome(page);
     await expect(page.getByRole("heading", { level: 1, name: workspaceName })).toBeVisible();
     await expectSignedInIdentity(page, "Mobile Person", "mobile-profile");
     expect(await horizontalOverflow()).toBeLessThanOrEqual(0);

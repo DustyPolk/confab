@@ -131,8 +131,6 @@
   --z-sticky: 10;
   --z-pane: 30;
   --z-dropdown: 40;
-  --z-drawer-backdrop: 50;
-  --z-drawer: 55;
   --z-popover: 60;
   --z-modal: 70;
   --z-dialog: 80;
@@ -176,7 +174,6 @@
   --control-md: 32px;
   --control-lg: 36px;
 
-  --topbar-height: 48px;
   --sidebar-width: 264px;
   --header-height: 56px;
   --right-pane-width: 380px;
@@ -325,7 +322,6 @@ body {
 }
 
 /* Chrome has its own focus color so it keeps 3:1 there */
-.slack-topbar :focus-visible,
 .slack-sidebar :focus-visible {
   outline-color: var(--focus-on-chrome);
 }

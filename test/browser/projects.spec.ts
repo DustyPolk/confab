@@ -206,10 +206,6 @@ test("two members run a project together in the table and on the board", async (
       await admin.emulateMedia({ colorScheme: "dark" });
       await shot(admin, "board-dark");
       await admin.setViewportSize({ width: 390, height: 844 });
-      // The sidebar becomes a drawer at this size; let it finish sliding away.
-      await admin.evaluate(() =>
-        Promise.all(document.getAnimations().map((animation) => animation.finished.catch(() => null))),
-      );
       expect(await horizontalOverflow(admin)).toBe(0);
       await expect(admin.getByRole("button", { name: "Board" })).toBeInViewport({ ratio: 1 });
       await shot(admin, "board-phone");

@@ -7,6 +7,8 @@ import { formatSequenceCursor, parseSequenceCursor } from "./messages";
 import { CHANNEL_SLUG_PATTERN } from "./validation";
 
 export const HOME_PATH = "/";
+/** The list of Conversations as its own screen, on phones. */
+export const CONVERSATION_LIST_PATH = "/home";
 export const SETUP_PATH = "/setup";
 export const SIGN_IN_PATH = "/signin";
 export const INVITE_PATH = "/invite";
@@ -54,6 +56,7 @@ export type AppRoute =
       messageSequence: number | null;
       replyMessageId: string | null;
     }
+  | { kind: "conversation_list" }
   | { kind: "setup" }
   | { kind: "sign_in" }
   | { kind: "invite" }
@@ -332,6 +335,8 @@ export function parseAppRoute(pathname: string, search = ""): AppRoute {
         messageSequence: parseMessageSequenceQuery(search),
         replyMessageId: parseReplyMessageQuery(search),
       };
+    case CONVERSATION_LIST_PATH:
+      return { kind: "conversation_list" };
     case SETUP_PATH:
       return { kind: "setup" };
     case SIGN_IN_PATH:

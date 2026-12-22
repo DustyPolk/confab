@@ -1,5 +1,5 @@
 /* Phones, foldables, and tablets. Three independent conditions:
- *   width   how much room there is. 760px and below has the drawer in place of the sidebar.
+ *   width   how much room there is. 760px and below shows one screen at a time, with a tab bar.
  *   height  a phone on its side is wide but only about 340 to 410px tall.
  *   touch   `pointer: coarse` sizes targets for a finger; `hover: none` replaces what hover reveals.
  * An iPad with a trackpad reports hover, and keeps the desktop controls.
@@ -46,37 +46,63 @@
   }
 }
 
+/* Phone: one screen at a time, each under a single bar */
+
 @media (max-width: 760px) {
-  /* One bar, not two: a conversation's own header sits between the menu button and the edge */
   .shell {
-    --topbar-height: 52px;
-    --header-height: 52px;
+    --header-height: 48px;
+    --tab-bar-height: 52px;
+    --text-base: 15px;
+    --text-md: 16px;
+    background: var(--canvas-bg);
   }
 
-  .shell:has(.shell-main .conversation-header:not(.conversation-header--stacked)) {
-    .slack-topbar {
-      position: absolute;
-      z-index: var(--z-sticky);
-      width: 48px;
-      border: 0;
-      background: none;
-    }
-
-    .slack-topbar > :not([data-testid="mobile-nav-toggle"]) {
-      display: none;
-    }
-
-    .conversation-header:not(.conversation-header--stacked) {
-      padding: 0 var(--space-1) 0 48px;
-      gap: var(--space-1);
-    }
+  .shell:not(.shell--list) .slack-nav-cluster,
+  .shell--list .shell-main {
+    display: none;
   }
 
-  .slack-topbar {
-    --chrome-text: var(--text-strong);
+  /* The way back sits over the left end of the open screen's own header */
+  .phone-back {
+    position: absolute;
+    top: 0;
+    left: 0;
+    z-index: var(--z-sticky);
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: var(--header-height);
+    color: var(--accent);
   }
 
-  .conversation-header-icon {
+  .conversation-header,
+  .conversation-header--stacked {
+    flex-flow: row nowrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-1);
+    min-height: var(--header-height);
+    padding: 0 var(--space-1) 0 var(--space-4);
+    border-bottom: 1px solid var(--border-subtle);
+  }
+
+  .phone-back ~ .slack-frame .conversation-header {
+    padding-left: 44px;
+  }
+
+  .conversation-header h2,
+  .conversation-header--stacked h2 {
+    font-size: 17px;
+  }
+
+  .conversation-header-copy {
+    align-items: center;
+  }
+
+  .conversation-header-icon,
+  .channel-header .notification-picker,
+  .conversation-header--stacked .conversation-subtitle,
+  .conversation-header .conversation-subtitle {
     display: none;
   }
 
@@ -86,36 +112,40 @@
   }
 
   .conversation-header-actions .conversation-pins-trigger > span:not(.pins-count-badge),
-  .notification-picker-label,
-  .notification-picker-trigger > svg:last-child {
+  .conversation-header-actions .notification-picker-label,
+  .conversation-header-actions .notification-picker-trigger > svg:last-child {
     display: none;
   }
 
   .conversation-header-actions .channel-members-trigger,
-  .notification-picker-trigger {
+  .conversation-header-actions .notification-picker-trigger {
     justify-content: center;
     min-width: 44px;
+    min-height: 44px;
   }
 
   .conversation-header-actions .avatar-stack .avatar:nth-child(n + 3) {
     display: none;
   }
 
-  .notification-picker {
-    position: static;
+  .page-scroll {
+    padding: var(--space-4) var(--space-4) 32px;
   }
 
-  .notification-picker-menu {
-    position: fixed;
-    top: calc(var(--header-height) + 4px);
-    right: var(--space-2);
-    width: min(320px, calc(100vw - 16px));
-    max-height: calc(100dvh - var(--header-height) - 16px);
-    overflow-y: auto;
+  .page-scroll-inner {
+    gap: var(--space-6);
   }
 
   .channel-tabs {
+    gap: 20px;
     padding: 0 var(--space-4);
+  }
+
+  /* An open Project or Whiteboard has its own bar with its name and a way back */
+  .channel-view--content > .conversation-header,
+  .channel-view--content > .channel-tabs,
+  .shell:has(.channel-view--content) .phone-back {
+    display: none;
   }
 
   /* Panes and a Task take the whole screen, with their own way back */
@@ -126,11 +156,6 @@
     inset: 0;
     width: 100%;
     height: var(--visible-height, 100dvh);
-  }
-
-  .slack-account-popover {
-    max-height: calc(100dvh - 76px);
-    overflow-y: auto;
   }
 
   .modal-backdrop {
@@ -152,11 +177,706 @@
   .search-input-row {
     gap: var(--space-1);
   }
+
+  /* Home: the Channels and direct messages. Its other links are in the tab bar. */
+
+  .slack-nav-cluster,
+  .slack-sidebar {
+    flex: 1 1 auto;
+    width: auto;
+    min-width: 0;
+    border-right: 0;
+  }
+
+  .slack-sidebar {
+    --sidebar-bg: var(--canvas-bg);
+  }
+
+  .slack-sidebar-header {
+    padding: 0 var(--space-4);
+    border-bottom: 1px solid var(--border-subtle);
+  }
+
+  .slack-workspace-title {
+    font-size: 17px;
+  }
+
+  .slack-sidebar-header .slack-compose-btn,
+  .sidebar-tools > .channel-item,
+  .slack-sidebar nav[aria-label="Mentions"],
+  .slack-sidebar nav[aria-label="Administration"],
+  .slack-sidebar .sidebar-sublink,
+  .slack-sidebar-footer {
+    display: none;
+  }
+
+  .slack-sidebar-scroll {
+    gap: var(--space-3);
+    padding: var(--space-3) var(--space-2) var(--space-4);
+  }
+
+  .sidebar-tools {
+    margin: 0 var(--space-2);
+  }
+
+  .slack-jump-trigger {
+    font-size: var(--text-base);
+  }
+
+  .sidebar-section {
+    gap: 0;
+  }
+
+  .sidebar-section-header {
+    padding: 0;
+  }
+
+  .sidebar-section-toggle {
+    min-height: 40px;
+    font-size: 13px;
+    font-weight: var(--weight-semibold);
+  }
+
+  .sidebar-section-add {
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 40px;
+    color: var(--sidebar-text-muted);
+  }
+
+  .channel-link {
+    height: 44px;
+    gap: 10px;
+    font-size: var(--text-md);
+  }
+
+  .sidebar-empty,
+  .sidebar-loading {
+    font-size: var(--text-base);
+  }
+
+  .unread-badge,
+  .mention-badge {
+    min-width: 20px;
+    height: 20px;
+    font-size: 12px;
+  }
+
+  /* The Channels to join come before the form for a new one */
+  .directory-view .channel-section:first-child {
+    order: 1;
+  }
+
+  /* The filters say what they are ("All conversations", "Anyone") without their labels */
+  .search-filters {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .search-filter-label {
+    position: absolute;
+    clip-path: inset(50%);
+  }
+
+  .search-filter-field,
+  .search-filter-toggle,
+  .search-filter-reset {
+    position: relative;
+    flex: 0 0 auto;
+  }
+
+  .search-filter-select {
+    max-width: 150px;
+  }
+
+  .tab-bar {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    flex: 0 0 auto;
+    height: var(--tab-bar-height);
+    border-top: 1px solid var(--border-subtle);
+    background: var(--canvas-bg);
+  }
+
+  /* While typing, the keyboard takes its place */
+  .shell:has(.shell-main :is(input[type="search"], input[type="text"]):focus) .tab-bar {
+    display: none;
+  }
+
+  .tab-bar-item {
+    appearance: none;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--text-muted);
+    font: inherit;
+    font-size: 11px;
+    font-weight: var(--weight-medium);
+    line-height: 14px;
+    text-decoration: none;
+  }
+
+  .tab-bar-item .avatar {
+    width: 22px;
+    height: 22px;
+  }
+
+  .tab-bar-item[aria-current="page"] {
+    color: var(--accent);
+  }
+
+  .tab-bar-badge {
+    position: absolute;
+    top: 4px;
+    left: calc(50% + 6px);
+    min-width: 18px;
+    height: 18px;
+    border: 2px solid var(--canvas-bg);
+    border-radius: var(--radius-full);
+    box-sizing: content-box;
+    font-size: 11px;
+  }
+
+  /* Menus and pickers are sheets at the bottom, under the thumb. The shadow dims the page. */
+
+  .slack-account-popover,
+  .notification-picker-menu,
+  .property-popup,
+  .context-menu {
+    position: fixed;
+    inset: auto 0 0 !important;
+    width: 100%;
+    max-width: none;
+    max-height: 80dvh;
+    overflow-y: auto;
+    margin: 0;
+    padding: var(--space-3) var(--space-3) var(--space-4);
+    border: 0;
+    border-radius: 14px 14px 0 0;
+    box-shadow: 0 0 0 100vmax var(--backdrop);
+    font-size: var(--text-md);
+  }
+
+  /* One dimming layer, however many levels are open */
+  .context-menu--submenu {
+    box-shadow: none;
+  }
+
+  .property-popup,
+  .notification-picker-menu {
+    z-index: var(--z-popover);
+  }
+
+  .notification-picker {
+    position: static;
+  }
+
+  .context-menu-item,
+  .slack-account-menu-btn {
+    min-height: 48px;
+    gap: var(--space-3);
+    font-size: var(--text-md);
+  }
+
+  .property-popup .option {
+    min-height: 48px;
+  }
+
+  .calendar .calendar-day {
+    height: 44px;
+    font-size: var(--text-base);
+  }
 }
 
-/* The composer is one row until it is used, then shows its formatting buttons */
+@media (max-width: 760px) and (prefers-reduced-motion: no-preference) {
+  .slack-account-popover,
+  .notification-picker-menu,
+  .property-popup,
+  .context-menu {
+    animation: sheet-in 180ms ease-out;
+  }
+}
 
-@media (max-width: 760px), (max-height: 500px) {
+@keyframes sheet-in {
+  from {
+    transform: translateY(24px);
+    opacity: 0;
+  }
+}
+
+/* Projects and Whiteboards on a phone */
+
+@media (max-width: 760px) {
+  .projects {
+    padding: 0 var(--space-4);
+  }
+
+  .project-head {
+    gap: 0 var(--space-1);
+    margin: 0 calc(-1 * var(--space-4));
+    padding: 0 var(--space-2) 0 var(--space-4);
+  }
+
+  .projects-title,
+  .whiteboard-head .projects-title {
+    font-size: 17px;
+  }
+
+  /* One line for the way back, the name, and its actions */
+  .project-head .project-back,
+  .whiteboard-head .project-back {
+    position: relative;
+    align-self: center;
+    justify-content: center;
+    width: 44px;
+    height: var(--header-height);
+    margin: 0 0 0 calc(-1 * var(--space-4));
+    padding: 0;
+    color: var(--accent);
+  }
+
+  .whiteboard-head {
+    min-height: var(--header-height);
+    padding: 0 var(--space-2) 0 var(--space-4);
+    gap: 0;
+  }
+
+  .project-back svg {
+    width: 22px;
+    height: 22px;
+  }
+
+  .project-back span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .project-heading {
+    flex: 1 1 0;
+    min-height: var(--header-height);
+  }
+
+  .project-heading .project-icon {
+    display: none;
+  }
+
+  /* The question needs the room that the name did not */
+  .project-heading:has(.project-confirm) {
+    flex-wrap: wrap;
+    padding: var(--space-2) 0;
+  }
+
+  .project-heading .projects-title {
+    flex: 1 1 auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .content-menu-button {
+    appearance: none;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    max-width: 100%;
+    min-height: 44px;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    letter-spacing: inherit;
+  }
+
+  .content-menu-button span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .content-menu-button svg {
+    flex: 0 0 auto;
+    color: var(--text-subtle);
+  }
+
+  /* The views are icons beside the name, which leaves the rest of the screen to the Tasks */
+  .project-head {
+    border-bottom: 1px solid var(--border-subtle);
+  }
+
+  .project-heading .project-title-input {
+    height: 36px;
+    padding: 0 var(--space-2);
+    border-radius: var(--radius-md);
+    background: var(--surface-subtle);
+  }
+
+  .project-views {
+    flex: 0 0 auto;
+    gap: 0;
+    margin: 0;
+    padding: 2px;
+    border-radius: 12px;
+    background: var(--surface-subtle);
+  }
+
+  .project-head:has(.project-title-input, .project-confirm) .project-views {
+    display: none;
+  }
+
+  .project-view-option {
+    justify-content: center;
+    width: 44px;
+    height: 36px;
+    min-height: 0;
+    padding: 0;
+    border-radius: 10px;
+  }
+
+  .project-view-option svg {
+    width: 20px;
+    height: 20px;
+  }
+
+  .project-view-option[aria-pressed="true"] {
+    background: var(--canvas-bg);
+    box-shadow: var(--shadow-sm);
+    color: var(--accent);
+  }
+
+  .project-view-option span,
+  .project-new span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .projects--open {
+    position: relative;
+  }
+
+  .project-new {
+    position: absolute;
+    right: var(--space-4);
+    bottom: var(--space-4);
+    z-index: 1;
+    width: 56px;
+    height: 56px;
+    padding: 0;
+    border-radius: 50%;
+    box-shadow: var(--shadow-lg);
+  }
+
+  /* Typing already, and the button would cover the field above the keyboard */
+  .projects--open:has(.task-add input:focus) .project-new {
+    display: none;
+  }
+
+  .projects--open > .task-table-scroll,
+  .projects--open > .task-board,
+  .projects--open > .charts {
+    margin: 0 calc(-1 * var(--space-4));
+    padding: 0 var(--space-4) 88px;
+  }
+
+  /* A table is a list here: the name on one line and what is set below it */
+  .task-table,
+  .task-table tbody,
+  .task-table tfoot,
+  .task-table tfoot tr,
+  .task-table tfoot td {
+    display: block;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .task-table thead {
+    display: none;
+  }
+
+  .task-table tbody tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    padding: var(--space-2) 0 var(--space-2);
+    border-bottom: 1px solid var(--border-subtle);
+  }
+
+  .task-table tbody th,
+  .task-table tbody td {
+    border: 0;
+  }
+
+  .task-table tbody th {
+    flex: 1 0 100%;
+  }
+
+  .task-table tbody td {
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+
+  .task-table tbody td:has(.property-empty) {
+    display: none;
+  }
+
+  .task-table .task-name {
+    min-height: 44px;
+    padding: var(--space-2) 0 var(--space-1);
+    font-size: 17px;
+    line-height: 1.35;
+  }
+
+  .task-table .property {
+    width: auto;
+    min-height: 40px;
+    padding: 0 var(--space-4) 0 0;
+    color: var(--text-muted);
+    font-size: var(--text-base);
+  }
+
+  /* The picture says who, and leaves the line to the date and priority */
+  .task-table .person-name,
+  .task-card .person-name {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .task-table .person,
+  .task-card .person {
+    position: relative;
+  }
+
+  /* One column at a time, with the edge of the next one showing */
+  .projects--open > .task-board {
+    grid-template-columns: repeat(4, min(86vw, 440px));
+    gap: var(--space-3);
+    padding-top: var(--space-3);
+    scroll-snap-type: x mandatory;
+  }
+
+  .projects--open > .task-board[data-touch-dragging] {
+    scroll-snap-type: none;
+  }
+
+  .task-lane {
+    padding: var(--space-3);
+    border-radius: 14px;
+  }
+
+  .task-column-head {
+    margin-bottom: var(--space-3);
+  }
+
+  .task-column-head .tag,
+  .task-column-count {
+    font-size: var(--text-md);
+  }
+
+  .task-cards {
+    gap: var(--space-3);
+  }
+
+  .task-card {
+    flex-flow: row wrap;
+    align-items: center;
+    gap: var(--space-2) var(--space-3);
+    padding: 14px 14px var(--space-1);
+    border-radius: 12px;
+  }
+
+  .task-card,
+  .task-card .tag {
+    font-size: var(--text-base);
+  }
+
+  .task-card-title {
+    flex: 1 0 100%;
+    font-size: 17px;
+    line-height: 1.35;
+  }
+
+  .task-card-move {
+    margin-left: auto;
+  }
+
+  .task-card-move .property {
+    width: auto;
+    min-height: 44px;
+    padding: 0 var(--space-1);
+  }
+
+  .task-card-move .property-empty {
+    color: var(--accent);
+    font-weight: var(--weight-semibold);
+  }
+
+  .task-property .property {
+    min-height: 48px;
+  }
+
+  /* A whiteboard is the whole screen. The way back and its name float over it, under the tools. */
+  .whiteboard {
+    position: relative;
+  }
+
+  .whiteboard-head {
+    position: absolute;
+    top: 64px;
+    left: var(--space-2);
+    z-index: 1;
+    gap: var(--space-1);
+    max-width: calc(100% - 72px);
+    min-height: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  .whiteboard-head .project-back,
+  .whiteboard-head .project-heading {
+    min-height: 44px;
+    height: auto;
+    margin: 0;
+    border-radius: 22px;
+    background: var(--canvas-bg);
+    box-shadow: var(--shadow-md);
+  }
+
+  .whiteboard-head .project-back {
+    height: 44px;
+  }
+
+  .whiteboard-head .project-heading {
+    flex: 0 1 auto;
+    min-width: 0;
+    padding: 0 14px;
+  }
+
+  .whiteboard-head .project-heading .projects-title {
+    font-size: var(--text-base);
+  }
+
+  .whiteboard-status--saved,
+  .whiteboard-status--saving {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .whiteboard-status--retrying,
+  .whiteboard-status--refused {
+    padding: var(--space-2) var(--space-3);
+    border-radius: var(--radius-lg);
+    background: var(--error-bg);
+  }
+
+  .whiteboard-head:has(.whiteboard-status--retrying, .whiteboard-status--refused, .project-confirm) {
+    flex-wrap: wrap;
+  }
+
+  /* A menu of tools drops down over the same place */
+  .whiteboard:has(.App-toolbar--mobile .dropdown-menu) .whiteboard-head {
+    display: none;
+  }
+
+  /* Its hints are about keys that a phone does not have */
+  .whiteboard-canvas .excalidraw .HintViewer {
+    display: none;
+  }
+
+  /* The drawing tools fill the width, so each one is as large as it can be */
+  .whiteboard-canvas .excalidraw .App-toolbar--mobile {
+    width: calc(100vw - 16px);
+    max-width: 520px;
+  }
+
+  .whiteboard-canvas .excalidraw .App-toolbar--mobile .Stack_horizontal {
+    justify-content: space-between;
+    gap: 0;
+  }
+
+  .whiteboard-canvas .excalidraw .App-toolbar--mobile .ToolIcon__icon {
+    width: 36px;
+    height: 40px;
+  }
+
+  .whiteboard-canvas .excalidraw .App-toolbar--mobile .ToolIcon__icon svg {
+    width: 20px;
+    height: 20px;
+  }
+
+  /* Neither is needed with a finger: the library is empty, and the lock is a shortcut */
+  .whiteboard-canvas .excalidraw .mobile-misc-tools-container .default-sidebar-trigger,
+  .whiteboard-canvas .excalidraw .mobile-misc-tools-container .ToolIcon:has([data-testid="toolbar-lock"]) {
+    display: none;
+  }
+
+  .whiteboard-canvas .excalidraw .mobile-misc-tools-container .ToolIcon__icon {
+    width: 44px;
+    height: 44px;
+  }
+
+  .project-completion progress {
+    width: 72px;
+    flex: 0 0 auto;
+  }
+
+  .task-table .task-add input {
+    height: 48px;
+    padding-left: 26px;
+  }
+
+  .task-table .task-add svg {
+    left: 0;
+  }
+
+  .task-table tfoot .task-table-totals {
+    display: flex;
+    gap: var(--space-4);
+  }
+
+  .task-table tfoot .task-table-totals td {
+    width: auto;
+    padding: 0;
+  }
+
+  .task-board {
+    grid-template-columns: repeat(4, 82vw);
+    padding-top: var(--space-3) !important;
+  }
+
+  .task-page-title {
+    font-size: 22px;
+  }
+
+  .task-property {
+    grid-template-columns: 112px minmax(0, 1fr);
+    min-height: 44px;
+  }
+}
+
+/* The composer is one row, used or not, so opening the keyboard does not also make it grow */
+
+@media (max-width: 760px), (pointer: coarse) {
   .slack-composer-box {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) auto;
@@ -169,8 +889,17 @@
     grid-column: 1 / -1;
   }
 
-  .slack-composer-box:not(:focus-within) .composer-toolbar {
+  .slack-composer-box:not(.slack-composer-box--formatting) .composer-toolbar,
+  .composer-mention-btn {
     display: none;
+  }
+
+  .composer-tool-btn.composer-format-toggle {
+    display: inline-flex;
+  }
+
+  .composer-format-toggle[aria-pressed="true"] {
+    color: var(--accent);
   }
 
   .composer-toolbar {
@@ -239,53 +968,52 @@
 
 /* A phone on its side: spend the height on content */
 
-@media (max-height: 500px) {
-  .shell {
-    --topbar-height: 44px;
-    --header-height: 44px;
-  }
+.short-screen .shell {
+  --header-height: 44px;
+}
 
-  .conversation-header--stacked {
-    padding-top: var(--space-2);
-  }
+.short-screen .conversation-header--stacked {
+  padding-top: var(--space-2);
+}
 
-  .conversation-header--stacked .conversation-subtitle {
-    display: none;
-  }
+.short-screen .conversation-header--stacked .conversation-subtitle {
+  display: none;
+}
 
-  .auth-layout {
-    justify-content: flex-start;
-    gap: var(--space-3);
-    padding-block: var(--space-4);
-  }
+.short-screen .auth-layout {
+  justify-content: flex-start;
+  gap: var(--space-3);
+  padding-block: var(--space-4);
+}
 
-  .image-lightbox-backdrop {
-    padding: 0;
-  }
+.short-screen .image-lightbox-backdrop {
+  padding: 0;
+}
 
-  .image-lightbox-dialog {
-    max-height: 100dvh;
-  }
+.short-screen .image-lightbox-dialog {
+  max-height: 100dvh;
+}
 
-  .image-lightbox-stage {
-    min-height: 0;
-  }
+.short-screen .image-lightbox-stage {
+  min-height: 0;
+}
 
-  .image-lightbox-image {
-    max-height: calc(100dvh - 96px);
-  }
+.short-screen .image-lightbox-image {
+  max-height: calc(100dvh - 96px);
+}
 
-  /* An open whiteboard needs the height, and its back arrow leads to the same place */
-  .channel-tabs:has(~ .whiteboard) {
-    display: none;
-  }
+/* An open whiteboard needs the height, and its back arrow leads to the same place */
+.short-screen .channel-view--content > .channel-tabs {
+  display: none;
+}
 
-  .projects--open {
+@media (min-width: 761px) {
+  .short-screen .projects--open {
     overflow-y: auto;
   }
 
-  .projects--open .task-table-scroll,
-  .projects--open .task-board {
+  .short-screen .projects--open .task-table-scroll,
+  .short-screen .projects--open .task-board {
     flex: 1 0 auto;
     min-height: 220px;
     overflow-y: visible;
@@ -294,7 +1022,7 @@
 
 /* The emoji picker opens from a row inside a scrolling list, which would cut it off */
 
-@media (max-width: 760px), (max-height: 500px), (pointer: coarse) {
+@media (max-width: 760px), (pointer: coarse) {
   .reaction-picker,
   .reaction-picker--right {
     position: fixed;
@@ -318,7 +1046,7 @@
     ),
   select,
   textarea:not(.task-page-title, .excalidraw *),
-  .whiteboard-head .projects-title {
+  .whiteboard-head .project-title-input {
     font-size: var(--text-lead) !important;
   }
 }
@@ -339,11 +1067,6 @@
   [role="option"] {
     /* No double-tap zoom, so a tap acts at once */
     touch-action: manipulation;
-  }
-
-  .slack-mobile-menu-btn {
-    width: 44px;
-    height: 44px;
   }
 
   .slack-compose-btn,
@@ -367,10 +1090,6 @@
   .sidebar-section-toggle,
   .slack-theme-option {
     min-height: 40px;
-  }
-
-  .sidebar-tools {
-    margin-bottom: -4px;
   }
 
   .slack-account-menu-btn,
@@ -434,10 +1153,6 @@
   .calendar-head button {
     width: 40px;
     height: 40px;
-  }
-
-  .property-popup {
-    width: 296px;
   }
 
   .task-page-bar {
@@ -535,4 +1250,22 @@
   z-index: var(--z-overlay);
   box-shadow: var(--shadow-lg);
   pointer-events: none;
+}
+
+@media (max-width: 760px) {
+  .channel-details-notifications {
+    display: block;
+  }
+
+  .channel-details-notifications .notification-picker-trigger {
+    min-height: 44px;
+    padding-left: 0;
+    font-size: var(--text-md);
+  }
+}
+
+@media (min-width: 761px) and (pointer: coarse) {
+  .property-popup {
+    width: 296px;
+  }
 }

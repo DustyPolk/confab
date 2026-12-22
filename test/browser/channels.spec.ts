@@ -7,7 +7,7 @@ import {
   uniquePassword,
 } from "../harness";
 import {
-  ensureMobileNavOpen,
+  openPhoneHome,
   horizontalOverflow,
   monitorPage,
   openChannelMembers,
@@ -226,7 +226,7 @@ test("manages a private Channel with the MemberPicker, updates sidebars, and den
       expect(await horizontalOverflow(bobPage)).toBeLessThanOrEqual(0);
 
       // Create a private Channel from the directory.
-      await ensureMobileNavOpen(bobPage);
+      await openPhoneHome(bobPage);
       await channelsNav(bobPage).getByRole("link", { name: "Browse channels" }).click();
       await expect(bobPage).toHaveURL(`${app.baseUrl}/channels`);
       await expect(bobPage.getByRole("heading", { level: 2, name: "Channel directory" })).toBeVisible();
@@ -272,13 +272,13 @@ test("manages a private Channel with the MemberPicker, updates sidebars, and den
       // The private Channel never appears in the public directory. On a phone the pane
       // covers the navigation button, so close it first.
       await bobPage.getByRole("button", { name: "Close members" }).click();
-      await ensureMobileNavOpen(bobPage);
+      await openPhoneHome(bobPage);
       await channelsNav(bobPage).getByRole("link", { name: "Browse channels" }).click();
       await expect(bobPage).toHaveURL(`${app.baseUrl}/channels`);
       await expect(channelRows(bobPage).filter({ hasText: "#leadership" })).toHaveCount(0);
       await expect(channelRows(bobPage).filter({ hasText: "#general" })).toHaveCount(1);
       expect(await horizontalOverflow(bobPage)).toBeLessThanOrEqual(0);
-      await ensureMobileNavOpen(bobPage);
+      await openPhoneHome(bobPage);
       await channelsNav(bobPage).getByRole("link", { name: "#leadership" }).click();
       await expect(bobPage).toHaveURL(`${app.baseUrl}/channels/leadership`);
 

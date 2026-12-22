@@ -22,6 +22,7 @@ import { ApiRequestError, fetchMembers, fetchSearch } from "./api";
 import { CloseIcon, PaperclipIcon, SearchIcon } from "./Icons";
 import { MarkdownExcerpt } from "./MarkdownBody";
 import { formatMessageTimestamp } from "./MessageItem";
+import { isTouchPrimary } from "./touch";
 import { UserAvatar } from "./UserAvatar";
 import { useUserIdentity } from "./user-identity";
 import type { UserIdentityProjection } from "./user-identity-store";
@@ -209,7 +210,10 @@ export function SearchPage({
   }, []);
 
   useEffect(() => {
-    inputRef.current?.focus();
+    // On a phone this is a tab that is passed through, and the keyboard would cover it.
+    if (!isTouchPrimary()) {
+      inputRef.current?.focus();
+    }
   }, []);
 
   // Sync local query state when the URL `?q=` parameter changes (for example

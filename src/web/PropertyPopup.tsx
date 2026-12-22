@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, type ReactNode, type RefObject } from "react";
 
+import { isPhoneLayout } from "./phone-layout";
 import { isTouchPrimary } from "./touch";
 
 const EDGE_GAP = 8;
@@ -14,6 +15,7 @@ export interface PropertyPopupProps {
 /**
  * A small panel over a property's value. It is a native popover, so it sits
  * above everything, is never clipped, and closes on Escape or an outside press.
+ * On a phone it is a sheet at the bottom of the screen, placed by the stylesheet.
  */
 export function PropertyPopup({
   anchor,
@@ -32,21 +34,26 @@ export function PropertyPopup({
       return;
     }
     popup.showPopover();
-    const box = from.getBoundingClientRect();
-    const { offsetWidth: width, offsetHeight: height } = popup;
-    const left = Math.min(box.left, window.innerWidth - width - EDGE_GAP);
-    const below = box.bottom + height + EDGE_GAP <= window.innerHeight;
-    const top = below ? box.bottom : box.top - height;
-    popup.style.left = `${Math.max(EDGE_GAP, left)}px`;
-    popup.style.top = `${Math.max(EDGE_GAP, Math.min(top, window.innerHeight - height - EDGE_GAP))}px`;
+    if (!isPhoneLayout()) {
+      const box = from.getBoundingClientRect();
+      const { offsetWidth: width, offsetHeight: height } = popup;
+      const left = Math.min(box.left, window.innerWidth - width - EDGE_GAP);
+      const below = box.bottom + height + EDGE_GAP <= window.innerHeight;
+      const top = below ? box.bottom : box.top - height;
+      popup.style.left = `${Math.max(EDGE_GAP, left)}px`;
+      popup.style.top = `${Math.max(EDGE_GAP, Math.min(top, window.innerHeight - height - EDGE_GAP))}px`;
+    }
     const first = popup.querySelector<HTMLElement>("[data-autofocus]");
     // Focusing a field on a phone opens its keyboard or date wheel over the choices below it.
-    (first instanceof HTMLInputElement && isTouchPrimary() ? popup : first)?.focus();
+    (first instanceof HTMLInputElement && isTouchPrimary() ? popup : first)?.focus({ preventScroll: true });
   }, [anchor]);
 
-  // The panel does not follow its anchor, so it closes when the page moves.
+  // The panel does not follow its anchor, so it closes when the page moves. A sheet has no anchor.
   useEffect(() => {
     const close = (event: Event): void => {
+      if (isPhoneLayout() && event.type === "scroll") {
+        return;
+      }
       if (!(event.target instanceof Node && ref.current?.contains(event.target))) {
         onCloseRef.current();
       }

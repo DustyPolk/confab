@@ -45,6 +45,7 @@ import {
   QuoteIcon,
   SendIcon,
   StrikethroughIcon,
+  TitleIcon,
 } from "./Icons";
 import { MentionSuggestions, useMentionAutocomplete } from "./MentionAutocomplete";
 import { useWebTransport } from "./realtime";
@@ -525,6 +526,8 @@ export function MessageStreamComposer({
     handlePaste,
   } = controller;
 
+  /** Phones show the formatting buttons only when asked, so the composer keeps one height. */
+  const [formatting, setFormatting] = useState(false);
   const [isDragActive, setIsDragActive] = useState(false);
   const dragDepthRef = useRef(0);
 
@@ -635,7 +638,7 @@ export function MessageStreamComposer({
         ) : null}
 
         <div
-          className={`slack-composer-box${isDragActive ? " slack-composer-box--drag-active" : ""}`}
+          className={`slack-composer-box${isDragActive ? " slack-composer-box--drag-active" : ""}${formatting ? " slack-composer-box--formatting" : ""}`}
         >
           {isDragActive ? (
             <div
@@ -768,7 +771,18 @@ export function MessageStreamComposer({
               />
               <button
                 type="button"
-                className="composer-tool-btn"
+                className="composer-tool-btn composer-format-toggle"
+                aria-label="Formatting"
+                aria-pressed={formatting}
+                disabled={composerDisabled}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => setFormatting((shown) => !shown)}
+              >
+                <TitleIcon size={19} />
+              </button>
+              <button
+                type="button"
+                className="composer-tool-btn composer-mention-btn"
                 title="Mention someone (@)"
                 aria-label="Mention someone"
                 disabled={composerDisabled}

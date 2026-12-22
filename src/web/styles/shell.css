@@ -1,5 +1,4 @@
-/* Two-column locked-viewport shell: Workspace sidebar and main canvas, with a slim top bar on
- * mobile only. */
+/* Two-column locked-viewport shell: Workspace sidebar and main canvas. */
 
 .shell {
   display: flex;
@@ -11,40 +10,12 @@
   background: var(--chrome-bg);
 }
 
-/* Mobile top bar */
+/* Only phones have these; see mobile.css */
 
-.slack-topbar {
+.phone-back,
+.sidebar-section-add,
+.tab-bar {
   display: none;
-}
-
-.slack-mobile-menu-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 40px;
-  height: 40px;
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-md);
-  background: transparent;
-  color: var(--chrome-text);
-  cursor: pointer;
-}
-
-.slack-mobile-menu-btn:hover,
-.slack-mobile-menu-btn[aria-current="page"] {
-  background: var(--chrome-hover);
-}
-
-.slack-topbar-workspace-mini {
-  flex: 1 1 auto;
-  min-width: 0;
-  font-size: var(--text-md);
-  font-weight: var(--weight-semibold);
-  color: var(--chrome-text);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 /* Floats over the canvas so a dropped connection never shifts the layout */
@@ -110,7 +81,7 @@
   flex: 0 0 auto;
 }
 
-/* Main frame below top bar */
+/* Main frame */
 
 .slack-frame {
   position: relative;
@@ -119,10 +90,6 @@
   min-height: 0;
   min-width: 0;
   background: var(--chrome-bg);
-}
-
-.slack-drawer-backdrop {
-  display: none;
 }
 
 .slack-nav-cluster {
@@ -323,6 +290,7 @@
   font-size: var(--text-base);
   font-weight: var(--weight-medium);
   text-align: left;
+  text-decoration: none;
   cursor: pointer;
 }
 
@@ -819,58 +787,4 @@
   border-top: 1px solid var(--border-subtle);
   color: var(--text-muted);
   font-size: var(--text-xs);
-}
-
-/* Responsive mobile drawer (<= 760px) */
-
-@media (max-width: 760px) {
-  .slack-topbar {
-    display: flex;
-    align-items: center;
-    gap: var(--space-1);
-    height: var(--topbar-height);
-    flex: 0 0 auto;
-    padding: 0 var(--space-1);
-    border-bottom: 1px solid var(--sidebar-border);
-    background: var(--chrome-bg);
-    color: var(--chrome-text);
-  }
-
-  .channel-link,
-  .sidebar-sublink {
-    height: 40px;
-  }
-
-  .slack-nav-cluster {
-    position: fixed;
-    top: var(--topbar-height);
-    bottom: 0;
-    left: 0;
-    z-index: var(--z-drawer);
-    width: min(320px, 88vw);
-    transform: translateX(-105%);
-    transition: transform var(--motion-base);
-    box-shadow: var(--shadow-lg);
-  }
-
-  .slack-nav-cluster--open {
-    transform: translateX(0);
-  }
-
-  .slack-drawer-backdrop {
-    display: block;
-    position: fixed;
-    top: var(--topbar-height);
-    right: 0;
-    bottom: 0;
-    left: 0;
-    z-index: var(--z-drawer-backdrop);
-    background: var(--backdrop);
-  }
-
-  .slack-sidebar {
-    flex: 1 1 auto;
-    width: auto;
-    border-right: 0;
-  }
 }

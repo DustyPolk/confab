@@ -88,7 +88,9 @@ export function useTouchDrag(board: RefObject<HTMLElement | null>, handlers: Tou
     const onTouchStart = (event: TouchEvent): void => {
       const touch = event.touches[0];
       const target =
-        event.target instanceof Element ? event.target.closest<HTMLElement>("[data-task-id]") : null;
+        event.target instanceof Element && event.target.closest(".property-popup") === null
+          ? event.target.closest<HTMLElement>("[data-task-id]")
+          : null;
       if (event.touches.length !== 1 || touch === undefined || target === null) {
         cancel();
         return;

@@ -3540,10 +3540,10 @@ and known deferred items are recorded in [docs/release-notes.md](release-notes.m
 
 ```sh
 pnpm install --frozen-lockfile
-pnpm exec playwright install chromium   # one-time per host
+pnpm exec playwright install chromium webkit   # one-time per host
 pnpm typecheck
 pnpm test
-pnpm test:e2e                # all Chromium specs, including test/browser/release-smoke.spec.ts
+pnpm test:e2e                # all browser specs, including test/browser/release-smoke.spec.ts
 pnpm smoke:production        # 13-check production image + Caddy stack smoke (free loopback 80/443)
 pnpm test:backup-restore     # real backup/restore/retention/failure drill (free loopback 80/443)
 ```

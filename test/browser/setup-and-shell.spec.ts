@@ -7,7 +7,7 @@ import {
   waitForSetupInfo,
   type RunningApp,
 } from "../harness";
-import { ensureMobileNavOpen, expectSignedInIdentity, recordFailedRequests } from "./support";
+import { openPhoneHome, expectSignedInIdentity, recordFailedRequests } from "./support";
 
 interface BrowserMonitor {
   externalRequests: string[];
@@ -193,7 +193,7 @@ test("renders the setup page and authenticated shell without horizontal overflow
     await page.getByRole("button", { name: "Create Workspace" }).click();
 
     await expect(page).toHaveURL(`${app.baseUrl}/`);
-    await ensureMobileNavOpen(page);
+    await openPhoneHome(page);
     await expect(page.getByRole("heading", { level: 1, name: workspaceName })).toBeVisible();
     await expect(page.getByRole("navigation", { name: "Channels" }).getByRole("link", { name: "#general" })).toBeVisible();
     await expectSignedInIdentity(page, "Mobile Admin", "mobile-admin", "Admin");
