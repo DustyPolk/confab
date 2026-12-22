@@ -16,6 +16,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { whiteboardElementProblem, type Whiteboard, type WhiteboardElement } from "../shared/whiteboards";
 import type { ApiRequestError } from "./api";
 import type { LoadedDrawing } from "./use-whiteboards";
+import { withoutNewRevisions } from "./whiteboard-revisions";
 import { WhiteboardSync, type SyncStatus } from "./whiteboard-sync";
 import { fetchWhiteboard, saveWhiteboardElements } from "./whiteboards-api";
 
@@ -36,9 +37,28 @@ const UI_OPTIONS: EditorProps["UIOptions"] = {
   tools: { image: false },
 };
 
-/** The server keeps elements as opaque JSON; `restoreElements` repairs what it returns. */
+/**
+ * The server keeps elements as opaque JSON; `restoreElements` repairs what it
+ * returns. It also renumbers them as if they were the whole drawing, which
+ * `mergeElements` does later with all of it at hand, so that is undone here.
+ */
 function fromServer(elements: readonly WhiteboardElement[]): RemoteElements {
-  return restoreElements(elements as unknown as SceneElements, null) as unknown as RemoteElements;
+  const sent = new Map(elements.map((element) => [element.id, element as Partial<SceneElements[number]>]));
+  return restoreElements(elements as unknown as SceneElements, null).map((element) => {
+    const { version, versionNonce, updated, index } = { ...element, ...sent.get(element.id) };
+    return { ...element, version, versionNonce, updated, index };
+  }) as unknown as RemoteElements;
+}
+
+/** Puts elements from the server and the editor's own together, in drawing order. */
+function mergeElements(
+  local: SceneElements,
+  remote: RemoteElements,
+  appState: Parameters<typeof reconcileElements>[2],
+): ReturnType<typeof reconcileElements> {
+  return withoutNewRevisions([...local, ...remote], () =>
+    reconcileElements(local, remote, appState),
+  );
 }
 
 function toServer(elements: SceneElements): readonly WhiteboardElement[] {
@@ -88,7 +108,11 @@ export default function WhiteboardCanvas({
 }: WhiteboardCanvasProps): React.JSX.Element {
   const [api, setApi] = useState<EditorApi | null>(null);
   const [initialData] = useState(() => ({
-    elements: fromServer(drawing.detail.elements),
+    elements: mergeElements(
+      [],
+      fromServer(drawing.detail.elements),
+      {} as Parameters<typeof reconcileElements>[2],
+    ),
     scrollToContent: true,
   }));
   const syncRef = useRef<WhiteboardSync | null>(null);
@@ -114,7 +138,7 @@ export default function WhiteboardCanvas({
                 complete.keep(element as unknown as WhiteboardElement),
             );
           api.updateScene({
-            elements: reconcileElements(local, fromServer(elements), api.getAppState()),
+            elements: mergeElements(local, fromServer(elements), api.getAppState()),
             captureUpdate: CaptureUpdateAction.NEVER,
           });
         },
