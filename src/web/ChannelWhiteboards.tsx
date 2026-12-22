@@ -4,11 +4,11 @@ import { ContentList, type ContentColumn } from "./ContentList";
 import { CalendarIcon, TitleIcon, UsersIcon, WhiteboardIcon } from "./Icons";
 import { channelWhiteboardsPath, handleSpaLinkClick } from "./router";
 import { PersonLabel } from "./TaskFieldControls";
-import type { ChannelContentHandlers } from "./use-live-resource";
+import type { AccessEndHandlers } from "./live-resource";
 import { useWhiteboardList } from "./use-whiteboards";
 import { WhiteboardView } from "./WhiteboardView";
 
-export interface ChannelWhiteboardsProps extends ChannelContentHandlers {
+export interface ChannelWhiteboardsProps extends AccessEndHandlers {
   channel: ChannelSummary;
   session: AuthSessionResponse;
   members: readonly MemberDirectoryEntry[] | null;

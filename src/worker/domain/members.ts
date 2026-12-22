@@ -357,8 +357,9 @@ export function updateMember(
           input.targetUserId,
         );
         revokeSessionsForUser(sql, input.targetUserId, { nowMs });
-        // Read before the private Channels go. The seats that stay in public
-        // Channels leave their lists too, which show active Members only.
+        // Read before the private Channel memberships go. The Channel memberships
+        // that stay, in public Channels, leave their lists too: a list shows
+        // active Members only.
         changedChannelIds = joinedChannelIds(sql, input.targetUserId);
         removeFromPrivateChannels(sql, input.targetUserId);
         // Pending reset links are revoked together with the deactivation so a

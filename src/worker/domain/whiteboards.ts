@@ -27,10 +27,10 @@ import {
   renameContent,
   toPerson,
   type AccessFailure,
+  type ChannelRefInput,
   type ContentKind,
   type CreateContentResult,
   type DeleteContentResult,
-  type ListContentInput,
   type ListContentResult,
   type RateLimited,
   type WriteContentResult,
@@ -119,7 +119,7 @@ const WHITEBOARDS: ContentKind<Whiteboard> = {
   },
 };
 
-export type ListWhiteboardsInput = ListContentInput;
+export type ListWhiteboardsInput = ChannelRefInput;
 export type ListWhiteboardsResult = ListContentResult<Whiteboard>;
 
 export function listWhiteboards(

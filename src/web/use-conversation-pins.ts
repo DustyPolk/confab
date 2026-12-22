@@ -10,7 +10,8 @@ import {
 } from "./api";
 import { applyPinEvent, withoutPin } from "./pin-state";
 import { useRealtime } from "./realtime";
-import { useLiveResource, type ChannelContentHandlers } from "./use-live-resource";
+import type { AccessEndHandlers } from "./live-resource";
+import { useLiveResource } from "./use-live-resource";
 
 export interface ConversationPinsController {
   readonly pins: readonly ConversationPin[] | null;
@@ -26,7 +27,7 @@ export interface ConversationPinsController {
 /** Loads the Pins of one Conversation, or of none while its ID is null, and keeps them live. */
 export function useConversationPins(
   conversationId: string | null,
-  handlers: ChannelContentHandlers,
+  handlers: AccessEndHandlers,
 ): ConversationPinsController {
   const { onSignedOut, onAccessLost } = handlers;
   const { subscribe } = useRealtime();
@@ -50,8 +51,7 @@ export function useConversationPins(
     refresh,
     change,
   } = useLiveResource(load, applyEvent, handlers, {
-    quietReconnect: true,
-    keepOnAccessLost: true,
+    keepContent: true,
   });
 
   // The event says that a Pin was added, but does not carry it.

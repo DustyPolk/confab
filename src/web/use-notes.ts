@@ -3,7 +3,8 @@ import { useCallback } from "react";
 
 import type { RealtimeEvent } from "../shared/realtime";
 import type { Note, NoteDetailResponse } from "../shared/notes";
-import { useLiveResource, type ChannelContentHandlers } from "./use-live-resource";
+import type { AccessEndHandlers } from "./live-resource";
+import { useLiveResource } from "./use-live-resource";
 import { useOpenContent, type OpenContent } from "./use-open-content";
 import { applyNoteListEvent, upsertNote } from "./note-state";
 import { createNote, fetchNote, fetchNotes } from "./notes-api";
@@ -17,7 +18,7 @@ export interface NoteList {
 
 export function useNoteList(
   channelId: string,
-  handlers: ChannelContentHandlers,
+  handlers: AccessEndHandlers,
 ): NoteList {
   const load = useCallback(
     async (signal: AbortSignal): Promise<readonly Note[]> =>
@@ -52,7 +53,7 @@ const loadNote = async (noteId: string, signal: AbortSignal) => {
 
 export function useOpenNote(
   noteId: string,
-  handlers: ChannelContentHandlers,
+  handlers: AccessEndHandlers,
 ): OpenContent<Note, NoteDetailResponse> {
   return useOpenContent(noteId, loadNote, selectNote, handlers);
 }

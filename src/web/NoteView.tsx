@@ -8,12 +8,12 @@ import { NoteIcon } from "./Icons";
 import { deleteNote, renameNote } from "./notes-api";
 import { useRealtime } from "./realtime";
 import { channelNotesPath } from "./router";
-import type { ChannelContentHandlers } from "./use-live-resource";
+import type { AccessEndHandlers } from "./live-resource";
 import { useOpenNote } from "./use-notes";
 
 const NoteEditor = lazy(() => import("./NoteEditor"));
 
-export interface NoteViewProps extends ChannelContentHandlers {
+export interface NoteViewProps extends AccessEndHandlers {
   channel: ChannelSummary;
   session: AuthSessionResponse;
   members: readonly MemberDirectoryEntry[] | null;

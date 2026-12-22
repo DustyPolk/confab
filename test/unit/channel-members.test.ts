@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ChannelMemberListResponse, MemberDirectoryEntry } from "../../src/shared/api";
-import { buildChannelMembersUpdatedEvent } from "../../src/shared/realtime";
+import {
+  buildChannelMembersUpdatedEvent,
+  buildPresenceSnapshotEvent,
+} from "../../src/shared/realtime";
 import { createChannelMembersStore } from "../../src/web/channel-members";
 import { ApiRequestError } from "../../src/web/transport";
 import { createDeferred, createInMemoryWebTransport, flushMicrotasks } from "./in-memory-transport";
@@ -366,6 +369,30 @@ describe("when the server says the Channel's members changed", () => {
     await t.answer(2, ada);
     expect(t.handles()).toEqual(["ada"]);
   });
+
+  it.each(["before", "after"])(
+    "catches up on what it missed when the list loads %s the tab's first connection opens",
+    async (order) => {
+      const t = setupLive();
+      // The server greets each new connection with who is online. The first
+      // one is no reconnect, and a change just before it was never announced.
+      const connectionOpens = () =>
+        t.transport.realtime.emit(buildPresenceSnapshotEvent([ada.id]));
+      if (order === "before") {
+        await t.answer(0, ada);
+        connectionOpens();
+        await settle();
+      } else {
+        connectionOpens();
+        await settle();
+        await t.answer(0, ada);
+      }
+      expect(t.requests).toHaveLength(2);
+      expect(t.handles()).toEqual(["ada"]);
+      await t.answer(1, ada, bob);
+      expect(t.handles()).toEqual(["ada", "bob"]);
+    },
+  );
 
   it("starts nothing once the Channel is closed", async () => {
     const t = setupLive();

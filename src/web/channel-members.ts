@@ -5,6 +5,7 @@
  * the option to delete Channel content all read this list, so they always agree.
  */
 import type { MemberDirectoryEntry } from "../shared/api";
+import type { AccessEndHandlers } from "./live-resource";
 import { ApiRequestError, type WebTransportPort } from "./transport";
 
 /** How long changes announced close together wait, so that they cause one fetch. */
@@ -15,11 +16,6 @@ export interface ChannelMembersSnapshot {
   readonly members: readonly MemberDirectoryEntry[] | null;
   /** Why the first load failed. A failed refresh keeps the last list and shows nothing. */
   readonly error: string | null;
-}
-
-export interface ChannelMembersHandlers {
-  onSignedOut: () => void;
-  onAccessLost: () => Promise<void>;
 }
 
 export interface ChannelMembersStore {
@@ -35,7 +31,7 @@ export interface ChannelMembersStore {
   add(userId: string): Promise<void>;
   /** Removes a Channel member. Rejects with the reason when the server refuses. */
   remove(userId: string): Promise<void>;
-  setHandlers(handlers: ChannelMembersHandlers): void;
+  setHandlers(handlers: AccessEndHandlers): void;
 }
 
 /** The order the server lists Channel members in: by display name, then Handle. */
@@ -62,7 +58,7 @@ export function createChannelMembersStore(options: {
   const { transport, channelId } = options;
   const listeners = new Set<() => void>();
   let snapshot: ChannelMembersSnapshot = { members: null, error: null };
-  let handlers: ChannelMembersHandlers | null = null;
+  let handlers: AccessEndHandlers | null = null;
   let unsubscribe: (() => void) | null = null;
   let loading: AbortController | null = null;
   let loadsStarted = 0;
@@ -201,9 +197,11 @@ export function createChannelMembersStore(options: {
         return;
       }
       const unsubscribeEvents = transport.realtime.subscribe((event) => {
+        // The server sends `presence.snapshot` when a connection opens. A change
+        // before the tab's first one was not announced, and that one is no reconnect.
         if (
-          event.type === "channel-members.updated" &&
-          event.payload.conversationId === channelId
+          event.type === "presence.snapshot" ||
+          (event.type === "channel-members.updated" && event.payload.conversationId === channelId)
         ) {
           handleChange();
         }

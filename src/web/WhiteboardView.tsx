@@ -7,7 +7,7 @@ import type { SyncStatus } from "./content-sync";
 import { WhiteboardIcon } from "./Icons";
 import { useRealtime } from "./realtime";
 import { channelWhiteboardsPath } from "./router";
-import type { ChannelContentHandlers } from "./use-live-resource";
+import type { AccessEndHandlers } from "./live-resource";
 import { useOpenWhiteboard } from "./use-whiteboards";
 import { deleteWhiteboard, renameWhiteboard } from "./whiteboards-api";
 
@@ -37,7 +37,7 @@ function useAppliedTheme(): "light" | "dark" {
   return theme;
 }
 
-export interface WhiteboardViewProps extends ChannelContentHandlers {
+export interface WhiteboardViewProps extends AccessEndHandlers {
   channel: ChannelSummary;
   session: AuthSessionResponse;
   members: readonly MemberDirectoryEntry[] | null;
