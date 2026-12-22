@@ -147,6 +147,8 @@ export async function signInThroughUi(
 export async function openPhoneHome(page: Page): Promise<void> {
   const tabs = page.getByRole("navigation", { name: "Main" });
   const back = page.getByTestId("phone-back");
+  // Which of the two shows can only be told once Confab has opened.
+  await expect(page.locator(".shell")).toBeVisible();
   if (await tabs.isVisible()) {
     await tabs.getByRole("link", { name: "Home" }).click();
   } else if (await back.isVisible()) {
