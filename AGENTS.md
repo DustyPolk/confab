@@ -2,7 +2,7 @@
 
 ### Issue tracker
 
-Issues and specs live as local markdown files under `.scratch/<feature-slug>/`. See `docs/agents/issue-tracker.md`.
+The maintainers' specs and tickets live as local markdown files under `.scratch/<feature-slug>/`. Bug reports and feature requests from users live in GitHub issues. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 
