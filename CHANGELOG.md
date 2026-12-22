@@ -49,6 +49,10 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   its own time. `local.snapshotId` and `local.bytes` now always belong to `local.lastSuccessAt`;
   version 1 could put tonight's id beside an earlier night's time. **A monitor that reads
   `local.snapshotId` after a failed run must read `savedSnapshot`.**
+- Color themes. The Account menu offers Catppuccin, Dracula, Gruvbox, Nord, Atom One, Rosé Pine,
+  Solarized, and Tokyo Night beside Confab's own colors. Each has a light and a dark version, picked
+  by the System, Light, or Dark setting, and covers Projects, charts, and whiteboards. The choice
+  is kept in the browser, like that setting.
 - Charts in Projects. A Project has a Charts view beside its table and board, with column, bar,
   donut, and progress charts of its Tasks. Any Channel member can add, change, and delete charts, and
   everyone sees the same ones live. Charts group Tasks by status, assignee, priority, or due date.

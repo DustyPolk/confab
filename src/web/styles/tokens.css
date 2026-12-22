@@ -1,10 +1,12 @@
 /* Confab design tokens.
- * Light values live on :root; the :root[data-theme="dark"] block overrides every token that
- * differs. theme.ts always sets data-theme. Chrome (mobile top bar and sidebar) is one step
+ * Light values live on :root; the [data-theme="dark"] block overrides every token that differs,
+ * and themes.css does the same for each color theme. theme.ts always sets data-theme. A
+ * .theme-swatch is a preview in the theme picker, so it takes the tokens of the theme it shows. Chrome (mobile top bar and sidebar) is one step
  * off the canvas and follows the theme, so never assume white text on it. Contrast pairs are enforced by
  * scripts/check-contrast.mjs, so keep text and surface tokens as hex values. */
 
-:root {
+:root,
+.theme-swatch {
   color-scheme: light;
   accent-color: var(--accent);
 
@@ -35,6 +37,7 @@
   --sidebar-text-muted: #5a6864;
   --sidebar-hover: rgb(20 40 36 / 5%);
   --sidebar-badge-mention: #b9431f;
+  --sidebar-badge-mention-text: var(--on-fill);
   --sidebar-badge-unread: rgb(20 40 36 / 9%);
 
   /* Filled selection (menus, pickers): same pair in both themes so white text clears 4.5:1.
@@ -79,6 +82,7 @@
   --error: #b3261e;
   --error-bg: #fcedea;
   --error-solid: #b3261e;
+  --error-solid-text: var(--on-fill);
   --warning: #6f4a00;
   --warning-bg: #fbf1d9;
   --mention-bg: #e4f0f1;
@@ -179,7 +183,7 @@
   --right-pane-width: 380px;
 }
 
-:root[data-theme="dark"] {
+:is(:root, .theme-swatch)[data-theme="dark"] {
   --tag-gray-bg: #3a3a39;
   --tag-gray-text: #e3e2e0;
   --tag-gray-dot: #9b9a97;
@@ -513,7 +517,7 @@ code {
 .button--danger {
   border-color: transparent;
   background: var(--error-solid);
-  color: var(--on-fill);
+  color: var(--error-solid-text);
 }
 
 .button--danger:hover:not(:disabled) {
@@ -754,7 +758,7 @@ input[type="search"]::-webkit-search-cancel-button {
   height: 32px;
   border-radius: var(--radius-lg);
   background: var(--cta);
-  color: var(--on-fill);
+  color: var(--cta-contrast);
 }
 
 .brand-mark svg {

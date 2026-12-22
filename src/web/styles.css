@@ -1,6 +1,8 @@
 @import "@fontsource-variable/instrument-sans/wght.css";
 @import "@fontsource-variable/instrument-sans/wght-italic.css";
 @import "./styles/tokens.css";
+@import "./styles/themes.css";
+@import "./styles/theme-picker.css";
 @import "./styles/shell.css";
 @import "./styles/conversation.css";
 @import "./styles/pages.css";

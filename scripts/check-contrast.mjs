@@ -1,28 +1,41 @@
 #!/usr/bin/env node
-// Fails when a required text/background (or focus/border) pair in tokens.css is under its WCAG ratio.
-// Light tokens are read from the `:root {` block and dark overrides from `:root[data-theme="dark"] {`
-// in src/web/styles/tokens.css; a token is `--name: #hex;` or `var(--other)`.
+// Fails when a required text/background (or focus/border) pair is under its WCAG ratio in any theme.
+// Confab's own tokens are the `:root` and `[data-theme="dark"]` blocks in src/web/styles/tokens.css.
+// themes.css overrides them, first for all color themes and then for each one in light and in dark.
+// A token is `--name: #hex;` or `var(--other)`.
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-const cssPath = fileURLToPath(new URL("../src/web/styles/tokens.css", import.meta.url));
-const css = readFileSync(cssPath, "utf8");
+const readStyles = (name) => readFileSync(fileURLToPath(new URL(`../src/web/styles/${name}`, import.meta.url)), "utf8");
+const tokensCss = readStyles("tokens.css");
+const themesCss = readStyles("themes.css");
 
-function readBlock(opener) {
+function readBlock(css, opener) {
   const start = css.indexOf(opener);
-  if (start === -1) throw new Error(`tokens.css has no ${opener} block`);
+  if (start === -1) throw new Error(`No ${opener} block`);
   const end = css.indexOf("\n}", start);
   const tokens = new Map();
   for (const m of css.slice(start, end).matchAll(/^\s*(--[\w-]+):\s*([^;]+);/gm)) tokens.set(m[1], m[2].trim());
   return tokens;
 }
 
-const light = readBlock(":root {");
-const dark = readBlock(':root[data-theme="dark"] {');
+const light = readBlock(tokensCss, ":root,\n.theme-swatch {");
+const dark = readBlock(tokensCss, ':is(:root, .theme-swatch)[data-theme="dark"] {');
+const shared = readBlock(themesCss, ":is(:root, .theme-swatch)[data-palette] {");
+
+/** Every theme with its token blocks, the last one winning. */
+const themes = [
+  { name: "light", mode: "light", blocks: [light] },
+  { name: "dark", mode: "dark", blocks: [light, dark] },
+];
+for (const [opener, palette, mode] of themesCss.matchAll(/^:is\(:root, \.theme-swatch\)\[data-palette="([\w-]+)"\]\[data-theme="(light|dark)"\] \{/gm)) {
+  const base = mode === "dark" ? [light, dark] : [light];
+  themes.push({ name: `${palette} ${mode}`, mode, blocks: [...base, shared, readBlock(themesCss, opener)] });
+}
 const hex = "#[0-9a-fA-F]{6}";
 
 function resolve(name, theme, depth = 0) {
-  const value = (theme === "dark" ? dark.get(name) : undefined) ?? light.get(name);
+  const value = theme.blocks.findLast((block) => block.has(name))?.get(name);
   if (value === undefined || depth > 5) throw new Error(`Unknown token ${name}`);
   const alias = value.match(/^var\((--[\w-]+)\)$/);
   if (alias) return resolve(alias[1], theme, depth + 1);
@@ -43,7 +56,7 @@ function ratio(a, b) {
   return (hi + 0.05) / (lo + 0.05);
 }
 
-// [foreground, background, minimum ratio, themes]
+// [foreground, background, minimum ratio, modes]
 const both = ["light", "dark"];
 const tagColors = ["gray", "blue", "red", "green", "yellow"];
 const pairs = [
@@ -70,8 +83,8 @@ const pairs = [
   ["--selected-text", "--selected-bg", 4.5, both],
   ["--cta-contrast", "--cta", 4.5, both],
   ["--cta-contrast", "--cta-hover", 4.5, both],
-  ["--on-fill", "--error-solid", 4.5, both],
-  ["--on-fill", "--sidebar-badge-mention", 4.5, both],
+  ["--error-solid-text", "--error-solid", 4.5, both],
+  ["--sidebar-badge-mention-text", "--sidebar-badge-mention", 4.5, both],
   ["--error", "--error-bg", 4.5, both],
   ["--error", "--bg", 4.5, both],
   ["--ok", "--ok-bg", 4.5, both],
@@ -104,12 +117,12 @@ const MIN_DISTINCT = 1.05;
 let failures = 0;
 const row = (ok, theme, label, value, min) => {
   if (!ok) failures += 1;
-  console.log(`${ok ? "ok  " : "FAIL"} ${theme.padEnd(5)} ${label.padEnd(46)} ${value.toFixed(2)} (min ${min})`);
+  console.log(`${ok ? "ok  " : "FAIL"} ${theme.name.padEnd(17)} ${label.padEnd(46)} ${value.toFixed(2)} (min ${min})`);
 };
 
-for (const theme of both) {
-  for (const [fg, bg, min, themes] of pairs) {
-    if (!themes.includes(theme)) continue;
+for (const theme of themes) {
+  for (const [fg, bg, min, modes] of pairs) {
+    if (!modes.includes(theme.mode)) continue;
     const value = ratio(resolve(fg, theme), resolve(bg, theme));
     row(value >= min, theme, `${fg} on ${bg}`, value, min);
   }
@@ -123,4 +136,4 @@ if (failures > 0) {
   console.error(`\n${failures} contrast check(s) failed`);
   process.exit(1);
 }
-console.log("\nAll contrast checks passed");
+console.log(`\nAll contrast checks passed in ${themes.length} themes`);

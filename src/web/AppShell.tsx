@@ -96,6 +96,7 @@ import { buildDirectMessageMenu } from "./context-menu/menus/dm";
 import { useContextMenuTargets } from "./context-menu/use-context-menu-targets";
 import { formatShortcut } from "./shortcuts";
 import { useTheme, type ThemePreference } from "./theme";
+import { ThemePicker } from "./ThemePicker";
 
 interface AppShellProps {
   session: AuthSessionResponse;
@@ -1441,6 +1442,7 @@ export function AppShell({
                 </button>
               ))}
             </div>
+            <ThemePicker palette={theme.palette} mode={theme.resolved} onSelect={theme.setPalette} />
           </div>
 
           <div className="slack-account-divider" />

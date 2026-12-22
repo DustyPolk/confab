@@ -112,6 +112,24 @@ test("delivers Slack UX: Quick Switcher, persisted theme switcher, formatting to
     await accountMenuAfterReload.getByRole("button", { name: "Light" }).click();
     await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
 
+    // A color theme applies in light and in dark, and also persists.
+    const background = (): Promise<string> =>
+      page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+    const colorThemes = accountMenuAfterReload.getByRole("group", { name: "Color theme" });
+    await colorThemes.getByRole("button", { name: "Dracula" }).click();
+    expect(await background()).toBe("rgb(255, 251, 235)");
+    await accountMenuAfterReload.getByRole("button", { name: "Dark" }).click();
+    expect(await background()).toBe("rgb(40, 42, 54)");
+    await page.reload();
+    await expect.poll(background).toBe("rgb(40, 42, 54)");
+    const accountMenuWithTheme = await openAccountMenu(page);
+    await expect(
+      accountMenuWithTheme.getByRole("button", { name: "Dracula" }),
+    ).toHaveAttribute("aria-pressed", "true");
+    await accountMenuWithTheme.getByRole("button", { name: "Confab" }).click();
+    await accountMenuWithTheme.getByRole("button", { name: "Light" }).click();
+    expect(await background()).toBe("rgb(255, 255, 255)");
+
     // 7. Collapsible sidebar sections.
     const channelsToggle = page
       .getByRole("navigation", { name: "Channels" })

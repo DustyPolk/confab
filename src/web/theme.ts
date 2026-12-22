@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
 
+import { COLOR_THEMES, type PaletteId } from "./color-themes";
+
 export type ThemePreference = "system" | "light" | "dark";
 export type ResolvedTheme = "light" | "dark";
 
 const THEME_STORAGE_KEY = "confab-theme";
+const PALETTE_STORAGE_KEY = "confab-palette";
 
 function isThemePreference(value: string | null): value is ThemePreference {
   return value === "system" || value === "light" || value === "dark";
@@ -18,6 +21,29 @@ function readStoredPreference(): ThemePreference {
     return isThemePreference(stored) ? stored : "system";
   } catch {
     return "system";
+  }
+}
+
+function readStoredPalette(): PaletteId {
+  if (typeof window === "undefined") {
+    return null;
+  }
+  try {
+    const stored = window.localStorage.getItem(PALETTE_STORAGE_KEY);
+    return COLOR_THEMES.find((theme) => theme.id === stored)?.id ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function applyPaletteToDocument(palette: PaletteId): void {
+  if (typeof document === "undefined") {
+    return;
+  }
+  if (palette === null) {
+    delete document.documentElement.dataset.palette;
+  } else {
+    document.documentElement.dataset.palette = palette;
   }
 }
 
@@ -44,6 +70,7 @@ function applyThemeToDocument(preference: ThemePreference, resolved: ResolvedThe
 export function initializeTheme(): void {
   const preference = readStoredPreference();
   applyThemeToDocument(preference, resolveTheme(preference));
+  applyPaletteToDocument(readStoredPalette());
 }
 
 export interface ThemeController {
@@ -51,15 +78,19 @@ export interface ThemeController {
   resolved: ResolvedTheme;
   setPreference: (next: ThemePreference) => void;
   cyclePreference: () => void;
+  palette: PaletteId;
+  setPalette: (next: PaletteId) => void;
 }
 
 /**
- * Persists the user's System / Light / Dark preference in `localStorage` and
- * mirrors the resolved theme onto `document.documentElement.dataset.theme`.
+ * Persists the user's System / Light / Dark preference and color theme in `localStorage`, so each
+ * browser keeps its own, and mirrors them onto the document element as `data-theme` (the resolved
+ * light or dark) and `data-palette` (absent for Confab's own colors).
  */
 export function useTheme(): ThemeController {
   const [preference, setPreferenceState] = useState<ThemePreference>(readStoredPreference);
   const [resolved, setResolved] = useState<ResolvedTheme>(() => resolveTheme(readStoredPreference()));
+  const [palette, setPaletteState] = useState<PaletteId>(readStoredPalette);
 
   useEffect(() => {
     const nextResolved = resolveTheme(preference);
@@ -99,5 +130,19 @@ export function useTheme(): ThemeController {
     setPreference(next);
   }, [preference, setPreference]);
 
-  return { preference, resolved, setPreference, cyclePreference };
+  const setPalette = useCallback((next: PaletteId): void => {
+    setPaletteState(next);
+    applyPaletteToDocument(next);
+    try {
+      if (next === null) {
+        window.localStorage.removeItem(PALETTE_STORAGE_KEY);
+      } else {
+        window.localStorage.setItem(PALETTE_STORAGE_KEY, next);
+      }
+    } catch {
+      // Ignore storage quota or private browsing errors.
+    }
+  }, []);
+
+  return { preference, resolved, setPreference, cyclePreference, palette, setPalette };
 }
