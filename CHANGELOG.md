@@ -68,11 +68,15 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 
 ### Changed
 
+- Opening Confab takes one request instead of a chain of four, so Messages show sooner after a reload or
+  a sign-in, above all on a slow connection. Tabs from before the upgrade keep working.
 - A session ends 90 days after sign-in, however often it is used. It still ends after 30 days without
   use.
 
 ### Fixed
 
+- A Message, a password reset warning, or any other change that arrives just after Confab was opened, before
+  its live connection is up, no longer stays hidden until the next reload or reconnect.
 - Switching between a Channel's Notes, Projects, and Whiteboards no longer flashes "Loading…". The
   lists stay loaded and live while the Channel is open.
 - In the Home Screen app on an iPhone, the message box, tab bar, menus, and dialogs no longer run into
