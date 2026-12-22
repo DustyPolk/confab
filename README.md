@@ -258,6 +258,7 @@ src/
                            sql-batch, threads, workspace)
   web/                     Self-contained React + Vite SPA
     App.tsx, AppShell.tsx  Top-level router, navigation shell, sidebar badges, Quick Switcher
+    opened-conversations.ts  The Conversations this tab keeps in memory
     conversation-sync.ts   Anchored-window Conversation/Thread sync engine, Jump to latest, retry
     sidebar-sync.ts        Sidebar store with Notification preference folding & alertUnreadCount
     presence-store.ts, user-identity-store.ts, browser-alerts.ts, browser-alerts-dom.ts

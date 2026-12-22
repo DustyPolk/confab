@@ -885,6 +885,7 @@ Presence, jump-to-message). Run them with `pnpm test` (Vitest) or `pnpm test:e2e
 | `channel-members.test.ts` | The open Channel's member list: load, retry, add, remove, live changes |
 | `live-resource.test.ts` | Live loading behind the lists, Pins, Member picker, and Admin Members page: load, events, refresh, reconnect, lost access |
 | `conversation-sync.test.ts` | Conversation sync engine |
+| `opened-conversations.test.ts` | Conversations kept in the tab's memory: going back, catching up, limits, and forgetting |
 | `router.test.ts` | Worker router path matching, decoding, and 405 allowlists |
 | `browser-alerts.test.ts` | Document title formatting, device alert settings, alert controller |
 | `composer-media.test.ts` | Pasted-image names, clipboard and drag-and-drop file extraction |

@@ -1,4 +1,13 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 
 import type {
   AuthSessionResponse,
@@ -24,6 +33,7 @@ import {
   useMessageComposer,
 } from "./MessageStream";
 import { ThreadPanel } from "./ThreadPanel";
+import { findPlace, scrollToPlace } from "./reading-place";
 import type { LocalEntry } from "./timeline-state";
 import { useReadMarker } from "./use-read-marker";
 
@@ -130,6 +140,7 @@ export function ConversationTimeline({
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const prevConversationIdRef = useRef<string | null>(null);
   const prevLastKeyRef = useRef<string | null>(null);
+  const prevFirstSequenceRef = useRef<number | null>(null);
 
   useEffect(() => {
     return () => {
@@ -140,9 +151,13 @@ export function ConversationTimeline({
     };
   }, []);
 
-  useEffect(() => {
+  // Reset while rendering, so that a Conversation never starts with the Thread of the one before.
+  const threadRoute = `${conversationId}:${initialThreadRootId}`;
+  const [shownThreadRoute, setShownThreadRoute] = useState(threadRoute);
+  if (shownThreadRoute !== threadRoute) {
+    setShownThreadRoute(threadRoute);
     setSelectedRootId(initialThreadRootId ?? null);
-  }, [conversationId, initialThreadRootId]);
+  }
 
   const mentionCandidates = useMentionCandidates({
     kind:
@@ -157,7 +172,6 @@ export function ConversationTimeline({
     counterpart: mentionScope?.kind === "dm" ? mentionScope.counterpart : null,
     recipient: target.kind === "new_dm" ? target.recipient : null,
     session,
-    onUnauthorized: onSignedOut,
   });
 
   const syncCallbacks = useMemo(
@@ -177,7 +191,7 @@ export function ConversationTimeline({
     ],
   );
 
-  const { engine, snapshot } = useConversationSync({
+  const { engine, snapshot, conversation } = useConversationSync({
     target,
     session,
     selectedThreadRootId: conversationId !== null ? selectedRootId : null,
@@ -242,6 +256,11 @@ export function ConversationTimeline({
     return last.kind === "sent" ? last.message.id : `local:${last.clientMessageId}`;
   }, [timeline.entries]);
 
+  const firstSequence = useMemo(() => {
+    const first = timeline.entries.find((entry) => entry.kind === "sent");
+    return first?.kind === "sent" ? first.message.sequence : null;
+  }, [timeline.entries]);
+
   // Scroll to and briefly highlight the targeted root Message when jumping via `?message=<seq>`.
   useEffect(() => {
     if (
@@ -286,10 +305,19 @@ export function ConversationTimeline({
     }, HIGHLIGHT_DURATION_MS);
   }, [conversationId, targetMessageSequence, timeline.entries, timeline.loaded, timeline.loading]);
 
-  // Auto-scroll to bottom on initial load of a Conversation (when not anchored),
-  // after clicking "Jump to latest", and when new messages arrive while near the
+  // The next visit may ask for the same Message again.
+  useEffect(
+    () => () => {
+      scrolledTargetKeyRef.current = null;
+    },
+    [conversationId],
+  );
+
+  // Before the first frame: go back to the reading place, or to the bottom on the
+  // initial load of a Conversation (when not anchored). Also to the bottom after
+  // clicking "Jump to latest", and when new messages arrive while near the
   // bottom; never yank scroll when viewing history or an anchored window.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const container = scrollRef.current;
     if (container === null || timeline.loading) {
       return;
@@ -298,6 +326,8 @@ export function ConversationTimeline({
     const newestChanged = prevLastKeyRef.current !== lastEntryKey;
     prevConversationIdRef.current = conversationId;
     prevLastKeyRef.current = lastEntryKey;
+    const previousFirst = prevFirstSequenceRef.current;
+    prevFirstSequenceRef.current = firstSequence;
 
     if (scrollToBottomOnLoadRef.current && !timeline.hasNewer) {
       scrollToBottomOnLoadRef.current = false;
@@ -310,11 +340,31 @@ export function ConversationTimeline({
       return;
     }
 
+    // Catching up can let go of older Messages above the reading place, which moves the rest.
+    const olderLetGo =
+      previousFirst !== null && firstSequence !== null && firstSequence > previousFirst;
+    const place = conversation?.place ?? null;
+    if (place !== null && (conversationChanged || olderLetGo)) {
+      if (scrollToPlace(container, place)) {
+        pinnedToBottomRef.current = false;
+        return;
+      }
+      pinnedToBottomRef.current = true;
+    }
+
     if (conversationChanged || (newestChanged && pinnedToBottomRef.current)) {
       container.scrollTop = container.scrollHeight;
       pinnedToBottomRef.current = true;
     }
-  }, [conversationId, lastEntryKey, targetMessageSequence, timeline.hasNewer, timeline.loading]);
+  }, [
+    conversation,
+    conversationId,
+    firstSequence,
+    lastEntryKey,
+    targetMessageSequence,
+    timeline.hasNewer,
+    timeline.loading,
+  ]);
 
   // The timeline gets shorter when a phone's keyboard opens or the composer grows,
   // and changes shape when a foldable phone opens. Stay on the newest Message then.
@@ -358,7 +408,10 @@ export function ConversationTimeline({
     const distanceFromBottom =
       container.scrollHeight - container.scrollTop - container.clientHeight;
     pinnedToBottomRef.current = distanceFromBottom < 80;
-  }, []);
+    if (conversation !== null) {
+      conversation.place = pinnedToBottomRef.current ? null : findPlace(container);
+    }
+  }, [conversation]);
 
   const handleOpenThread = useCallback(
     (rootMessageId: string): void => {

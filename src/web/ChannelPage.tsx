@@ -110,6 +110,41 @@ export function ChannelPage({
   const [topicDialogOpen, setTopicDialogOpen] = useState(false);
 
   useEffect(() => {
+    setJoinError(null);
+    setLeaveError(null);
+    setJoining(false);
+    setLeaving(false);
+    setRightPaneMode("none");
+    setTopicDialogOpen(false);
+  }, [slug]);
+
+  useEffect(() => {
+    if (initialThreadRootId !== null) {
+      setRightPaneMode("none");
+    }
+  }, [initialThreadRootId]);
+
+  const generalChannel = session.generalChannel;
+  const channelConversation =
+    conversations?.find(
+      (conversation) => conversation.kind === "channel" && conversation.channel?.slug === slug,
+    ) ?? null;
+  const conversationChannel = channelConversation?.channel ?? null;
+  const joinedChannel =
+    conversationChannel ??
+    (slug === generalChannel.slug && generalChannel.joined ? generalChannel : null);
+  const notificationPreference: NotificationPreferenceLevel =
+    channelConversation?.notificationPreference ?? "mentions";
+  const publicChannel = directory?.find((channel) => channel.slug === slug) ?? null;
+
+  const joinedChannelId = joinedChannel?.id ?? null;
+
+  // Only a Channel that the Member has not joined has to be looked up.
+  const isJoined = joinedChannelId !== null;
+  useEffect(() => {
+    if (isJoined) {
+      return;
+    }
     const controller = new AbortController();
     setDirectory(null);
     setDirectoryError(null);
@@ -141,37 +176,7 @@ export function ChannelPage({
     return () => {
       controller.abort();
     };
-  }, [slug, directoryAttempt, onSignedOut]);
-
-  useEffect(() => {
-    setJoinError(null);
-    setLeaveError(null);
-    setJoining(false);
-    setLeaving(false);
-    setRightPaneMode("none");
-    setTopicDialogOpen(false);
-  }, [slug]);
-
-  useEffect(() => {
-    if (initialThreadRootId !== null) {
-      setRightPaneMode("none");
-    }
-  }, [initialThreadRootId]);
-
-  const generalChannel = session.generalChannel;
-  const channelConversation =
-    conversations?.find(
-      (conversation) => conversation.kind === "channel" && conversation.channel?.slug === slug,
-    ) ?? null;
-  const conversationChannel = channelConversation?.channel ?? null;
-  const joinedChannel =
-    conversationChannel ??
-    (slug === generalChannel.slug && generalChannel.joined ? generalChannel : null);
-  const notificationPreference: NotificationPreferenceLevel =
-    channelConversation?.notificationPreference ?? "mentions";
-  const publicChannel = directory?.find((channel) => channel.slug === slug) ?? null;
-
-  const joinedChannelId = joinedChannel?.id ?? null;
+  }, [slug, isJoined, directoryAttempt, onSignedOut]);
 
   useEffect(() => {
     setConfirmingLeave(false);
@@ -181,10 +186,7 @@ export function ChannelPage({
     await onRefreshConversations();
   }, [onRefreshConversations]);
 
-  const channelMembers = useChannelMembers(joinedChannelId, {
-    onSignedOut,
-    onAccessLost: handleAccessLost,
-  });
+  const channelMembers = useChannelMembers(joinedChannelId);
   const members = channelMembers?.members ?? null;
 
   const pins = useConversationPins(joinedChannelId, {
