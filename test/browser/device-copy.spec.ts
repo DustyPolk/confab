@@ -590,7 +590,7 @@ test("a refused request wipes the Conversation, even when the list can't be load
     await expectStored(page, "the secret plan");
 
     await composer(page).fill("am I still here?");
-    await page.keyboard.press("Enter");
+    await page.getByRole("button", { name: "Send" }).click();
     await expect.poll(async () => JSON.stringify(await readStored(page))).not.toContain("the secret plan");
     await passSaves(page);
     const stored = await readStored(page);
