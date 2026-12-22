@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 
 import type { Avatar } from "../shared/api";
 import type { PresenceStatus } from "../shared/realtime";
+import { useConnection } from "./connection";
 
 export type UserAvatarSize = "xs" | "sm" | "default" | "md" | "large" | "xl";
 
@@ -37,6 +38,8 @@ function sizeClassName(size: UserAvatarSize): string {
  * Shared rounded-square User Avatar used across every Workspace surface.
  * Renders the User's uploaded image when available and falls back seamlessly
  * to the deterministic colored initials tile if no image is set or loading fails.
+ * The initials also show until the server says who is signed in: only then may an
+ * image be requested.
  */
 export function UserAvatar({
   avatar,
@@ -46,13 +49,14 @@ export function UserAvatar({
   alt,
   presence,
 }: UserAvatarProps): React.JSX.Element {
+  const { opened } = useConnection();
   const [imageFailed, setImageFailed] = useState(false);
 
   useEffect(() => {
     setImageFailed(false);
   }, [avatar.imageUrl]);
 
-  const showImage = avatar.imageUrl !== null && !imageFailed;
+  const showImage = opened && avatar.imageUrl !== null && !imageFailed;
   const classes = `avatar${sizeClassName(size)}${className ? ` ${className}` : ""}`;
 
   return (
