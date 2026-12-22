@@ -116,11 +116,11 @@ describe("a Member's signed-in devices", () => {
           "id",
           // What the Member chose at sign-in, not something about the device.
           "keeps_device_copy",
-          "two_factor_notice_seen",
           "last_used_at",
           "revoked_at",
           "system",
           "token_hash",
+          "two_factor_notice_seen",
           "user_id",
         ]);
         expect(JSON.stringify(row)).not.toContain("203.0.113.77");
