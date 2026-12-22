@@ -127,6 +127,8 @@
 .chart-bars--column {
   align-items: stretch;
   height: 236px;
+  /* Room for "Unassigned" under one of five columns */
+  margin: 0 -10px;
   overflow-x: auto;
 }
 
