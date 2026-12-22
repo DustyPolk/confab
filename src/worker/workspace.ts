@@ -1445,6 +1445,7 @@ export class Workspace extends DurableObject<Env> {
    * membership, and session, and consumes the invite. Accepting while
    * presenting an existing session rotates that session out; any socket
    * authenticated by it is closed so it stops receiving events.
+   * Members hear that #general's list changed.
    */
   async completeInviteAccept(
     input: CompleteInviteAcceptInput,
@@ -1462,6 +1463,12 @@ export class Workspace extends DurableObject<Env> {
                 result.revokedSessionId !== null
                   ? [{ kind: "session", sessionId: result.revokedSessionId }]
                   : undefined,
+              publishRealtime: [
+                {
+                  kind: "channel-members.updated",
+                  channelId: result.identity.generalChannel.id,
+                },
+              ],
               maintenance: "ensure_alarm",
             }
           : undefined,
@@ -2261,7 +2268,8 @@ export class Workspace extends DurableObject<Env> {
    * throttle, enforces the last-active-Admin invariant, and updates a
    * Membership's role and/or status. Deactivation revokes the User's sessions
    * and pending reset links and removes them from private Channels in the
-   * same transaction; reactivation ensures `#general` membership only.
+   * same transaction; reactivation ensures `#general` membership only. Either
+   * way, the members of every Channel whose list changed hear about it.
    */
   async updateMember(input: UpdateMemberInput): Promise<UpdateMemberResult> {
     return this.runner.run(
@@ -2279,6 +2287,13 @@ export class Workspace extends DurableObject<Env> {
                   reason: REALTIME_CLOSE_REASONS.membershipDeactivated,
                 },
               ]
+            : undefined,
+        publishRealtime:
+          result.status === "updated"
+            ? result.changedChannelIds.map((channelId) => ({
+                kind: "channel-members.updated",
+                channelId,
+              }))
             : undefined,
         maintenance: "ensure_alarm",
       }),

@@ -610,7 +610,8 @@ Coverage in these tickets:
   Channel creation for the creator's tabs, join/add/leave/remove for the affected Member only
   (including private-Channel Admin isolation and idempotent no-ops), email-free payloads;
   `channel-members.updated` for a public and a private Channel's current members only on join, leave,
-  add, and remove, with idempotent no-ops and no Message posted; logout
+  add, and remove, with idempotent no-ops and no Message posted, and on Invite acceptance,
+  deactivation, and reactivation, with nothing on a role change; logout
   (multi-tab), password change (other sessions closed, current retained), password reset,
   deactivation (including reconnect/sign-in blocking and reactivation), and sign-in rotation closing
   sockets with `4001`/`4002`, prompt `session.revoked` notices, reconnection rejection, and no events

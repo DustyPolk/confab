@@ -1225,7 +1225,8 @@ keeps no replay log. Quick reference:
     no-op membership changes emit nothing, and Channel creation is not a global broadcast. No emails
     appear in events.
   - `channel-members.updated` — `{ conversationId }`, sent to the Channel's current members only
-    after someone joins, leaves, is added, or is removed. It does not say who; a tab with the
+    after someone joins, leaves, is added, or is removed, accepts an Invite (`#general`), or is
+    deactivated or reactivated (every Channel this affects). It does not say who; a tab with the
     Channel open fetches its member list again.
   - `read-state.updated` — one Member's derived read state, sent **only** to that User's own
     sockets (all tabs; never another User's sockets): explicit Conversation/Thread reads notify the

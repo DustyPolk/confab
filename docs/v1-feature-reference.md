@@ -1837,8 +1837,10 @@ replay log and mutations remain HTTP-only.
   Channel creation is not broadcast as a global directory change. No emails appear in any event,
   and Message bodies or event frames are never written to logs.
 - **`channel-members.updated`:** sent after commit to every socket of the Channel's current members
-  when someone joins, leaves, is added, or is removed. It carries only the Channel's id, never who
-  changed:
+  when someone joins, leaves, is added, or is removed, when someone accepts an Invite (`#general`),
+  and when a Member is deactivated or reactivated (every Channel this affects, including the private
+  Channels that deactivation removes them from). A role change alone sends nothing. It carries only
+  the Channel's id, never who changed:
 
   ```json
   { "type": "channel-members.updated", "payload": { "conversationId": "cnv_…" } }
@@ -1847,7 +1849,7 @@ replay log and mutations remain HTTP-only.
   A tab with that Channel open fetches `GET /api/channels/:channelId/members` again. Events close
   together cause one fetch, and one that arrives during a fetch causes one more afterwards. Changes
   that change nothing emit nothing, non-members receive nothing (ADR-0003), including Admins and the
-  Member who just left or was removed, and no Message is posted.
+  Member who just left, was removed, or was deactivated, and no Message is posted.
 - **Session and access revocation:** every socket is closed when its session is no longer valid:
   logout closes the current session's sockets; password change closes the User's other sessions'
   sockets while retaining the changing session; password reset and Membership deactivation close all
