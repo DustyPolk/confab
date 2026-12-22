@@ -950,6 +950,73 @@
   color: var(--text-strong);
 }
 
+/* Admin backup status */
+
+.backup-notices {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.backup-target {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.backup-target + .backup-target {
+  margin-top: var(--space-2);
+}
+
+.backup-target-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px var(--space-2);
+}
+
+.backup-target h4 {
+  margin: 0;
+  font-size: var(--text-base);
+  font-weight: var(--weight-semibold);
+  color: var(--text-strong);
+}
+
+/* Every target has the same columns, however many facts it has. */
+.backup-target .invite-facts {
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+}
+
+.backup-problem {
+  color: var(--error);
+  font-size: var(--text-base);
+  line-height: 1.4;
+}
+
+.backup-exact,
+.backup-snapshot {
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  color: var(--text-muted);
+}
+
+/* A date moves to the next line whole. */
+.backup-exact {
+  display: inline-block;
+}
+
+.muted .backup-exact {
+  font: inherit;
+}
+
+.backup-snapshot {
+  display: block;
+}
+
 .channel-form,
 .admin-form {
   display: flex;

@@ -27,7 +27,8 @@
 //      local snapshot, never uncommits it, and never stops the other
 //      destinations; the run exits non-zero after the snapshot.
 //   7. Writes <CONFAB_BACKUP_DIR>/status.json under the lock and, when
-//      configured, pings CONFAB_BACKUP_PING_URL.
+//      configured, posts it to the Workspace for Admins
+//      (CONFAB_BACKUP_STATUS_TOKEN_FILE) and pings CONFAB_BACKUP_PING_URL.
 //
 // SIGINT, SIGTERM, SIGHUP, or SIGQUIT stops the run at its next step. A
 // blocking docker call (the stop, the copy) runs to its end first, unless the
@@ -52,7 +53,7 @@
 //   CONFAB_HEALTH_CA        Optional CA bundle for an internal-CA health URL
 //   CONFAB_HEALTH_TIMEOUT_SECONDS  (default 60)
 //   CONFAB_DESTINATIONS, CONFAB_DEST_<ID>_*, CONFAB_RESTIC_IMAGE,
-//   CONFAB_BACKUP_PING_URL  (env/backup.env.example)
+//   CONFAB_BACKUP_STATUS_TOKEN_FILE, CONFAB_BACKUP_PING_URL  (env/backup.env.example)
 //
 // Requirements: Node.js 26 LTS (no pnpm install needed; scripts use only Node
 // built-ins) plus host Docker and `docker compose` access.
@@ -76,11 +77,14 @@ import {
 import { validateSnapshotForRestore } from "./lib/compose.mjs";
 import { BackupFailure, ONLINE_FAILURE_CODES, localFailureCode } from "./lib/backup-status.mjs";
 import {
+  RUNNING_WAIT_MS,
   findWorkerd,
   loadDestinationSettings,
+  localPhaseLimitMs,
   planDestinations,
   previouslyConfiguredIds,
-  recordStatus,
+  reportRun,
+  restartWaitMs,
   sendPing,
   signalExitCode,
   PING_TIMEOUT_MS,
@@ -88,7 +92,8 @@ import {
   uploadAndRecord,
   withBackupLock,
 } from "./lib/backup-run.mjs";
-import { captureOnline, fallbackDecision, onlinePhaseLimitMs, parseOnlineSettings, planCapture } from "./lib/online-snapshot.mjs";
+import { STATUS_POST_LIMIT_MS, postBackupStatus, statusPostTokenFile } from "./lib/status-post.mjs";
+import { captureOnline, fallbackDecision, parseOnlineSettings, planCapture } from "./lib/online-snapshot.mjs";
 import { parsePingUrl, startTimeoutWarnings, stopTimeoutWarnings } from "./lib/destination-config.mjs";
 import * as ops from "./lib/ops.mjs";
 import { IMAGE_CHECK_LIMIT_MS } from "./lib/restic.mjs";
@@ -98,10 +103,6 @@ const REPO_ROOT = path.resolve(SCRIPT_DIR, "..");
 const logger = ops.createLogger("backup");
 const TOOL_NAME = "confab-backup";
 const TOOL_VERSION = "1";
-/** Preflight, hashing the copy, the commit, pruning, and the ping: no timeout of their own, so a margin. */
-const LOCAL_MARGIN_MS = 10 * 60_000;
-/** How long the restart may take to report a running container when no health URL is set. */
-const RUNNING_WAIT_MS = 15_000;
 
 const HELP = `Host-side backup for Confab: an online snapshot while workerd serves, or stop-and-copy.
 
@@ -127,6 +128,7 @@ Environment:
   CONFAB_HEALTH_TIMEOUT_SECONDS     Health wait after restart (default 60)
   CONFAB_DESTINATIONS               Backup destination IDs to upload to (default none)
   CONFAB_DEST_<ID>_*                Each destination's settings (see env/backup.env.example)
+  CONFAB_BACKUP_STATUS_TOKEN_FILE   Optional token file; posts this run's status to the Workspace for Admins
   CONFAB_BACKUP_PING_URL            Optional URL pinged on success, <URL>/fail on failure
 
 By default the backup reads an online snapshot of /data (SQLite and the stored
@@ -359,7 +361,7 @@ async function runBackup({ config, plan, promotionWeekday, context, signal, onli
 
     if (onlineCapture === null) {
       // ---- Quiesce, copy the whole data directory, and restart ---------------
-      const maintenanceStartedAt = Date.now();
+      const maintenanceStartedAt = performance.now();
       if (workerdWasRunning) {
         stopAttempted = true;
         try {
@@ -421,7 +423,7 @@ async function runBackup({ config, plan, promotionWeekday, context, signal, onli
           );
         }
       }
-      maintenanceWindowMs = Date.now() - maintenanceStartedAt;
+      maintenanceWindowMs = Math.round(performance.now() - maintenanceStartedAt);
       if (copyError !== null) {
         throw copyError;
       }
@@ -661,21 +663,6 @@ function pruneLocal({ config, plan, snapshot }) {
   );
 }
 
-/** How long a restarted workerd gets to report healthy, or running when there is no health URL. */
-function restartWaitMs(config) {
-  return config.healthUrl !== null ? config.healthTimeoutMs : RUNNING_WAIT_MS;
-}
-
-/**
- * The longest the local phase may take: the online attempt (when it is asked
- * for, and it fails only at its limit), then the stop, the copy, the restart
- * and its health wait, and a margin.
- */
-function localPhaseLimitMs(config, graceSeconds, online) {
-  const stopMs = (graceSeconds + 30) * 1000;
-  return onlinePhaseLimitMs(online.settings) + stopMs + config.copyTimeoutMs + restartWaitMs(config) + LOCAL_MARGIN_MS;
-}
-
 /**
  * One backup run: preflight, then under the lock the destination settings,
  * the local snapshot, the uploads, and status.json. A wrong destination
@@ -691,24 +678,39 @@ async function backupRun({ config, plan, promotionWeekday, pingProblem, online }
   ops.ensureDirectory(config.backupDir, 0o700);
   ops.tightenBackupDirPermissions(config.backupDir, logger);
 
-  const { value: outcome, interruptedBy } = await withBackupLock(
-    { backupDir: config.backupDir, purpose: `backup ${plan.nightlyId}`, logger },
-    async ({ lock, signal }) => {
-      const startedAt = Date.now();
-      const { settings, refused, configuredIds, problems: settingsProblems } = planDestinations(
+  const postMs = statusPostTokenFile(process.env) === null ? 0 : STATUS_POST_LIMIT_MS;
+  const { value: outcome, interruptedBy } = await withBackupLock({ backupDir: config.backupDir, purpose: `backup ${plan.nightlyId}`, logger }, ({ lock, signal }) => {
+    const startedAt = performance.now();
+    const elapsedMs = () => Math.round(performance.now() - startedAt);
+    // What an error nobody expected records: a failure, with the snapshot if it was committed by then.
+    let committed;
+    const unrecorded = (error) => ({
+      configuredIds: previouslyConfiguredIds(config.backupDir),
+      local: { outcome: "failed", failureCode: error instanceof BackupFailure ? error.failureCode : "unknown", durationMs: elapsedMs(), committed },
+      attempts: [],
+    });
+    // Posted under the lock, in every path, a failed or interrupted run included.
+    const post = (status) => postBackupStatus({ env: process.env, status, project: () => context, image: online.settings.helperImage, signal, logger });
+    return reportRun({ lock, backupDir: config.backupDir, logger, unrecorded, post }, async ({ record }) => {
+      const { settings, refused, configuredIds, problems: settingsProblems, unusable } = planDestinations(
         loadDestinationSettings({ config, dataMount: context.dataMount }),
         { snapshotId: plan.nightlyId, previousIds: previouslyConfiguredIds(config.backupDir) },
       );
       for (const problem of settingsProblems) {
         logger.error(problem);
       }
+      // What belongs to no one destination has no entry to carry it, so status.json records it for the run.
+      const runProblems = [
+        ...(pingProblem === null ? [] : ["ping_url_invalid"]),
+        ...(unusable || online.problems.length > 0 ? ["settings_invalid"] : []),
+      ];
       const graceSeconds = ops.graceSecondsFromRendered(context.rendered);
       const unitTimeouts = systemdTimeouts();
       for (const warning of [
         ...startTimeoutWarnings({
           unitTimeoutMs: unitTimeouts?.startMs ?? null,
           lockWaitMs: ops.DRILL_YIELD_WAIT_MS,
-          localMs: localPhaseLimitMs(config, graceSeconds, online),
+          localMs: localPhaseLimitMs({ config, graceSeconds, settings: online.settings, env: process.env }),
           imageMs: settings.destinations.length > 0 ? IMAGE_CHECK_LIMIT_MS : 0,
           budgetsMs: settings.destinations.map((destination) => destination.budgetMs),
         }),
@@ -717,6 +719,7 @@ async function backupRun({ config, plan, promotionWeekday, pingProblem, online }
           graceSeconds,
           healthWaitMs: restartWaitMs(config),
           pingMs: PING_TIMEOUT_MS,
+          postMs,
         }),
       ]) {
         logger.warn(warning);
@@ -727,13 +730,11 @@ async function backupRun({ config, plan, promotionWeekday, pingProblem, online }
         snapshot = await runBackup({ config, plan, promotionWeekday, context, signal, online });
       } catch (error) {
         const failure = error instanceof BackupFailure ? error : new BackupFailure(localFailureCode(error, { committed: false }), ops.formatError(error), { cause: error });
-        recordStatus({
-          lock,
-          backupDir: config.backupDir,
+        record({
           configuredIds,
-          local: { outcome: "failed", failureCode: failure.failureCode, durationMs: Date.now() - startedAt, onlineFallback: failure.onlineFallback },
+          local: { outcome: "failed", failureCode: failure.failureCode, durationMs: elapsedMs(), onlineFallback: failure.onlineFallback },
           attempts: refused,
-          logger,
+          problems: runProblems,
         });
         if (signal.aborted) {
           logger.error(`${ops.formatError(failure)} No snapshot was committed by this run.`);
@@ -741,11 +742,12 @@ async function backupRun({ config, plan, promotionWeekday, pingProblem, online }
         }
         throw failure;
       }
-      const durationMs = Date.now() - startedAt;
+      const durationMs = elapsedMs();
       const bytes = snapshot.manifest.data.totalBytes;
+      committed = { snapshotId: plan.nightlyId, bytes };
       const local = snapshot.afterCommitFailure === null
         ? { outcome: "ok", snapshotId: plan.nightlyId, bytes, durationMs, mode: snapshot.mode, outageMs: snapshot.maintenanceWindowMs, onlineFallback: snapshot.onlineFallback }
-        : { outcome: "failed", failureCode: snapshot.afterCommitFailure.failureCode, durationMs, committed: { snapshotId: plan.nightlyId, bytes }, onlineFallback: snapshot.onlineFallback };
+        : { outcome: "failed", failureCode: snapshot.afterCommitFailure.failureCode, durationMs, committed, onlineFallback: snapshot.onlineFallback };
       const attempts = await uploadAndRecord({
         lock,
         signal,
@@ -755,13 +757,15 @@ async function backupRun({ config, plan, promotionWeekday, pingProblem, online }
         backupDir: config.backupDir,
         snapshot,
         local,
+        problems: runProblems,
         projectName: context.projectName,
         weekday: plan.weekday,
         logger,
+        record,
       });
       return { committed: true, attempts, afterCommitFailure: snapshot.afterCommitFailure, settingsInvalid: settingsProblems.length > 0 };
-    },
-  );
+    });
+  });
 
   if (interruptedBy !== null) {
     logger.error(

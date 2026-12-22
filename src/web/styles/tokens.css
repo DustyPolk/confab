@@ -669,6 +669,18 @@ input[type="search"]::-webkit-search-cancel-button {
   color: var(--error);
 }
 
+.alert--warning {
+  border-color: color-mix(in srgb, var(--warning) 35%, transparent);
+  background: var(--warning-bg);
+  color: var(--warning);
+}
+
+.alert--neutral {
+  border-color: var(--border);
+  background: var(--surface-muted);
+  color: var(--text);
+}
+
 .alert--success {
   border-color: color-mix(in srgb, var(--ok) 35%, transparent);
   background: var(--ok-bg);
@@ -696,6 +708,11 @@ input[type="search"]::-webkit-search-cancel-button {
 .status-badge--active {
   background: var(--ok-bg);
   color: var(--ok);
+}
+
+.status-badge--failed {
+  background: var(--error-bg);
+  color: var(--error);
 }
 
 .status-badge--pending {

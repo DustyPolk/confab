@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { BackupFailure, FAILURE_HINTS, ONLINE_FAILURE_CODES, buildStatus, localFailureCode, parseStatus, pingUrlFor, recordDrillRun } from "../../scripts/lib/backup-status.mjs";
+import { BackupFailure, FAILURE_HINTS, ONLINE_FAILURE_CODES, buildStatus, localFailureCode, parseStatus, pingUrlFor, recordDrillRun, savedInLatestRun } from "../../scripts/lib/backup-status.mjs";
 
 describe("status.json", () => {
   const now = "2026-12-13T03:00:10.000Z";
@@ -59,8 +59,21 @@ describe("status.json", () => {
       attempts: [],
       configuredIds: [],
     });
-    expect(pruneFailed.local).toMatchObject({ lastOutcome: "failed", failureCode: "unknown", lastSuccessAt: earlier, snapshotId: "nightly-2026-12-13", bytes: 9 });
+    // The last success keeps its own time, id, and size; the newer snapshot is named with its own.
+    expect(pruneFailed.local).toMatchObject({
+      lastOutcome: "failed", failureCode: "unknown", lastSuccessAt: earlier, snapshotId: "nightly-2026-12-12", bytes: 5,
+      savedSnapshot: { savedAt: now, snapshotId: "nightly-2026-12-13", bytes: 9 },
+    });
+    expect(savedInLatestRun(pruneFailed.local)).toEqual(pruneFailed.local.savedSnapshot);
     expect(parseStatus(JSON.stringify(pruneFailed))).toEqual(pruneFailed);
+
+    // It stays named through a run that saves nothing, and a success replaces it.
+    const later = "2026-12-14T03:00:10.000Z";
+    const copyFailed = buildStatus({ previous: pruneFailed, now: later, local: { outcome: "failed", failureCode: "copy_failed", durationMs: 3 }, attempts: [], configuredIds: [] });
+    expect(copyFailed.local.savedSnapshot).toEqual(pruneFailed.local.savedSnapshot);
+    expect(savedInLatestRun(copyFailed.local)).toBeNull();
+    const ok = buildStatus({ previous: copyFailed, now: later, local: { outcome: "ok", snapshotId: "nightly-2026-12-14", bytes: 6, durationMs: 1, mode: "online", outageMs: 0 }, attempts: [], configuredIds: [] });
+    expect(ok.local).toMatchObject({ lastSuccessAt: later, snapshotId: "nightly-2026-12-14", savedSnapshot: null });
   });
 
   it("keeps the read-back time of an attempt that verified and then failed retention", () => {
@@ -79,7 +92,7 @@ describe("status.json", () => {
       previous: null,
       now: earlier,
       local: { outcome: "ok", snapshotId: "nightly-2026-12-13", bytes: 1, durationMs: 1, mode: "quiesced", outageMs: 1 },
-      attempts: [{ id: "A", outcome: "ok", snapshotId: "nightly-2026-12-13", bytes: 1, durationMs: 4, resticSnapshot: "abc", verifiedAt: null }],
+      attempts: [{ id: "A", outcome: "ok", snapshotId: "nightly-2026-12-13", bytes: 1, durationMs: 4, resticSnapshot: "abc01234", verifiedAt: null }],
       configuredIds: ["A", "B"],
     });
     const passed = recordDrillRun({ previous: base, now, id: "A", outcome: "ok", snapshotId: "nightly-2026-12-13" });
@@ -102,6 +115,21 @@ describe("status.json", () => {
     const next = buildStatus({ previous: failed, now: later, local: { outcome: "ok", snapshotId: "nightly-2026-12-14", bytes: 1, durationMs: 1, mode: "quiesced", outageMs: 1 }, attempts: [], configuredIds: ["A"] });
     expect(next.drills).toEqual(failed!.drills);
     expect(buildStatus({ previous: failed, now: later, local: { outcome: "ok", snapshotId: "nightly-2026-12-14", bytes: 1, durationMs: 1, mode: "quiesced", outageMs: 1 }, attempts: [], configuredIds: ["B"] }).drills).toBeUndefined();
+  });
+
+  it("writes a duration a clock set back made negative as 0, so the parser takes the file and the history survives", () => {
+    const status = buildStatus({
+      previous: null,
+      now,
+      local: { outcome: "ok", snapshotId: "nightly-2026-12-13", bytes: 1, durationMs: -3_599_000, mode: "quiesced", outageMs: -3_600_000 },
+      attempts: [
+        { id: "A", outcome: "ok", snapshotId: "nightly-2026-12-13", bytes: 2, durationMs: -5, resticSnapshot: "abcdef12", verifiedAt: now },
+        { id: "B", outcome: "failed", failureCode: "upload_failed", snapshotId: "nightly-2026-12-13", durationMs: -5.5, verifiedAt: null },
+      ],
+      configuredIds: ["A", "B"],
+    });
+    expect([status.local.durationMs, status.local.outageMs, status.destinations.A!.durationMs, status.destinations.B!.durationMs]).toEqual([0, 0, 0, 0]);
+    expect(parseStatus(JSON.stringify(status))).toEqual(status);
   });
 
   it("refuses a drills record that is not exactly the shape", () => {
@@ -130,7 +158,7 @@ describe("status.json", () => {
     expect(parseStatus(JSON.stringify({ ...good, local: { ...good.local, lastOutcome: "failed" } }))).toBeNull();
     expect(parseStatus(JSON.stringify({ ...good, local: { ...good.local, lastOutcome: "failed", failureCode: "copy_failed" } }))).not.toBeNull();
     expect(parseStatus("{")).toBeNull();
-    expect(parseStatus(JSON.stringify({ ...good, schemaVersion: 2 }))).toBeNull();
+    expect(parseStatus(JSON.stringify({ ...good, schemaVersion: 3 }))).toBeNull();
     expect(parseStatus(JSON.stringify({ ...good, destinations: null }))).toBeNull();
     expect(parseStatus(JSON.stringify({ ...good, local: { ...good.local, failureCode: "free text from restic" } }))).toBeNull();
     expect(parseStatus(JSON.stringify({ ...good, destinations: { "bad id": good.local } }))).toBeNull();
@@ -145,8 +173,11 @@ describe("status.json", () => {
     expect(buildStatus({ previous: fellBack, now, local: { ...ok, mode: "online" }, attempts: [], configuredIds: [] }).local.onlineFallback).toBeNull();
     const failedOnline = buildStatus({ previous: null, now, local: { outcome: "failed", failureCode: "online_impossible", durationMs: 1, onlineFallback: "online_impossible" }, attempts: [], configuredIds: [] });
     expect(parseStatus(JSON.stringify(failedOnline))).toEqual(failedOnline);
-    const { onlineFallback: _dropped, ...older } = fellBack.local;
-    expect(parseStatus(JSON.stringify({ ...fellBack, local: older }))).not.toBeNull();
+    // A version 1 file from before online snapshots has no such field.
+    const { onlineFallback: _dropped, savedSnapshot: _saved, ...older } = fellBack.local;
+    const { run: _run, ...rest } = fellBack;
+    expect(parseStatus(JSON.stringify({ ...rest, schemaVersion: 1, local: older }))?.local.onlineFallback).toBeNull();
+    expect(parseStatus(JSON.stringify({ ...fellBack, local: older }))).toBeNull();
     for (const bad of ["copy_failed", "made_up", 7]) {
       expect(parseStatus(JSON.stringify({ ...fellBack, local: { ...fellBack.local, onlineFallback: bad } }))).toBeNull();
     }

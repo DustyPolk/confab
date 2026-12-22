@@ -350,6 +350,26 @@ transaction.
   only when the matching capability is present; non-Admins are redirected to `/` and the API rejects
   them.
 
+## Backup status for Admins
+
+The Workspace settings page has a **Backups** section, for Admins only, that shows what the host's
+backup script last posted (`docs/deployment.md`, "Backup status for Admins"; Migration 28 keeps one
+record, replaced by each post).
+
+| Route | Who | Behaviour |
+| --- | --- | --- |
+| `GET /api/admin/backup-status` | Admin | `200 { "report": { "receivedAt", "status" } \| null, "now" }`. `status` is `status.json` version 2; `now` is the server's time, which the page measures ages from. `report` is `null` while `BACKUP_STATUS_TOKEN_SHA256` is unset, even when one is stored. `401` signed out, `403 forbidden` for a non-Admin. |
+| `POST /api/internal/backup-status` | The host, with the token | `204` and the record is stored. The body is `{ "drill", "status" }`, at most 16 KiB: `status` is `status.json` version 2, and `drill` is `null` for a backup run or the ID of the destination a restore drill ran for. A run's post replaces the record. A drill's adds that drill to it, and replaces it only when its `status.updatedAt` is later than the stored one's and not in the future. It exists only with `BACKUP_STATUS_TOKEN_SHA256`, refuses a request with `X-Confab-Client-Ip`, and answers every refusal, any other method included, with the same 404 as an unknown route. Throttled (`backupStatus`, `30 / 3600s`, counting only requests with the token). Caddy answers 404 for `/api/internal/*` and for a target that is not a well-formed path. |
+
+The section shows "No backup has reported yet" until a post arrives. It then sums the report up
+(failures first, then a last local success older than 36 hours, run problems, destinations the
+latest run did not attempt, and a stop-and-copy fallback) and lists the local snapshot and each
+destination with its last success and snapshot id, size, last attempt, last verification, and last
+restore drill. Failure codes are shown in plain words. A snapshot saved by a run that then failed is
+shown apart from the last success. An open page loads the report again every 5 minutes while it is
+visible and when the tab is shown or focused again, and measures ages on the server's time; when it
+cannot, it says so and keeps what it showed.
+
 ## Channels and Channel membership
 
 Channels are named Conversations with an immutable lowercase slug and immutable visibility; there

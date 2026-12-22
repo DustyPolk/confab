@@ -404,6 +404,15 @@ describe("RATE_LIMIT_POLICIES and resolveRateLimit", () => {
       resetOnSuccess: false,
     },
     {
+      policy: "backupStatus",
+      maxEnvVar: "BACKUP_STATUS_RATE_LIMIT_MAX",
+      windowEnvVar: "BACKUP_STATUS_RATE_LIMIT_WINDOW_SECONDS",
+      defaultMaxAttempts: 30,
+      defaultWindowSeconds: 3600,
+      partition: "global",
+      resetOnSuccess: false,
+    },
+    {
       policy: "adminEmailTest",
       maxEnvVar: "ADMIN_EMAIL_TEST_RATE_LIMIT_MAX",
       windowEnvVar: "ADMIN_EMAIL_TEST_RATE_LIMIT_WINDOW_SECONDS",

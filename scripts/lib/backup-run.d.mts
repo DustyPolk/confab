@@ -1,6 +1,7 @@
 // Type declarations for scripts/lib/backup-run.mjs (lock, uploads, status, ping).
-import type { DestinationAttempt, LocalAttempt } from "./backup-status.mjs";
+import type { BackupStatus, DestinationAttempt, LocalAttempt, OnDropped, RunProblemCode } from "./backup-status.mjs";
 import type { DestinationSettings, RejectedDestination } from "./destination-config.mjs";
+import type { OnlineSettings } from "./online-snapshot.mjs";
 import type { Logger, ResticRunner, UploadManifest, ensureResticImage } from "./restic.mjs";
 
 type EnsureImage = typeof ensureResticImage;
@@ -72,9 +73,19 @@ export function loadDestinationSettings(options: {
 export function planDestinations(
   loaded: ReturnType<typeof loadDestinationSettings>,
   options: { snapshotId: string; previousIds: readonly string[] },
-): { settings: LoadedSettings; refused: DestinationAttempt[]; configuredIds: string[]; problems: string[] };
+): { settings: LoadedSettings; refused: DestinationAttempt[]; configuredIds: string[]; problems: string[]; unusable: boolean };
 
 export const PING_TIMEOUT_MS: number;
+export const RUNNING_WAIT_MS: number;
+
+export function restartWaitMs(config: { healthUrl: string | null; healthTimeoutMs: number }): number;
+
+export function localPhaseLimitMs(options: {
+  config: { healthUrl: string | null; healthTimeoutMs: number; copyTimeoutMs: number };
+  graceSeconds: number;
+  settings: OnlineSettings;
+  env: Record<string, string | undefined>;
+}): number;
 
 export function systemdTimeouts(options?: { env?: Record<string, string | undefined> }): { startMs: number | null; stopMs: number | null } | null;
 
@@ -90,6 +101,8 @@ export function uploadAll(options: {
   ensureImage?: EnsureImage;
 }): Promise<DestinationAttempt[]>;
 
+export function warnDropped(logger: Pick<Logger, "warn">): OnDropped;
+
 export function previouslyConfiguredIds(backupDir: string): string[];
 
 export function recordDrill(options: {
@@ -100,16 +113,28 @@ export function recordDrill(options: {
   failureCode?: string | null;
   snapshotId?: string | null;
   logger: Logger;
-}): { recorded: boolean; lastUploaded: string | null };
+}): { recorded: boolean; refused: boolean; lastUploaded: string | null; status: BackupStatus | null };
 
-export function recordStatus(options: {
-  lock: BackupLock;
-  backupDir: string;
+/** What one run records in status.json. */
+export interface RunFacts {
   configuredIds: readonly string[];
   local: LocalAttempt;
   attempts: readonly DestinationAttempt[];
-  logger: Logger;
-}): void;
+  problems?: readonly RunProblemCode[];
+}
+
+export function recordStatus(options: RunFacts & { lock: BackupLock; backupDir: string; logger: Logger }): BackupStatus | null;
+
+export function reportRun<T>(
+  options: {
+    lock: BackupLock;
+    backupDir: string;
+    logger: Logger;
+    unrecorded: (error: unknown) => RunFacts;
+    post: (status: BackupStatus) => Promise<unknown>;
+  },
+  body: (run: { record: (facts: RunFacts) => void }) => Promise<T>,
+): Promise<T>;
 
 export function uploadAndRecord(options: {
   lock: BackupLock;
@@ -120,11 +145,13 @@ export function uploadAndRecord(options: {
   backupDir: string;
   snapshot: CommittedSnapshot;
   local: LocalAttempt;
+  problems?: readonly RunProblemCode[];
   projectName: string;
   weekday: number;
   logger: Logger;
   run?: ResticRunner;
   ensureImage?: EnsureImage;
+  record?: (facts: RunFacts) => void;
 }): Promise<DestinationAttempt[]>;
 
 export function sendPing(url: string, outcome: "ok" | "failed", logger: Logger): Promise<void>;

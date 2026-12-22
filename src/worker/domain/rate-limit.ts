@@ -125,6 +125,7 @@ const POLICY_BUCKET_PREFIX: Readonly<Record<RateLimitPolicyName, string>> = {
   pinToggle: "pin_toggle:",
   projectWrite: "project_write:",
   whiteboardWrite: "whiteboard_write:",
+  backupStatus: "backup_status:",
 };
 
 /** Fixed-window bucket key builders partitioned by IP, (IP, email), email, or User ID. */
@@ -283,6 +284,11 @@ export function projectWriteRateLimitBucket(userId: string): string {
 /** Whiteboard mutations, saves of a drawing included, are throttled per Member. */
 export function whiteboardWriteRateLimitBucket(userId: string): string {
   return `${POLICY_BUCKET_PREFIX.whiteboardWrite}${userId}`;
+}
+
+/** Backup status posts share one window: there is one reporter, the host's backup script. */
+export function backupStatusRateLimitBucket(): string {
+  return `${POLICY_BUCKET_PREFIX.backupStatus}all`;
 }
 
 const BUCKET_PREFIX_POLICY: ReadonlyArray<readonly [string, RateLimitPolicyName]> = [

@@ -77,6 +77,27 @@
 		?Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; font-src 'self'; connect-src 'self' wss://{$CONFAB_DOMAIN}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'"
 	}
 
+	# Proxy only a request target that this proxy and the Worker cannot read
+	# differently: a path of "/" segments, then an optional query that is not
+	# looked at. A segment is not empty, is not "." or "..", does not start with
+	# two dots, and holds no encoded dot, slash or backslash. The app has no such
+	# path. Two spellings that got past a rule naming only the internal route:
+	#   /a%2fb/../api/internal/...           Caddy resolves it to /a/api/internal/...
+	#   x:http://localhost/api/internal/...  Caddy sees no path at all
+	# The Worker reads the internal route in both. Caddy forwards {http.request.uri}
+	# as it stands, so this judges what the Worker gets. For an ordinary
+	# absolute-form target (GET http://host/path) it is the path and query alone.
+	@malformed not vars_regexp {http.request.uri} (?i)^(?:/\.?(?:(?:[^/?%.]|%(?:[013-46-9a-f][0-9a-f]|2[0-9a-d]|5[0-9abd-f]))\.*)+)*/?(?:\?|$)
+	respond @malformed 404
+
+	# The Worker's internal routes (the host's backup status post) are for the
+	# private network only. Answer here, before the proxy. The path matcher
+	# compares the path after decoding, joining slashes, and ignoring case.
+	# This is one of two guards: the Worker also refuses a request that carries
+	# the X-Confab-Client-Ip header set below.
+	@internal path /api/internal /api/internal/*
+	respond @internal 404
+
 	reverse_proxy workerd:8787 {
 		# Overwrite any client-supplied forwarded-IP header with Caddy's verified
 		# client address so clients cannot spoof per-IP rate-limit buckets.

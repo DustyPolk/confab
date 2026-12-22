@@ -35,7 +35,8 @@ const STDOUT_CLASSIFY_BYTES = 4096;
 /** A partial line longer than this is classified and dropped, so a run's output never piles up in memory. */
 const MAX_LINE_BYTES = 1024 * 1024;
 
-function secretFileProblem(file, uid) {
+/** Why a secret file may not be used (missing, a link, its mode or owner, empty), or null. Never names a value. */
+export function secretFileProblem(file, uid) {
   let stats;
   try {
     stats = fs.lstatSync(file);

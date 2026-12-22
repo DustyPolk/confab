@@ -97,6 +97,15 @@ export interface RateLimitConfig {
  * extends this interface directly so bindings stay defined in one place.
  */
 export interface ConfigEnv extends MailEnv {
+  /**
+   * SHA-256 (64 hex characters) of the token the backup script posts its
+   * status with. Unset, the internal status route does not exist.
+   */
+  BACKUP_STATUS_TOKEN_SHA256?: string;
+  /** Backup status posts that carry the token: maximum per window, for the whole Workspace (positive integer). */
+  BACKUP_STATUS_RATE_LIMIT_MAX?: string;
+  /** Backup status posts: window length in seconds (positive integer). */
+  BACKUP_STATUS_RATE_LIMIT_WINDOW_SECONDS?: string;
   /** Public application URL; sole source of absolute links and the allowed Origin. */
   APP_URL?: string;
   /** "true" turns on phone and desktop push notifications. Needs outbound network access. */
@@ -558,6 +567,15 @@ export const RATE_LIMIT_POLICIES = {
     partition: "user",
     resetOnSuccess: false,
   },
+  // Only a request that carries the token is counted: a run posts once, and a drill once a week.
+  backupStatus: {
+    maxEnvVar: "BACKUP_STATUS_RATE_LIMIT_MAX",
+    windowEnvVar: "BACKUP_STATUS_RATE_LIMIT_WINDOW_SECONDS",
+    defaultMaxAttempts: 30,
+    defaultWindowSeconds: 3600,
+    partition: "global",
+    resetOnSuccess: false,
+  },
 } as const satisfies Record<string, RateLimitPolicyDefinition>;
 
 export type RateLimitPolicyName = keyof typeof RATE_LIMIT_POLICIES;
@@ -910,6 +928,20 @@ export function resolveAvatarPendingTtlSeconds(env: ConfigEnv): number {
  */
 export function resolveAvatarPendingMaxCount(env: ConfigEnv): number {
   return positiveInteger(env.AVATAR_PENDING_MAX_COUNT, DEFAULT_AVATAR_PENDING_MAX_COUNT);
+}
+
+/**
+ * The configured status token hash in lowercase, or null when the setting is
+ * unset or is not a SHA-256 in hex (which leaves the route off).
+ */
+export function resolveBackupStatusTokenHash(env: ConfigEnv): string | null {
+  const raw = env.BACKUP_STATUS_TOKEN_SHA256?.trim().toLowerCase() ?? "";
+  return /^[0-9a-f]{64}$/.test(raw) ? raw : null;
+}
+
+/** Whether the status token setting holds something that is not a SHA-256 in hex. */
+export function isBackupStatusTokenHashInvalid(env: ConfigEnv): boolean {
+  return (env.BACKUP_STATUS_TOKEN_SHA256?.trim() ?? "") !== "" && resolveBackupStatusTokenHash(env) === null;
 }
 
 /**

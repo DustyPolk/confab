@@ -25,7 +25,13 @@
 //      stop-and-copy fallback after the helper read a database workerd had
 //      closed. Each ends with workerd running, no helper container, no
 //      staging, no lock.
-//   6. Prints the latency numbers and removes everything it created.
+//   6. Before the load: a backup with a status token posts its status, and the
+//      Admin route shows its snapshot id; a wrong token leaves the run
+//      successful; a failed run that cannot write status.json shows the Admin
+//      its failure, and a restore drill that passes after it does not hide
+//      that; and a signal while the posting container waits on a paused
+//      workerd leaves no container behind.
+//   7. Prints the latency numbers and removes everything it created.
 //
 // Needs loopback ports 80 and 443 (like pnpm smoke:production).
 // Usage: pnpm test:backup-online
@@ -46,6 +52,7 @@ import { MANIFEST_FILE_NAME, snapshotRelativePath } from "./lib/backup.mjs";
 import { createHarnessProject, scrubComposeEnvironment } from "./lib/harness-project.mjs";
 import * as ops from "./lib/ops.mjs";
 import { helperDockerArgs } from "./lib/online-snapshot.mjs";
+import { STATUS_POST_LIMIT_MS } from "./lib/status-post.mjs";
 import { StackClient, makeAvatarPng, waitForSetupToken } from "./lib/stack-client.mjs";
 
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -69,6 +76,8 @@ const tmpDir = fs.mkdtempSync(path.join(process.env.TMPDIR ?? tmpdir(), "confab-
 const envFile = path.join(tmpDir, "production.env");
 const backupDir = path.join(tmpDir, "backups");
 const shimDir = path.join(tmpDir, "shim-bin");
+const statusTokenFile = path.join(tmpDir, "backup-status.token");
+const STATUS_TOKEN = crypto.randomBytes(32).toString("hex");
 const OPERATOR_ENV_OWNER = { uid: process.getuid(), gid: 65532 };
 const ADMIN = { email: `admin-${suffix}@example.test`, handle: `admin-${suffix}`, displayName: "Online Test Admin", password: `online-test-${suffix}-password` };
 
@@ -316,7 +325,7 @@ class Writer {
 async function startStack() {
   fs.writeFileSync(
     envFile,
-    [`APP_URL=http://${LOCAL_HOST}`, `CONFAB_DOMAIN=http://${LOCAL_HOST}`, "CONFAB_ACME_EMAIL=ops@localhost.test", "ENVIRONMENT=production", `ATTACHMENT_R2_DELETE_GRACE_SECONDS=${GRACE_SECONDS}`, "MESSAGE_SEND_RATE_LIMIT_MAX=100000", "ATTACHMENT_UPLOAD_RATE_LIMIT_MAX=100000", "AVATAR_UPLOAD_RATE_LIMIT_MAX=100000", ""].join("\n"),
+    [`APP_URL=http://${LOCAL_HOST}`, `CONFAB_DOMAIN=http://${LOCAL_HOST}`, "CONFAB_ACME_EMAIL=ops@localhost.test", "ENVIRONMENT=production", `ATTACHMENT_R2_DELETE_GRACE_SECONDS=${GRACE_SECONDS}`, "MESSAGE_SEND_RATE_LIMIT_MAX=100000", "ATTACHMENT_UPLOAD_RATE_LIMIT_MAX=100000", "AVATAR_UPLOAD_RATE_LIMIT_MAX=100000", `BACKUP_STATUS_TOKEN_SHA256=${sha256(STATUS_TOKEN)}`, ""].join("\n"),
     { mode: 0o640 },
   );
   for (const port of [80, 443]) {
@@ -358,6 +367,97 @@ async function setupWorkspace() {
     clients.push(worker);
   }
   return { client, clients, conversationIds: [general.id, room.id ?? room.channel?.id ?? room.conversationId] };
+}
+
+// ---------------------------------------------------------------------------
+// The status post
+// ---------------------------------------------------------------------------
+
+const postContainers = () => runDocker(["ps", "-a", "-q", "--filter", "name=confab-status-post"], { allowFailure: true }).stdout.split(/\s+/).filter(Boolean);
+
+async function adminReport(client) {
+  const response = await client.get("/api/admin/backup-status");
+  assert(response.status === 200, `GET /api/admin/backup-status returned ${response.status}: ${response.text}`);
+  return response.json().report;
+}
+
+async function runStatusPhase(client) {
+  fs.writeFileSync(statusTokenFile, `${STATUS_TOKEN}\n`, { mode: 0o600 });
+  const withToken = (date) => ({ CONFAB_BACKUP_DATE: date, CONFAB_BACKUP_STATUS_TOKEN_FILE: statusTokenFile });
+  assert((await adminReport(client)) === null, "a status is stored before any backup posted one");
+
+  // A destination for the drill below: only the first run uploads to it.
+  const repository = path.join(tmpDir, "nas-repository");
+  const passwordFile = path.join(tmpDir, "nas.password");
+  fs.mkdirSync(repository, { mode: 0o700 });
+  const nas = { CONFAB_DESTINATIONS: "NAS", CONFAB_DEST_NAS_REPOSITORY: repository, CONFAB_DEST_NAS_PASSWORD_FILE: passwordFile };
+  let run = await runScript("backup-init-destination.mjs", ["NAS"], nas);
+  assert(run.code === 0, `backup-init-destination failed:\n${truncate(run.output)}`);
+
+  run = await runScript("backup.mjs", [], { ...withToken("2026-11-02"), ...nas });
+  assert(run.code === 0, `backup with a status token failed:\n${truncate(run.output)}`);
+  assert(run.output.includes("The backup status was posted to the Workspace."), `the run does not say it posted:\n${truncate(run.output)}`);
+  const report = await adminReport(client);
+  assert(report?.status.local.snapshotId === "nightly-2026-11-02" && report.status.local.mode === "online", `the Admin route shows ${JSON.stringify(report)}`);
+  assert(!run.output.includes(STATUS_TOKEN) && !fs.readFileSync(path.join(backupDir, "status.json"), "utf8").includes(STATUS_TOKEN), "the token is in the run's output or status.json");
+  assert(postContainers().length === 0, "a posting container is left after a successful post");
+  note("a run with a status token posted, and the Admin route shows nightly-2026-11-02");
+
+  fs.writeFileSync(statusTokenFile, `${crypto.randomBytes(32).toString("hex")}\n`);
+  run = await runScript("backup.mjs", [], withToken("2026-11-03"));
+  assert(run.code === 0, `a refused post failed the run (exit ${run.code}):\n${truncate(run.output)}`);
+  assert(run.output.includes("the Worker refused it (404)"), `the run does not say the post was refused:\n${truncate(run.output)}`);
+  assert(readManifest("nightly-2026-11-03").complete === true, "the snapshot of the run with a refused post is not committed");
+  assert((await adminReport(client)).status.local.snapshotId === "nightly-2026-11-02", "a post with the wrong token was stored");
+  assert(postContainers().length === 0, "a posting container is left after a refused post");
+  note("a wrong token: exit 0, snapshot committed, warning logged, nothing stored");
+
+  // A failed run that cannot write status.json (a directory is in its place) posts its own failure, not the earlier success.
+  fs.writeFileSync(statusTokenFile, `${STATUS_TOKEN}\n`);
+  const statusPath = path.join(backupDir, "status.json");
+  fs.renameSync(statusPath, `${statusPath}.kept`);
+  fs.mkdirSync(statusPath);
+  run = await runScript("backup.mjs", [], { ...withToken("2026-11-05"), PATH: `${writeLyingReportShim()}:${process.env.PATH ?? ""}`, CONFAB_BACKUP_ONLINE_FALLBACK: "fail" });
+  fs.rmdirSync(statusPath);
+  fs.renameSync(`${statusPath}.kept`, statusPath);
+  assert(run.code !== 0 && run.output.includes("Could not write status.json"), `the run did not fail with an unwritable status.json (exit ${run.code}):\n${truncate(run.output)}`);
+  const failed = (await adminReport(client)).status;
+  assert(failed.local.lastOutcome === "failed" && failed.local.failureCode === "online_check_failed", `the Admin route does not show the failure: ${JSON.stringify(failed.local)}\n${truncate(run.output)}`);
+  note("a failed run that could not write status.json: the Admin route shows its failure");
+
+  // The drill folds into status.json, which still holds the successful run of nightly-2026-11-03.
+  run = await runScript("backup-verify.mjs", ["--destination", "NAS"], { ...nas, CONFAB_BACKUP_STATUS_TOKEN_FILE: statusTokenFile });
+  assert(run.code === 0 && run.output.includes("The backup status was posted to the Workspace."), `the drill did not pass and post (exit ${run.code}):\n${truncate(run.output)}`);
+  assert(readStatus().local.lastOutcome === "ok", "status.json does not hold the earlier success, so this check proves nothing");
+  const { drills, ...drilled } = (await adminReport(client)).status;
+  assert(drills?.NAS?.lastOutcome === "ok", `the Admin route does not show the drill: ${JSON.stringify(drills)}`);
+  assert(JSON.stringify(drilled) === JSON.stringify(failed), `the drill replaced the failed run on the Admin route: ${JSON.stringify(drilled.local)}`);
+  note("a restore drill after it: the Admin route shows the drill, and still the failure");
+
+  // workerd is paused once the snapshot is committed, so the post waits, and the run is signalled while it does.
+  const workerdId = workerdContainer().id;
+  const started = startScript("backup.mjs", [], withToken("2026-11-04"), { detached: true });
+  let paused = false;
+  try {
+    await ops.poll(() => (started.output().includes("Committed nightly snapshot") ? true : undefined), "the snapshot to be committed", 120_000, 20);
+    runDocker(["pause", workerdId]);
+    paused = true;
+    await ops.poll(() => (postContainers().length > 0 ? true : undefined), "the posting container to start", 30_000, 50);
+    const signalledAt = performance.now();
+    process.kill(-started.child.pid, "SIGTERM");
+    const exit = await started.exited;
+    const tookMs = Math.round(exit.endedAt - signalledAt);
+    assert(exit.code === 143, `SIGTERM during the post: exit ${exit.code}:\n${truncate(started.output())}`);
+    assert(tookMs <= STATUS_POST_LIMIT_MS, `SIGTERM during the post: the run took ${tookMs} ms to exit`);
+    assert(postContainers().length === 0, "a posting container is left after a signal during the post");
+    assert(started.output().includes("was not posted to the Workspace"), `the run does not say the post failed:\n${truncate(started.output())}`);
+    note(`SIGTERM while the post waited: exit 143 after ${tookMs} ms, no container left`);
+  } finally {
+    if (paused) {
+      runDocker(["unpause", workerdId]);
+    }
+  }
+  await assertNothingLeftBehind("signal during the status post");
 }
 
 // ---------------------------------------------------------------------------
@@ -833,7 +933,7 @@ async function objectKeyOf(attachmentId) {
 // ---------------------------------------------------------------------------
 
 function forceRemoveProjectResources() {
-  const helpers = helperContainers();
+  const helpers = [...helperContainers(), ...postContainers()];
   if (helpers.length > 0) {
     runDocker(["rm", "-f", ...helpers], { allowFailure: true });
   }
@@ -880,7 +980,10 @@ async function run() {
   step("Starting the production stack with a 30 s R2 delete grace");
   await startStack();
   step("First-run setup, two Channels, and four signed-in writers");
-  const { clients, conversationIds } = await setupWorkspace();
+  const { client, clients, conversationIds } = await setupWorkspace();
+  step("Backup status: a run posts it, a refused post fails nothing, and a signal leaves no container");
+  await runStatusPhase(client);
+  summaries.push("status: a run with a token posted and the Admin route showed its snapshot id; a wrong token left the run successful; a failed run that could not write status.json showed as failed, after a passing restore drill too; SIGTERM during a post left no container");
   const writer = new Writer({ clients, conversationIds });
   let usedDates = 0;
   if (!ONLY_GUARDS) {
