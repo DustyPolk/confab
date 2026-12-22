@@ -169,6 +169,11 @@ export async function handleChannelJoin({
       return channelNotFoundResponse();
     case "general_fixed":
       return generalFixedResponse();
+    case "rate_limited":
+      return rateLimitedResponse(
+        result.retryAfterSeconds,
+        "Too many Channel membership changes. Try again shortly.",
+      );
   }
 }
 
@@ -193,6 +198,11 @@ export async function handleChannelLeave({
       return channelNotFoundResponse();
     case "general_fixed":
       return generalFixedResponse();
+    case "rate_limited":
+      return rateLimitedResponse(
+        result.retryAfterSeconds,
+        "Too many Channel membership changes. Try again shortly.",
+      );
   }
 }
 
@@ -255,6 +265,11 @@ export async function handleChannelMemberAdd({
       return memberNotFoundResponse();
     case "member_not_active":
       return memberNotActiveResponse();
+    case "rate_limited":
+      return rateLimitedResponse(
+        result.retryAfterSeconds,
+        "Too many Channel membership changes. Try again shortly.",
+      );
   }
 }
 
@@ -334,6 +349,11 @@ export async function handleChannelMemberRemove({
       return generalFixedResponse();
     case "member_not_found":
       return memberNotFoundResponse();
+    case "rate_limited":
+      return rateLimitedResponse(
+        result.retryAfterSeconds,
+        "Too many Channel membership changes. Try again shortly.",
+      );
   }
 }
 
@@ -394,6 +414,11 @@ export async function handleConversationNotificationPreferencePut({
     case "not_found":
     case "member_required":
       return conversationAccessErrorResponse(result.status);
+    case "rate_limited":
+      return rateLimitedResponse(
+        result.retryAfterSeconds,
+        "Too many notification setting changes. Try again shortly.",
+      );
   }
 }
 
@@ -426,6 +451,11 @@ export async function handleConversationRead({
     case "not_found":
     case "member_required":
       return conversationAccessErrorResponse(result.status);
+    case "rate_limited":
+      return rateLimitedResponse(
+        result.retryAfterSeconds,
+        "Too many read updates. Try again shortly.",
+      );
   }
 }
 
@@ -464,6 +494,11 @@ export async function handleThreadRead({
       return conversationAccessErrorResponse(result.status);
     case "thread_not_found":
       return threadNotFoundResponse();
+    case "rate_limited":
+      return rateLimitedResponse(
+        result.retryAfterSeconds,
+        "Too many read updates. Try again shortly.",
+      );
   }
 }
 

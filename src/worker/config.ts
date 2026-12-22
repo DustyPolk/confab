@@ -252,6 +252,26 @@ export interface ConfigEnv extends MailEnv {
   NOTE_WRITE_RATE_LIMIT_MAX?: string;
   /** Note mutation throttling: window length in seconds (positive integer). */
   NOTE_WRITE_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** Channel join, leave, member add, and member remove throttling: maximum attempts per window, per Member (positive integer). */
+  CHANNEL_MEMBERSHIP_RATE_LIMIT_MAX?: string;
+  /** Channel join, leave, member add, and member remove throttling: window length in seconds (positive integer). */
+  CHANNEL_MEMBERSHIP_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** Conversation and Thread read marking throttling: maximum attempts per window, per Member (positive integer). */
+  READ_MARK_RATE_LIMIT_MAX?: string;
+  /** Conversation and Thread read marking throttling: window length in seconds (positive integer). */
+  READ_MARK_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** Notification preference change throttling: maximum attempts per window, per Member (positive integer). */
+  NOTIFICATION_PREFERENCE_RATE_LIMIT_MAX?: string;
+  /** Notification preference change throttling: window length in seconds (positive integer). */
+  NOTIFICATION_PREFERENCE_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** Message deletion throttling: maximum attempts per window, per Member (positive integer). */
+  MESSAGE_DELETE_RATE_LIMIT_MAX?: string;
+  /** Message deletion throttling: window length in seconds (positive integer). */
+  MESSAGE_DELETE_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** Push notification on/off throttling: maximum attempts per window, per Member (positive integer). */
+  PUSH_SUBSCRIPTION_RATE_LIMIT_MAX?: string;
+  /** Push notification on/off throttling: window length in seconds (positive integer). */
+  PUSH_SUBSCRIPTION_RATE_LIMIT_WINDOW_SECONDS?: string;
   /**
    * Pending Avatar upload reservation lifetime in seconds (positive integer;
    * default 900). Interrupted uploads older than this are swept by the DO alarm.
@@ -576,6 +596,51 @@ export const RATE_LIMIT_POLICIES = {
     maxEnvVar: "PROJECT_WRITE_RATE_LIMIT_MAX",
     windowEnvVar: "PROJECT_WRITE_RATE_LIMIT_WINDOW_SECONDS",
     defaultMaxAttempts: 120,
+    defaultWindowSeconds: 60,
+    partition: "user",
+    resetOnSuccess: false,
+  },
+  // Joining, leaving, and adding or removing a member share one budget: each makes every open tab in
+  // the Channel fetch the member list again.
+  channelMembership: {
+    maxEnvVar: "CHANNEL_MEMBERSHIP_RATE_LIMIT_MAX",
+    windowEnvVar: "CHANNEL_MEMBERSHIP_RATE_LIMIT_WINDOW_SECONDS",
+    defaultMaxAttempts: 60,
+    defaultWindowSeconds: 60,
+    partition: "user",
+    resetOnSuccess: false,
+  },
+  // The web app marks as read by itself, so this has to stay far above fast reading on several
+  // devices.
+  readMark: {
+    maxEnvVar: "READ_MARK_RATE_LIMIT_MAX",
+    windowEnvVar: "READ_MARK_RATE_LIMIT_WINDOW_SECONDS",
+    defaultMaxAttempts: 1200,
+    defaultWindowSeconds: 60,
+    partition: "user",
+    resetOnSuccess: false,
+  },
+  notificationPreference: {
+    maxEnvVar: "NOTIFICATION_PREFERENCE_RATE_LIMIT_MAX",
+    windowEnvVar: "NOTIFICATION_PREFERENCE_RATE_LIMIT_WINDOW_SECONDS",
+    defaultMaxAttempts: 60,
+    defaultWindowSeconds: 60,
+    partition: "user",
+    resetOnSuccess: false,
+  },
+  messageDelete: {
+    maxEnvVar: "MESSAGE_DELETE_RATE_LIMIT_MAX",
+    windowEnvVar: "MESSAGE_DELETE_RATE_LIMIT_WINDOW_SECONDS",
+    defaultMaxAttempts: 60,
+    defaultWindowSeconds: 60,
+    partition: "user",
+    resetOnSuccess: false,
+  },
+  // A device with push on registers again on every page load.
+  pushSubscription: {
+    maxEnvVar: "PUSH_SUBSCRIPTION_RATE_LIMIT_MAX",
+    windowEnvVar: "PUSH_SUBSCRIPTION_RATE_LIMIT_WINDOW_SECONDS",
+    defaultMaxAttempts: 60,
     defaultWindowSeconds: 60,
     partition: "user",
     resetOnSuccess: false,

@@ -363,7 +363,7 @@ the logs name the setting, because sending nothing silently would be worse.
 | `ADMIN_WORKSPACE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Admin Workspace rename attempts per Admin (`resetOnSuccess: false`). |
 | `CHANNEL_CREATE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Channel creation attempts per Member (`resetOnSuccess: false`). |
 | `ATTACHMENT_UPLOAD_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `900` | Attachment upload attempts per Member. |
-| `AVATAR_UPLOAD_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `900` | User Avatar upload attempts per Member. |
+| `AVATAR_UPLOAD_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `900` | User Avatar upload and removal attempts per Member. |
 | `AVATAR_PENDING_TTL_SECONDS` | No | `900` | Pending Avatar upload reservation lifetime before alarm expiry (15 minutes). |
 | `AVATAR_PENDING_MAX_COUNT` | No | `2` | Per-Member cap on concurrent in-flight pending Avatar reservations. |
 | `MESSAGE_SEND_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `120` / `60` | Message and Thread Reply creation attempts per Member. |
@@ -378,6 +378,11 @@ the logs name the setting, because sending nothing silently would be worse.
 | `PROJECT_WRITE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `120` / `60` | Project and Task create, change, and delete attempts per Member. |
 | `WHITEBOARD_WRITE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `300` / `60` | Whiteboard changes per Member. An open Whiteboard saves about twice a second while someone draws. |
 | `NOTE_WRITE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `300` / `60` | Note changes per Member. An open Note saves about twice a second while someone types. |
+| `CHANNEL_MEMBERSHIP_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `60` | Channel joins, leaves, and adding or removing a member, together, per Member. |
+| `READ_MARK_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `1200` / `60` | Conversation and Thread read marks per Member, across their devices. The app marks as read by itself, so keep this high. |
+| `NOTIFICATION_PREFERENCE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `60` | Conversation Notification preference changes per Member. |
+| `MESSAGE_DELETE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `60` | Message deletion attempts per Member. |
+| `PUSH_SUBSCRIPTION_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `60` | Turning push on or off for a device, per Member. A device with push on registers again on each page load. |
 | `ATTACHMENT_PENDING_TTL_SECONDS` | No | `86400` | Unclaimed pending Attachment lifetime before alarm expiry. |
 | `ATTACHMENT_CLEANUP_SWEEP_SECONDS` | No | `60` | Workspace DO maintenance alarm cadence (Attachments, Avatars, sessions, rate limits). |
 | `ATTACHMENT_R2_DELETE_GRACE_SECONDS` | No | `21600` | Time a deleted file's bytes stay in `r2/` after its last reference is removed (6 hours; at most 604800, 7 days). Those bytes count toward the storage quota until deleted. Keep the default. |

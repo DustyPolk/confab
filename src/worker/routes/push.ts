@@ -37,6 +37,13 @@ function pushNotConfiguredResponse(): Response {
   );
 }
 
+function subscriptionRateLimitedResponse(retryAfterSeconds: number): Response {
+  return rateLimitedResponse(
+    retryAfterSeconds,
+    "Too many push notification changes. Try again shortly.",
+  );
+}
+
 /** GET /api/push — whether push is on, and the key a browser subscribes with. */
 export async function handlePushConfigGet({ env, workspace }: ApiAuthContext): Promise<Response> {
   const body: PushConfigResponse = isPushEnabled(env)
@@ -66,10 +73,14 @@ export async function handlePushSubscriptionPut({
   if (!isAllowedPushEndpoint(validation.values.endpoint, env)) {
     return validationErrorResponse({ endpoint: "This browser's push service is not supported." });
   }
-  await workspace.savePushSubscription({
+  const result = await workspace.savePushSubscription({
+    actingUserId: auth.identity.user.id,
     sessionId: auth.sessionId,
     subscription: validation.values,
   });
+  if (result.status === "rate_limited") {
+    return subscriptionRateLimitedResponse(result.retryAfterSeconds);
+  }
   const responseBody: PushSubscriptionResponse = { subscribed: true };
   return jsonResponse(responseBody);
 }
@@ -79,7 +90,13 @@ export async function handlePushSubscriptionDelete({
   auth,
   workspace,
 }: ApiAuthContext): Promise<Response> {
-  await workspace.removePushSubscription({ sessionId: auth.sessionId });
+  const result = await workspace.removePushSubscription({
+    actingUserId: auth.identity.user.id,
+    sessionId: auth.sessionId,
+  });
+  if (result.status === "rate_limited") {
+    return subscriptionRateLimitedResponse(result.retryAfterSeconds);
+  }
   const body: PushSubscriptionResponse = { subscribed: false };
   return jsonResponse(body);
 }

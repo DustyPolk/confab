@@ -503,6 +503,12 @@ export async function handleAvatarRemove({
   const result = await workspace.removeUserAvatar({
     userId: auth.identity.user.id,
   });
+  if (result.status === "rate_limited") {
+    return rateLimitedResponse(
+      result.retryAfterSeconds,
+      "Too many Avatar changes. Try again later.",
+    );
+  }
   if (result.status !== "updated") {
     return unauthenticatedResponse();
   }

@@ -44,8 +44,8 @@ operator runbook is in [docs/deployment.md](docs/deployment.md).
   only as SHA-256 hashes.
 - **Sessions:** server-side sessions in `HttpOnly; SameSite=Lax` cookies, marked `Secure` in
   production. Changing a password revokes all other sessions and closes their WebSockets.
-- **Rate limiting:** sign-in, setup, Invite and reset links, uploads, message sends, search, and
-  WebSocket upgrades are rate limited. Limits are configurable through environment bindings.
+- **Rate limiting:** every request that changes something except signing out, search, and WebSocket
+  upgrades are rate limited. Limits are configurable through environment bindings.
 - **Origin and headers:** every non-safe HTTP method and the `/ws` upgrade must come from the
   configured `APP_URL` origin. The Worker and Caddy set `Strict-Transport-Security` (on HTTPS),
   `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and a

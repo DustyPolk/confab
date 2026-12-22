@@ -126,8 +126,20 @@ const POLICY_BUCKET_PREFIX: Readonly<Record<RateLimitPolicyName, string>> = {
   projectWrite: "project_write:",
   whiteboardWrite: "whiteboard_write:",
   noteWrite: "note_write:",
+  channelMembership: "channel_membership:",
+  readMark: "read_mark:",
+  notificationPreference: "notification_preference:",
+  messageDelete: "message_delete:",
+  pushSubscription: "push_subscription:",
   backupStatus: "backup_status:",
 };
+
+/** Policies whose budget belongs to one signed-in Member. */
+export type MemberRateLimitPolicyName = {
+  [Name in RateLimitPolicyName]: (typeof RATE_LIMIT_POLICIES)[Name]["partition"] extends "user"
+    ? Name
+    : never;
+}[RateLimitPolicyName];
 
 /** Fixed-window bucket key builders partitioned by IP, (IP, email), email, or User ID. */
 export function setupRateLimitBucket(clientIp: string): string {
@@ -409,6 +421,11 @@ export function consumeRateLimit(
   nowMs: number = Date.now(),
 ): RateLimitOutcome {
   return consumeRateLimits(sql, [options], nowMs);
+}
+
+/** Bucket names of the policies that count each Member apart and need no builder of their own. */
+export function memberRateLimitBucket(policy: MemberRateLimitPolicyName, userId: string): string {
+  return `${POLICY_BUCKET_PREFIX[policy]}${userId}`;
 }
 
 /** Whether `consumeRateLimits` would allow these buckets now. Writes nothing. */

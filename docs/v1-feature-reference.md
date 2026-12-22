@@ -2067,7 +2067,10 @@ admission, WebSocket frame discipline, and snapshot restore validation:
   `channelCreate` enforce `resetOnSuccess: false`. Per-Member throttles guard `messageSend`
   (`120 / 60s`), `messageEdit` (`60 / 60s`), `reactionToggle` (`120 / 60s`), `profileUpdate`
   (`20 / 900s`), `realtimeUpgrade` (`60 / 60s` per User), and `realtimeUpgradeIp` (`60 / 60s` per
-  client IP). Every policy is declared in `RATE_LIMIT_POLICIES` (`src/worker/config.ts`) and
+  client IP). They also guard `channelMembership` (join, leave, member add and remove, `60 / 60s`),
+  `readMark` (Conversation and Thread reads, `1200 / 60s`), `notificationPreference` (`60 / 60s`),
+  `messageDelete` (`60 / 60s`), and `pushSubscription` (`60 / 60s`). Removing an Avatar counts against
+  `avatarUpload` (`60 / 900s`). Only signing out has no limit. Every policy is declared in `RATE_LIMIT_POLICIES` (`src/worker/config.ts`) and
   documented in `env/production.env.example`.
 - **50-distinct-emoji Reaction cap:** enforced in domain logic and by Migration 15's
   `message_reactions_distinct_emoji_limit` trigger (`422 reaction_limit_reached`); additional

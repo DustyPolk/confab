@@ -15,6 +15,13 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   alert settings directly.
 - For contributors: `pnpm check:speed` times opening, switching, sending, and typing in a browser. It
   runs on every pull request and fails one that makes them slower (`docs/performance.md`).
+- Every request that changes something, except signing out, now has a rate limit. New per-Member
+  settings, each with `_WINDOW_SECONDS` (60) beside `_MAX`: `CHANNEL_MEMBERSHIP_RATE_LIMIT_*` (60:
+  joining, leaving, and adding or removing a member), `READ_MARK_RATE_LIMIT_*` (1200),
+  `NOTIFICATION_PREFERENCE_RATE_LIMIT_*` (60), `MESSAGE_DELETE_RATE_LIMIT_*` (60), and
+  `PUSH_SUBSCRIPTION_RATE_LIMIT_*` (60). Removing an Avatar counts against `AVATAR_UPLOAD_RATE_LIMIT_*`.
+  Normal use does not reach them; a script that adds many members to Channels may need a higher
+  `CHANNEL_MEMBERSHIP_RATE_LIMIT_MAX`.
 
 ### Fixed
 
