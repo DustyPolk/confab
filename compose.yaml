@@ -72,7 +72,8 @@ services:
       net.ipv4.ip_unprivileged_port_start: 0
     security_opt:
       - no-new-privileges:true
-    # Change it with CONFAB_CADDY_MEMORY in env/production.env.
+    # Caddy used about 330 MiB with 2,000 open WebSockets. Change the limit with
+    # CONFAB_CADDY_MEMORY in env/production.env.
     mem_limit: ${CONFAB_CADDY_MEMORY:-1g}
     pids_limit: 256
     stop_grace_period: 10s
