@@ -430,6 +430,40 @@ export function BoardIcon({ size = 16, ...props }: IconProps): React.JSX.Element
   );
 }
 
+export function ChartIcon({ size = 16, ...props }: IconProps): React.JSX.Element {
+  return (
+    <svg {...iconAttrs(size, props)}>
+      <path d="M4.5 16.5v-6M10 16.5v-13M15.5 16.5v-9" strokeWidth={2.75} />
+    </svg>
+  );
+}
+
+export function BarChartIcon({ size = 16, ...props }: IconProps): React.JSX.Element {
+  return (
+    <svg {...iconAttrs(size, props)}>
+      <path d="M3.5 4.5h9M3.5 10h13M3.5 15.5h6" strokeWidth={2.75} />
+    </svg>
+  );
+}
+
+export function DonutChartIcon({ size = 16, ...props }: IconProps): React.JSX.Element {
+  return (
+    <svg {...iconAttrs(size, props)}>
+      <circle cx="10" cy="10" r="7" />
+      <circle cx="10" cy="10" r="3" />
+      <path d="M10 3v4M12.6 11.5l3.4 2" />
+    </svg>
+  );
+}
+
+export function LineChartIcon({ size = 16, ...props }: IconProps): React.JSX.Element {
+  return (
+    <svg {...iconAttrs(size, props)}>
+      <path d="M3 14.5l4.5-5 3.5 3 6-7.5" />
+    </svg>
+  );
+}
+
 export function TitleIcon({ size = 16, ...props }: IconProps): React.JSX.Element {
   return (
     <svg {...iconAttrs(size, props)}>

@@ -11,6 +11,12 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 
 ### Added
 
+- Charts in Projects. A Project has a Charts view beside its table and board, with column, bar,
+  donut, and progress charts of its Tasks. Any Channel member can add, change, and delete charts, and
+  everyone sees the same ones live. Charts group Tasks by status, assignee, priority, or due date.
+  Every Project, existing ones too, starts with three. Migration 27 adds a `charts` column to
+  `projects`. Reload tabs that were open during the upgrade, because an old tab does not understand
+  the new Project events.
 - Push notifications. Confab can be added to a phone's home screen and notifies the phone, or a
   computer, while it is closed. Each Member turns it on per device under Your profile,
   Notifications. The rules are those of the existing alerts: the Conversation's notification

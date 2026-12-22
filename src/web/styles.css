@@ -5,6 +5,7 @@
 @import "./styles/conversation.css";
 @import "./styles/pages.css";
 @import "./styles/projects.css";
+@import "./styles/charts.css";
 @import "./styles/whiteboards.css";
 @import "./styles/context-menu.css";
 /* Last, so its phone and touch rules win over the desktop ones above. */
