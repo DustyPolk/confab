@@ -1,5 +1,5 @@
 /**
- * Channel Project and Task routes.
+ * Channel Project, Task, and Chart routes.
  */
 import {
   MAX_PROJECTS_PER_CHANNEL,
@@ -15,7 +15,8 @@ import {
   type ProjectResponse,
   type TaskResponse,
 } from "../../shared/projects";
-import type { TaskWriteResult } from "../domain/projects";
+import { MAX_CHARTS_PER_PROJECT, readChartSettings } from "../../shared/project-charts";
+import type { ChangeChartResult, TaskWriteResult } from "../domain/projects";
 import {
   MAX_JSON_BODY_BYTES,
   activeMembershipRequiredResponse,
@@ -34,6 +35,7 @@ import { generateId } from "../security/tokens";
 const MAX_TASK_BODY_BYTES = Math.max(MAX_JSON_BODY_BYTES, TASK_DESCRIPTION_MAX_LENGTH * 12 + 8_192);
 
 type ProjectParams = ApiAuthContext<{ readonly projectId: string }>;
+type ChartParams = ApiAuthContext<{ readonly projectId: string; readonly chartId: string }>;
 type TaskParams = ApiAuthContext<{ readonly taskId: string }>;
 type ChannelParams = ApiAuthContext<{ readonly channelId: string }>;
 
@@ -225,6 +227,91 @@ export async function handleProjectDelete({
     default:
       return accessErrorResponse(result.status, "project");
   }
+}
+
+function chartWriteResponse(result: ChangeChartResult, okStatus: number): Response {
+  switch (result.status) {
+    case "ok": {
+      const body: ProjectResponse = { project: result.project };
+      return jsonResponse(body, { status: okStatus });
+    }
+    case "limit_reached":
+      return errorResponse(
+        422,
+        "chart_limit_reached",
+        `A Project can have at most ${MAX_CHARTS_PER_PROJECT} charts.`,
+      );
+    case "chart_not_found":
+      return errorResponse(404, "chart_not_found", "That chart was deleted.");
+    case "rate_limited":
+      return throttledResponse(result.retryAfterSeconds);
+    default:
+      return accessErrorResponse(result.status, "project");
+  }
+}
+
+function invalidChartResponse(): Response {
+  return validationErrorResponse({ chart: "Choose settings that fit the chart type." });
+}
+
+/** POST /api/projects/:projectId/charts */
+export async function handleChartCreate({
+  request,
+  auth,
+  workspace,
+  params,
+}: ProjectParams): Promise<Response> {
+  const body = await readJsonObject(request);
+  if (!body.ok) {
+    return body.response;
+  }
+  const settings = readChartSettings(body.value);
+  if (settings === null) {
+    return invalidChartResponse();
+  }
+  const result = await workspace.changeChart({
+    actingUserId: auth.identity.user.id,
+    projectId: params.projectId,
+    change: { kind: "add", chartId: generateId("cht"), settings },
+  });
+  return chartWriteResponse(result, 201);
+}
+
+/** PATCH /api/projects/:projectId/charts/:chartId */
+export async function handleChartUpdate({
+  request,
+  auth,
+  workspace,
+  params,
+}: ChartParams): Promise<Response> {
+  const body = await readJsonObject(request);
+  if (!body.ok) {
+    return body.response;
+  }
+  const settings = readChartSettings(body.value);
+  if (settings === null) {
+    return invalidChartResponse();
+  }
+  const result = await workspace.changeChart({
+    actingUserId: auth.identity.user.id,
+    projectId: params.projectId,
+    change: { kind: "update", chartId: params.chartId, settings },
+  });
+  return chartWriteResponse(result, 200);
+}
+
+/** DELETE /api/projects/:projectId/charts/:chartId */
+export async function handleChartDelete({
+  auth,
+  workspace,
+  params,
+}: ChartParams): Promise<Response> {
+  const result = await workspace.changeChart({
+    actingUserId: auth.identity.user.id,
+    projectId: params.projectId,
+    change: { kind: "remove", chartId: params.chartId },
+  });
+  return chartWriteResponse(result, 200);
 }
 
 /** POST /api/projects/:projectId/tasks */

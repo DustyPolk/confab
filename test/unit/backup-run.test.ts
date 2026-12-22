@@ -3,24 +3,29 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   STOP_SIGNALS,
   loadDestinationSettings,
+  localPhaseLimitMs,
   locateDataRoots,
   planDestinations,
   recordDrill,
   recordStatus,
+  reportRun,
   signalExitCode,
   uploadAll,
   withBackupLock,
   type LoadedSettings,
 } from "../../scripts/lib/backup-run.mjs";
+import { parseStatus, type BackupStatus } from "../../scripts/lib/backup-status.mjs";
 import { parseDestinations, type Destination } from "../../scripts/lib/destination-config.mjs";
-import { realOrResolved, run as runCommand } from "../../scripts/lib/ops.mjs";
-import { ensureResticImage, loadSecrets, runRestic, type ResticRunOptions } from "../../scripts/lib/restic.mjs";
+import { parseOnlineSettings } from "../../scripts/lib/online-snapshot.mjs";
+import { DRILL_YIELD_WAIT_MS, realOrResolved, run as runCommand } from "../../scripts/lib/ops.mjs";
+import { IMAGE_CHECK_LIMIT_MS, ensureResticImage, loadSecrets, runRestic, type ResticRunOptions } from "../../scripts/lib/restic.mjs";
 import type { ResticRunResult } from "../../scripts/lib/restic-commands.mjs";
+import { settleDrill } from "../../scripts/lib/restore-drill.mjs";
 
 const IMAGE = `restic/restic:0.20.0@sha256:${"a".repeat(64)}`;
 const logger = { info: () => {}, warn: () => {}, error: () => {} };
@@ -256,8 +261,128 @@ describe("recordStatus", () => {
   });
 });
 
+describe("the status.json writer", () => {
+  it("never writes a status its own parser refuses, and keeps the history that is there", async () => {
+    const good = { outcome: "ok" as const, snapshotId: "nightly-2026-12-13", bytes: 1, durationMs: 1, mode: "quiesced" as const, outageMs: 1 };
+    const errors: string[] = [];
+    const file = path.join(tmp, "status.json");
+    await withBackupLock({ backupDir: tmp, purpose: "test", logger }, async ({ lock }) => {
+      recordStatus({ lock, backupDir: tmp, configuredIds: [], local: good, attempts: [], logger });
+      const before = fs.readFileSync(file, "utf8");
+      recordStatus({ lock, backupDir: tmp, configuredIds: [], local: { ...good, snapshotId: "not a snapshot id" }, attempts: [], logger: { ...logger, error: (line) => errors.push(line) } });
+      expect(fs.readFileSync(file, "utf8")).toBe(before);
+      expect(errors.join("\n")).toContain("the file keeps the last run's");
+      // The clock set back an hour during the run: the file is written and is still readable.
+      recordStatus({ lock, backupDir: tmp, configuredIds: [], local: { ...good, durationMs: -3_600_000, outageMs: -1 }, attempts: [], logger });
+    });
+    expect(parseStatus(fs.readFileSync(file, "utf8"))?.local).toMatchObject({ durationMs: 0, outageMs: 0 });
+  });
+});
+
+describe("warnDropped", () => {
+  it("logs the entries a full status.json leaves out", async () => {
+    const warnings: string[] = [];
+    const configuredIds = Array.from({ length: 17 }, (_, index) => `D${index}`);
+    const local = { outcome: "failed" as const, failureCode: "copy_failed" as const, durationMs: 1 };
+    const attempts = configuredIds.map((id) => ({ id, outcome: "failed" as const, failureCode: "config_invalid" as const, snapshotId: "nightly-2026-12-13", durationMs: 0, verifiedAt: null }));
+    await withBackupLock({ backupDir: tmp, purpose: "test", logger }, async ({ lock }) => {
+      recordStatus({ lock, backupDir: tmp, configuredIds, local, attempts, logger: { ...logger, warn: (line) => warnings.push(line) } });
+    });
+    expect(warnings).toEqual(["status.json holds at most 16 destinations, so it leaves out, with their history: D16."]);
+  });
+});
+
+/** Lets status.json be read and nothing write it, as on a full disk. */
+function failWrites(): void {
+  const write = fs.writeFileSync;
+  vi.spyOn(fs, "writeFileSync").mockImplementation((...args: Parameters<typeof fs.writeFileSync>) => {
+    if (String(args[0]).includes("status.json")) {
+      throw Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" });
+    }
+    return write(...args);
+  });
+}
+afterEach(() => vi.restoreAllMocks());
+
+describe("reportRun", () => {
+  const ok = { outcome: "ok" as const, snapshotId: "nightly-2026-12-13", bytes: 1, durationMs: 1, mode: "online" as const, outageMs: 0 };
+  const failed = { outcome: "failed" as const, failureCode: "commit_failed" as const, durationMs: 1 };
+  const facts = (local: typeof ok | typeof failed) => ({ configuredIds: [], local, attempts: [] });
+  type Body = Parameters<typeof reportRun>[1];
+
+  /** Runs `body` as a backup does and returns every status it posted. */
+  async function run(body: Body, unrecorded = () => facts(failed)): Promise<{ posted: BackupStatus[]; error: unknown }> {
+    const posted: BackupStatus[] = [];
+    let error: unknown = null;
+    await withBackupLock({ backupDir: tmp, purpose: "test", logger }, async ({ lock }) => {
+      const post = async (status: BackupStatus) => {
+        expect(lock.held).toBe(true);
+        posted.push(status);
+      };
+      await reportRun({ lock, backupDir: tmp, logger, unrecorded, post }, body).catch((thrown) => (error = thrown));
+    });
+    return { posted, error };
+  }
+
+  it("posts the failure of a run that could not write status.json, not the success the file still holds", async () => {
+    const good = await run(async ({ record }) => record(facts(ok)));
+    expect(good.posted.map((status) => status.local.lastOutcome)).toEqual(["ok"]);
+    failWrites();
+    const { posted, error } = await run(async ({ record }) => {
+      record(facts(failed));
+      throw new Error("no space");
+    });
+    expect(String(error)).toContain("no space");
+    expect(parseStatus(fs.readFileSync(path.join(tmp, "status.json"), "utf8"))?.local.lastOutcome).toBe("ok");
+    expect(posted).toHaveLength(1);
+    expect(posted[0]!.local).toMatchObject({ lastOutcome: "failed", failureCode: "commit_failed", lastSuccessAt: good.posted[0]!.updatedAt });
+  });
+
+  it("records and posts a run that threw before it recorded anything", async () => {
+    await run(async ({ record }) => record(facts(ok)));
+    const { posted, error } = await run(async () => {
+      throw new Error("unexpected");
+    });
+    expect(String(error)).toContain("unexpected");
+    expect(posted.map((status) => status.local.failureCode)).toEqual(["commit_failed"]);
+    expect(parseStatus(fs.readFileSync(path.join(tmp, "status.json"), "utf8"))).toEqual(posted[0]);
+  });
+
+  it("fails a run whose status the parser refuses, which would otherwise end well and tell no one", async () => {
+    await run(async ({ record }) => record(facts(ok)));
+    const before = fs.readFileSync(path.join(tmp, "status.json"), "utf8");
+    const bad = { ...ok, snapshotId: "not a snapshot id" };
+    const quiet = await run(async ({ record }) => record(facts(bad)));
+    expect(quiet.posted).toEqual([]);
+    expect(String(quiet.error)).toMatch(/could not be recorded or posted.*A snapshot this run committed is kept/);
+    expect(fs.readFileSync(path.join(tmp, "status.json"), "utf8")).toBe(before);
+    // A run that failed already keeps its own reason.
+    const loud = await run(async ({ record }) => {
+      record(facts(bad));
+      throw new Error("no space");
+    });
+    expect(String(loud.error)).toContain("no space");
+  });
+});
+
+describe("localPhaseLimitMs", () => {
+  it("counts the helper image pull before the status post for either capture method, as the documented totals do", () => {
+    const config = { healthUrl: "http://localhost/api/health", healthTimeoutMs: 60_000, copyTimeoutMs: 60 * 60_000 };
+    const withToken = { CONFAB_BACKUP_STATUS_TOKEN_FILE: "/etc/confab/backup-status.token" };
+    const limit = (mode: string, env: Record<string, string>) =>
+      localPhaseLimitMs({ config, graceSeconds: 30, settings: parseOnlineSettings({ CONFAB_BACKUP_MODE: mode }).settings, env });
+    // An online attempt that falls back because the image could not be pulled leaves a second pull to the post.
+    for (const mode of ["online", "quiesced"]) {
+      expect(limit(mode, withToken) - limit(mode, {}), mode).toBe(11 * 60_000 + 20_000);
+    }
+    const totalMinutes = (env: Record<string, string>) => Math.ceil((DRILL_YIELD_WAIT_MS + limit("online", env) + IMAGE_CHECK_LIMIT_MS) / 60_000);
+    const guide = fs.readFileSync(path.join(import.meta.dirname, "../../docs/deployment.md"), "utf8");
+    expect(guide).toContain(`With the defaults that is ${totalMinutes({})} minutes (${totalMinutes(withToken)} with a status token)`);
+  });
+});
+
 describe("recordDrill", () => {
-  const upload = (id: string) => ({ id, outcome: "ok" as const, snapshotId: "nightly-2026-12-13", bytes: 1, durationMs: 1, resticSnapshot: "abc", verifiedAt: null });
+  const upload = (id: string) => ({ id, outcome: "ok" as const, snapshotId: "nightly-2026-12-13", bytes: 1, durationMs: 1, resticSnapshot: "abc01234", verifiedAt: null });
   const local = { outcome: "ok" as const, snapshotId: "nightly-2026-12-13", bytes: 1, durationMs: 1, mode: "quiesced" as const, outageMs: 1 };
   const statusFile = () => path.join(tmp, "status.json");
 
@@ -265,7 +390,7 @@ describe("recordDrill", () => {
     await withBackupLock({ backupDir: tmp, purpose: "test", logger }, async ({ lock }) => {
       recordStatus({ lock, backupDir: tmp, configuredIds: ["NAS"], local, attempts: [upload("NAS")], logger });
       const before = JSON.parse(fs.readFileSync(statusFile(), "utf8"));
-      expect(recordDrill({ lock, backupDir: tmp, id: "NAS", outcome: "ok", snapshotId: "nightly-2026-12-13", logger })).toEqual({ recorded: true, lastUploaded: "nightly-2026-12-13" });
+      expect(recordDrill({ lock, backupDir: tmp, id: "NAS", outcome: "ok", snapshotId: "nightly-2026-12-13", logger })).toMatchObject({ recorded: true, lastUploaded: "nightly-2026-12-13" });
       const passed = JSON.parse(fs.readFileSync(statusFile(), "utf8"));
       expect(passed.drills.NAS).toMatchObject({ lastOutcome: "ok", failureCode: null, lastPassedSnapshotId: "nightly-2026-12-13" });
       const { drills, ...rest } = passed;
@@ -279,10 +404,10 @@ describe("recordDrill", () => {
 
   it("records a destination the last backup has no entry for, and writes nothing without status.json", async () => {
     await withBackupLock({ backupDir: tmp, purpose: "test", logger }, async ({ lock }) => {
-      expect(recordDrill({ lock, backupDir: tmp, id: "NAS", outcome: "ok", logger })).toEqual({ recorded: false, lastUploaded: null });
+      expect(recordDrill({ lock, backupDir: tmp, id: "NAS", outcome: "ok", logger })).toEqual({ recorded: false, refused: false, lastUploaded: null, status: null });
       expect(fs.existsSync(statusFile())).toBe(false);
       recordStatus({ lock, backupDir: tmp, configuredIds: ["NAS"], local, attempts: [upload("NAS")], logger });
-      expect(recordDrill({ lock, backupDir: tmp, id: "OTHER", outcome: "failed", failureCode: "config_invalid", logger })).toEqual({ recorded: true, lastUploaded: null });
+      expect(recordDrill({ lock, backupDir: tmp, id: "OTHER", outcome: "failed", failureCode: "config_invalid", logger })).toMatchObject({ recorded: true, lastUploaded: null });
       expect(JSON.parse(fs.readFileSync(statusFile(), "utf8")).drills.OTHER.failureCode).toBe("config_invalid");
     });
   });
@@ -293,6 +418,47 @@ describe("recordDrill", () => {
       released = lock;
     });
     expect(() => recordDrill({ lock: released!, backupDir: tmp, id: "NAS", outcome: "ok", logger })).toThrow(/only while the backup lock is held/);
+  });
+});
+
+describe("settleDrill", () => {
+  const local = { outcome: "ok" as const, snapshotId: "nightly-2026-12-13", bytes: 1, durationMs: 1, mode: "online" as const, outageMs: 0 };
+  type Value = Parameters<typeof settleDrill>[0]["value"];
+
+  async function settle(value: Value): Promise<{ posted: unknown[]; warnings: string[]; error: unknown }> {
+    const posted: unknown[] = [];
+    const warnings: string[] = [];
+    let error: unknown = null;
+    await withBackupLock({ backupDir: tmp, purpose: "test", logger }, ({ lock }) =>
+      settleDrill({ lock, value, backupDir: tmp, id: "NAS", logger: { ...logger, warn: (line) => warnings.push(line) }, post: async (facts) => posted.push(facts) }).catch((thrown) => (error = thrown)),
+    );
+    return { posted, warnings, error };
+  }
+  const record = () =>
+    withBackupLock({ backupDir: tmp, purpose: "test", logger }, async ({ lock }) => recordStatus({ lock, backupDir: tmp, configuredIds: ["NAS"], local, attempts: [], logger }));
+
+  it("posts a drill that status.json could not hold, as that destination's drill, and leaves the file as it was", async () => {
+    const { value: run } = await record();
+    const before = fs.readFileSync(path.join(tmp, "status.json"), "utf8");
+    failWrites();
+    const { posted, warnings, error } = await settle({ ok: false, code: "download_failed", message: "" });
+    expect(error).toBeNull();
+    expect(posted).toEqual([{ drill: "NAS", status: { ...run, drills: { NAS: expect.objectContaining({ lastOutcome: "failed", failureCode: "download_failed" }) } } }]);
+    expect(warnings.join("\n")).toMatch(/Could not write status\.json[^]*outcome was not recorded in status\.json/);
+    expect(fs.readFileSync(path.join(tmp, "status.json"), "utf8")).toBe(before);
+  });
+
+  it("posts nothing for a drill that gave way or that has no status.json to record on", async () => {
+    expect(await settle({ ok: true, value: "nightly-2026-12-13" })).toMatchObject({ posted: [], error: null });
+    await record();
+    expect((await settle({ ok: false, code: "gave_way", message: "" })).posted).toEqual([]);
+  });
+
+  it("fails a drill that passed when the parser refuses its status, and lets one that failed keep its own reason", async () => {
+    await record();
+    const passed = await settle({ ok: true, value: "not a snapshot id" });
+    expect(passed.posted).toEqual([]);
+    expect(String(passed.error)).toContain("could not be recorded or posted");
   });
 });
 
@@ -543,7 +709,7 @@ describe("planDestinations", () => {
   });
 
   it("has nothing to say about settings that are fine", () => {
-    expect(planDestinations({ ok: true, settings, rejected: [], namedIds: [] }, options)).toEqual({ settings, refused: [], configuredIds: [], problems: [] });
+    expect(planDestinations({ ok: true, settings, rejected: [], namedIds: [] }, options)).toEqual({ settings, refused: [], configuredIds: [], problems: [], unusable: false });
   });
 });
 

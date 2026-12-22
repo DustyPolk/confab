@@ -160,6 +160,13 @@
   --tag-yellow-dot: #c58a22;
   --tag-yellow-lane: #fdf9ef;
 
+  /* Chart fills, told apart by color-blind readers wherever two of them touch */
+  --chart-gray: #bdbcb8;
+  --chart-blue: #3b8fd9;
+  --chart-red: #c93a35;
+  --chart-green: #3fa36b;
+  --chart-yellow: #dd9a1f;
+
   /* Motion */
   --motion-fast: 100ms ease-out;
   --motion-base: 160ms ease-out;
@@ -196,6 +203,11 @@
   --tag-yellow-text: #f9ebcb;
   --tag-yellow-dot: #d6a344;
   --tag-yellow-lane: #25211a;
+  --chart-gray: #5f6664;
+  --chart-blue: #4f97dd;
+  --chart-red: #d4483f;
+  --chart-green: #52b083;
+  --chart-yellow: #d09a2e;
 
   color-scheme: dark;
 
@@ -657,6 +669,18 @@ input[type="search"]::-webkit-search-cancel-button {
   color: var(--error);
 }
 
+.alert--warning {
+  border-color: color-mix(in srgb, var(--warning) 35%, transparent);
+  background: var(--warning-bg);
+  color: var(--warning);
+}
+
+.alert--neutral {
+  border-color: var(--border);
+  background: var(--surface-muted);
+  color: var(--text);
+}
+
 .alert--success {
   border-color: color-mix(in srgb, var(--ok) 35%, transparent);
   background: var(--ok-bg);
@@ -684,6 +708,11 @@ input[type="search"]::-webkit-search-cancel-button {
 .status-badge--active {
   background: var(--ok-bg);
   color: var(--ok);
+}
+
+.status-badge--failed {
+  background: var(--error-bg);
+  color: var(--error);
 }
 
 .status-badge--pending {

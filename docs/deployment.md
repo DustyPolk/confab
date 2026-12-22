@@ -558,7 +558,7 @@ triggers, so it adds no migration, env binding, or persistence; ticket 12 adds m
 10 (`conversation_read_positions` and `thread_participants`) for read state and Thread
 participation, ticket 16 adds migration 11 (`message_mentions`) for structured Mentions, and
 ticket 17 adds migration 12 (`message_mentions_user_created_idx` and the mention-created
-Thread-participant backfill), so the next migration number was 13 then (Migrations 13 to 25 are listed under [Schema migrations](#schema-migrations)). Replies claim 0–10 pending Attachments atomically with the Reply and
+Thread-participant backfill), so the next migration number was 13 then (Migrations 13 to 28 are listed under [Schema migrations](#schema-migrations)). Replies claim 0–10 pending Attachments atomically with the Reply and
 may be Attachment-only, with the same ownership, limit, idempotency, and Tombstone rules as root
 Messages, and each Reply resolves and carries its own structured `mentions` with the same
 active-Member/Conversation-access rules as roots (see
@@ -952,7 +952,7 @@ adds migration 8 for Attachments, ticket 14 adds migration 9 (`messages.reaction
 and `message_reactions`), ticket 15 adds migration 10 for read positions and Thread participation,
 and ticket 16 adds migration 11 (`message_mentions`), and ticket 17 adds migration 12
 (`message_mentions_user_created_idx` and mention-participant backfill); the next migration
-number was 13 then (see [Schema migrations](#schema-migrations) for 13 to 25).
+number was 13 then (see [Schema migrations](#schema-migrations) for 13 to 28).
 
 - **Creation and sending:** `POST /api/dm/:recipientUserId/messages` requires an active session, a
   same-origin `Origin`, and an active recipient. The body is `{ "body", "clientMessageId",
@@ -1764,7 +1764,7 @@ you need to distinguish container stdout from stderr.
   memberships, DM participants, and Thread authors) and migration 11 (`message_mentions`) run
   automatically on upgrade of an existing data directory and are idempotent, as does migration 12
   (`message_mentions_user_created_idx` plus mention-created Thread-participant backfill). Migrations
-  13 to 25 are listed under [Schema migrations](#schema-migrations).
+  13 to 28 are listed under [Schema migrations](#schema-migrations).
   Ticket 10's realtime sockets use
   the hibernatable WebSocket API owned by the existing Workspace DO and add no persistence,
   migration, or env binding. Ticket 11's Threads and Replies reuse migration 5's
@@ -2041,11 +2041,12 @@ longest the run can take, which is the sum of these limits:
 | Copying `/data`, in the same cases | `CONFAB_COPY_TIMEOUT_SECONDS` | 60 min |
 | Restarting `workerd` | `CONFAB_HEALTH_TIMEOUT_SECONDS` (15 seconds without a health URL) | 1 min |
 | Preflight, hashing the copy, commit, pruning, ping | no limit of their own; allow a margin | 10 min |
+| Posting the [status to the Workspace](#backup-status-for-admins) (only with a token): checking and pulling the helper image, which an online attempt that fell back or was skipped can leave to it, then the post | 11 minutes, 20 seconds | 12 min |
 | Checking and pulling the restic image (only with destinations) | 1 minute plus 10 minutes | 11 min |
 | Uploads | the sum of every destination's budget | 60 min each |
 
-With the defaults that is 161 minutes plus 60 minutes per destination: 281 minutes for two
-destinations. The two methods are counted together because an online run that fails at its limit
+With the defaults that is 161 minutes (173 with a status token) plus 60 minutes per destination: 281
+minutes (293) for two destinations. The two methods are counted together because an online run that fails at its limit
 falls back to the other in the same run; a night that needs the fallback after a full online budget
 is rare, but the unit must survive it. The shipped `TimeoutStartSec=6h` (360 minutes) fits three
 destinations at the default budget and not four. Raise it when you add a destination or raise a budget, for example for the
@@ -2056,8 +2057,10 @@ records that destination and every later one as `interrupted` in `status.json`, 
 and exits. During the uploads that takes seconds. If the signal lands while `workerd` is being
 stopped, the run first waits for that stop to finish, then restarts `workerd` and waits for it to
 answer, and only then ends. The bound is the Compose `stop_grace_period` plus 10 seconds, 5 seconds
-to start `workerd`, `CONFAB_HEALTH_TIMEOUT_SECONDS` (15 seconds without a health URL), and 10
-seconds for the ping: 115 seconds with the defaults, inside the unit's `TimeoutStopSec=2min`. A
+to start `workerd`, `CONFAB_HEALTH_TIMEOUT_SECONDS` (15 seconds without a health URL), 20
+seconds to post the status when [a status token is set](#backup-status-for-admins), and 10
+seconds for the ping: 135 seconds with the defaults and a token (115 without), inside the unit's
+`TimeoutStopSec=150s`. A
 longer grace period or health timeout can push it past `TimeoutStopSec`, and then systemd's SIGKILL
 can leave `workerd` stopped and the lock behind. The script reads the unit's `TimeoutStopSec` at the
 start of each run under systemd and logs a warning that names these numbers when it is too short;
@@ -2253,7 +2256,10 @@ no failed request, `integrity_check` and `foreign_key_check`, gapless Message se
 worker's Messages a prefix of what it sent, and every required object byte for byte against what
 the workers uploaded. It then restores each snapshot into a fresh stack with the unchanged
 `restore.mjs` and reads it through the public API: sign-in, the Messages, every stored Attachment's
-bytes, the Avatar's bytes. It also runs the guards against the real stack: no helper image (a
+bytes, the Avatar's bytes. Before the load it checks the [status post](#backup-status-for-admins): a
+backup with a token shows its snapshot id on the Admin route, a wrong token leaves the run
+successful, a failed run that cannot write `status.json` shows as failed and still does after a
+restore drill that passes, and SIGTERM while the post waits on a paused `workerd` leaves no container. It also runs the guards against the real stack: no helper image (a
 fallback, and a failure with `fail`), `workerd` restarted during the copy, SIGTERM and SIGINT while
 the helper runs, a helper report that does not match the staging tree (a fallback, and a failure
 with `fail`), a stop-and-copy fallback that fails too on a non-empty `-wal` (`status.json` keeps the
@@ -2288,6 +2294,99 @@ stopped, the script cannot run its cleanup/restart path: `workerd` may remain st
 `.backup.lock` and `.staging-*` directory may remain. Start the stack (`docker compose up -d`),
 confirm `/api/health`, remove the stale lock once you have confirmed no backup is running, and
 rerun; stale staging is cleaned automatically. Prior snapshots are still intact.
+
+### Backup status for Admins
+
+Admins can see the last backup on the Workspace settings page, under **Backups**: the last success,
+snapshot id, size and last attempt of the local snapshot and of each destination, when a destination
+was last verified, the last restore drill, failures and run problems in words, a warning when the
+last local success is more than 36 hours old (or more than 5 minutes ahead of the server's clock), and a note when a run had to stop chat to take its
+snapshot. With no backup destination it says that backups are kept on this server only. Members do
+not see the section.
+
+`workerd` cannot read host files, so the host pushes: a backup run or a restore drill posts the
+status it records in `status.json` to `workerd` over the private `backend` network. It posts what
+this run recorded, not the file, so when `status.json` cannot be written (a full disk, for example)
+Admins still see this run's outcome and never an earlier one as if it were new. A drill knows the
+last run only from that file, so its post says that it is a drill, and the Worker adds the drill's
+outcome to the report it holds unless the file's run is the later one. A run that fails before it
+takes the backup lock (no Docker, no `workerd` container, another run holding the lock) records and
+posts nothing, and the page shows the last report growing old. To set it up:
+
+1. Make a token on the host, readable only by the account that runs the backup:
+
+   ```sh
+   sudo install -d -m 0755 /etc/confab
+   sudo sh -c 'umask 077; openssl rand -hex 32 > /etc/confab/backup-status.token'
+   ```
+
+2. Put its SHA-256 in `env/production.env`. The token itself never goes in that file:
+
+   ```sh
+   sudo sh -c 'printf %s "$(cat /etc/confab/backup-status.token)" | sha256sum'
+   ```
+
+   ```sh
+   BACKUP_STATUS_TOKEN_SHA256=<the 64 hex characters>
+   ```
+
+3. Restart `workerd` so it reads the setting: `docker compose up -d --force-recreate workerd`.
+4. Tell the scripts where the token is, in `/etc/confab/backup.env`:
+
+   ```sh
+   CONFAB_BACKUP_STATUS_TOKEN_FILE=/etc/confab/backup-status.token
+   ```
+
+5. Run a backup. Its log says `The backup status was posted to the Workspace.`, or why not.
+
+The token file must be a regular file (not a symbolic link), mode `0600` or `0400`, owned by the
+account that runs the backup, and hold 32 to 512 characters with no spaces. The post runs in a
+throwaway container of the snapshot helper image (`CONFAB_SNAPSHOT_HELPER_IMAGE`), on the
+project's `backend` network only, with a read-only root filesystem, no capabilities, and two
+read-only mounts: the token file and the script that posts. The status goes in on its standard input.
+It does not mount `/data`. The script on the host never reads the token, so it is not in an argument, an environment
+variable, or a log. The container is removed after 10 seconds if it has not finished, and a signal
+to the run does not leave it behind. **A post that fails is logged and changes neither the run's
+exit status nor its snapshot.** The next run posts again. A run whose status the scripts themselves
+refuse, which would be a bug in them, is neither recorded nor posted: it exits non-zero and sends the
+`/fail` ping, and a snapshot it committed is kept.
+
+The route the host posts to, `POST /api/internal/backup-status`, is not reachable from outside:
+
+- The shipped `docker/Caddyfile` answers 404 for everything under `/api/internal/`, before it
+  proxies. It proxies only a well-formed path, and answers 404 for a target with an empty, `.` or `..`
+  segment, a segment that starts with `..`, an encoded dot, slash or backslash (`%2e`, `%2f`, `%5c`),
+  or no path at all (`x:http://localhost/...`). Confab has no such path and no browser sends one from it.
+- The Worker refuses any request with `X-Confab-Client-Ip`, which Caddy sets on all it forwards.
+- The Worker refuses any request without the token, and has no such route at all while
+  `BACKUP_STATUS_TOKEN_SHA256` is unset.
+
+**If you use your own proxy or Caddyfile**, do both of these:
+
+1. **Set `X-Confab-Client-Ip` to the client's address on every request you forward**, replacing any
+   value the client sent. This is what tells the Worker that a request came from outside. Do not only
+   remove the header: a request without it looks like one from the private network, and then the
+   token is the only guard. Rate limits need the header too (`TRUST_PROXY_CLIENT_IP`).
+2. Refuse `/api/internal/` and every target that is not a well-formed path, as the shipped Caddyfile
+   does (`@malformed`). Do not rely on a rule that names the path alone. A proxy and the Worker can
+   read one target differently: Caddy reads `/a%2fb/../api/internal/backup-status` as
+   `/a/api/internal/backup-status` and finds no path in
+   `x:http://localhost/api/internal/backup-status`, and the Worker reads both as the route.
+
+Every refusal is the same 404 an unknown route gives, so a failed post says only "404". Check that
+the hash matches the token, that `workerd` was recreated after you set it, that no more than 30
+posts with the token arrived in the last hour (`BACKUP_STATUS_RATE_LIMIT_MAX`), and that the scripts
+and the running image are the same version of Confab: the Worker takes only the `status.json`
+version it knows, so after an upgrade run the image that matches the checkout (pull it, or rebuild it if you
+build your own). Requests without the token are not counted against that limit.
+
+The Workspace keeps one report, the last one posted, in its database. While
+`BACKUP_STATUS_TOKEN_SHA256` is unset the page does not show it. A restored database carries the
+report that was in it when the snapshot was taken, so after a restore the page shows that old report,
+with its old times, until the next backup or drill posts.
+
+A status on a page helps only someone who looks. To be told when backups stop, set
+`CONFAB_BACKUP_PING_URL` ([Notice a backup that did not run](#notice-a-backup-that-did-not-run)).
 
 ### Backup destinations
 
@@ -2485,15 +2584,38 @@ log has a failure code and a fixed hint.
 | `reference_missing` | Local only. A file the database says exists is not on disk. The message names the Attachment. This is damage to live data (restore the file, or find out why it went), not something a different snapshot method repairs. |
 | `online_check_failed` | Local only. `integrity_check` or `foreign_key_check` failed on the copy of a database, or the staging directory failed the snapshot checks or did not match the helper's report. Take a stop-and-copy snapshot and look at the live database. |
 | `stop_failed`, `copy_failed`, `commit_failed` | The local snapshot failed at that step (local only): the stop, the copy or its checks, or the commit; see the journal. |
-| `safety_copy_pending` | Local only. An interrupted restore left a safety copy that waits for your decision ([Interrupted or partial restore](#interrupted-or-partial-restore)). When `/data` is complete (phase `swapped`, an empty safety copy, or a copy an older version left), the nightly snapshot holds `/data` without the restore's directories, is committed and uploaded, and the local entry carries its id; the run still exits non-zero every night until you resolve it: `--discard-safety-copy` or `--roll-back-to-safety-copy`, or, for a copy an older version left, the steps in [A safety copy this version cannot read](#a-safety-copy-this-version-cannot-read). In phase `aside`, `partial` or `undoing` `/data` is incomplete and nothing is committed. |
+| `safety_copy_pending` | Local only. An interrupted restore left a safety copy that waits for your decision ([Interrupted or partial restore](#interrupted-or-partial-restore)). When `/data` is complete (phase `swapped`, an empty safety copy, or a copy an older version left), the nightly snapshot holds `/data` without the restore's directories, is committed and uploaded, and the local entry names it as `savedSnapshot`; the run still exits non-zero every night until you resolve it: `--discard-safety-copy` or `--roll-back-to-safety-copy`, or, for a copy an older version left, the steps in [A safety copy this version cannot read](#a-safety-copy-this-version-cannot-read). In phase `aside`, `partial` or `undoing` `/data` is incomplete and nothing is committed. |
 | `unknown` | Anything else, including a local step after the commit (weekly promotion or local pruning); see the journal. A local failure after the commit still lets the uploads run, because the nightly is complete. |
 
-`<CONFAB_BACKUP_DIR>/status.json` (mode `0600`) records, for the local snapshot and each
+`<CONFAB_BACKUP_DIR>/status.json` (mode `0600`) is what the last run left. `pnpm backup:status` (or
+`node scripts/backup-status.mjs` on a host without pnpm, as the account that runs the backup, with
+`CONFAB_BACKUP_DIR` set) prints it in words. Its `schemaVersion` is 2. Version 2 added `run`, the
+problems that belong to the whole run and to no one entry, and `local.savedSnapshot`:
+
+| `run.problems` code | Meaning |
+| --- | --- |
+| `ping_url_invalid` | `CONFAB_BACKUP_PING_URL` is not a usable URL, so no ping was sent. |
+| `settings_invalid` | A backup setting is not valid: `CONFAB_BACKUP_MODE`, `_ONLINE_FALLBACK`, `_ONLINE_BUDGET_SECONDS` or `_SNAPSHOT_HELPER_IMAGE`, or a destination setting that belongs to no one destination (the list, `CONFAB_RESTIC_IMAGE`, an unknown `CONFAB_DEST_` variable), which stops every upload. The journal names it. One destination's own bad setting is its entry's `config_invalid`, not a run problem. |
+
+A run writes its own time to every entry it attempts, so **a destination entry whose
+`lastAttemptAt` is not the file's `updatedAt` was not attempted in the latest run**, whatever its
+`lastOutcome` says: the settings could not name it, or the local snapshot failed before the uploads.
+Its history is kept. The file holds at most 16 destinations and 16 drills; a run or drill that has to
+leave some out logs which, and an older file keeps the latest ones. A version 1 file from an
+earlier release is read and its history carried forward. An earlier release cannot read a version 2
+file, and starts a new history if you go back to it.
+
+The file records, for the local snapshot and each
 destination, the last attempt, its outcome, the failure code, the last success, the snapshot id, the
 size added, and the duration. It never holds restic's messages or a path. A failure keeps the last
-success's time, so a destination that has stopped working is visible as a growing gap. The local entry also has `onlineFallback`: `null` when the run needed no fallback, and otherwise the code of the online failure that made it fall back to stop-and-copy, or that failed it. When the stop-and-copy that followed fails too, `failureCode` names that failure and `onlineFallback` still names the online one. A monitor can alert on it to notice a host that has quietly stopped taking online snapshots. When a local
-step after the commit fails (weekly promotion or local pruning), the local entry is `failed` but its
-snapshot id and size are this run's committed snapshot.
+success's time, so a destination that has stopped working is visible as a growing gap. The local entry also has `onlineFallback`: `null` when the run needed no fallback, and otherwise the code of the online failure that made it fall back to stop-and-copy, or that failed it. When the stop-and-copy that followed fails too, `failureCode` names that failure and `onlineFallback` still names the online one. A monitor can alert on it to notice a host that has quietly stopped taking online snapshots.
+
+An entry's `snapshotId` and `bytes` always belong to the success at its `lastSuccessAt`. When a local
+step after the commit fails (weekly promotion or local pruning, or a restore's safety copy that
+waits), the local entry is `failed` and its `savedSnapshot` holds the `savedAt`, `snapshotId` and
+`bytes` of the snapshot that run committed. It stays until a run succeeds, and is `null` otherwise.
+Version 1 put that id beside the earlier success's time, so when a version 1 file's local entry is
+`failed`, its id and size are not carried over.
 
 `lastVerifiedAt` in a destination entry is the last nightly read-back that passed (see Verify
 above). The [restore drill](#restore-drill) has its own record, `drills`, keyed by destination ID,
@@ -3121,7 +3243,7 @@ returns `503` and WebSockets reconnect), and the application owns all schema mig
 | Build stage Node | `node:26.12.1-trixie-slim` | `docker/production.Dockerfile`, snapshot `image.pinned.nodeBuildImage` |
 | Application image | `ghcr.io/dustypolk/confab:<version>`; a published version is never replaced | snapshot `image.app.id` and `image.app.ref` |
 | Worker name / state layout | Worker `confab`; Durable Object `Workspace` (`storage: sqlite`) in `confab-Workspace/`; local R2 binding `FILES` in `r2/` | `wrangler.jsonc`, snapshot `worker` |
-| SQLite migrations | Application-owned, versioned, idempotent; run on Workspace DO startup. V1 ships migrations 1–12: tickets 01–13 use migrations 1–8 (migration 8 is `attachments`/`attachment_cleanup`); ticket 14 adds migration 9 (`messages.reactions_version`/`message_reactions`); ticket 15 adds migration 10 (`conversation_read_positions`/`thread_participants`, with backfill); ticket 16 adds migration 11 (`message_mentions`); ticket 17 adds migration 12 (`message_mentions_user_created_idx` plus mention-created Thread-participant backfill). Migrations 13 to 25 followed and are listed under [Schema migrations](#schema-migrations). The next free migration number is **26**; later changes append migrations 26+, listed in `src/worker/migrations.ts` at the commit being deployed. | `src/worker/migrations.ts`, this document |
+| SQLite migrations | Application-owned, versioned, idempotent; run on Workspace DO startup. V1 ships migrations 1–12: tickets 01–13 use migrations 1–8 (migration 8 is `attachments`/`attachment_cleanup`); ticket 14 adds migration 9 (`messages.reactions_version`/`message_reactions`); ticket 15 adds migration 10 (`conversation_read_positions`/`thread_participants`, with backfill); ticket 16 adds migration 11 (`message_mentions`); ticket 17 adds migration 12 (`message_mentions_user_created_idx` plus mention-created Thread-participant backfill). Migrations 13 to 28 followed and are listed under [Schema migrations](#schema-migrations). The next free migration number is **29**; later changes append migrations 29+, listed in `src/worker/migrations.ts` at the commit being deployed. | `src/worker/migrations.ts`, this document |
 
 Keep the Worker name, `Workspace` Durable Object class, SQLite storage layout, local R2 binding
 (`FILES`), and `/data` path stable across upgrades and restores. workerd does not migrate stored
@@ -3280,8 +3402,8 @@ it writes anything and points here.
   backfill for existing Channel memberships, DM participants, and Thread authors, and ticket 16
   adds migration 11 (`message_mentions`) for structured Message Mentions, and ticket 17 adds
   migration 12 (`message_mentions_user_created_idx` and the mention-created Thread-participant
-  backfill). V1 shipped migrations 1–12. Migrations 13 to 25 are in the table below, and the next
-  free migration number is **26**; later changes append migrations 26+. Confirm the new commit's
+  backfill). V1 shipped migrations 1–12. Migrations 13 to 28 are in the table below, and the next
+  free migration number is **29**; later changes append migrations 29+. Confirm the new commit's
   migration numbers and tests before deploying.
 
   | Migration | Name | What it does |
@@ -3299,6 +3421,9 @@ it writes anything and points here.
   | 23 | `backup_contract_and_r2_delete_grace` | Adds the `backup_contract` and `r2_object_references` views and the R2 delete grace (below). |
   | 24 | `projects_and_tasks` | Adds the empty `projects` and `tasks` tables for Channel Projects. |
   | 25 | `whiteboards` | Adds the empty `whiteboards` and `whiteboard_elements` tables for Channel Whiteboards. |
+  | 26 | `push_subscriptions` | Adds the empty `push_server_key` and `push_subscriptions` tables for push notifications. |
+  | 27 | `project_charts` | Adds a `charts` column to `projects`; every existing Project gets three charts. |
+  | 28 | `backup_status` | Adds the empty `backup_status` table, which keeps the last [backup status](#backup-status-for-admins) the host posted. |
 
 - Migration 23 (`backup_contract_and_r2_delete_grace`) prepares online backups. It adds two views
   that a backup reads from a copy of the database, `backup_contract` (the contract version, `1`,
@@ -3419,7 +3544,7 @@ pnpm exec playwright install chromium   # one-time per host
 pnpm typecheck
 pnpm test
 pnpm test:e2e                # all Chromium specs, including test/browser/release-smoke.spec.ts
-pnpm smoke:production        # 10-check production image + Caddy stack smoke (free loopback 80/443)
+pnpm smoke:production        # 13-check production image + Caddy stack smoke (free loopback 80/443)
 pnpm test:backup-restore     # real backup/restore/retention/failure drill (free loopback 80/443)
 ```
 
@@ -3458,7 +3583,7 @@ pnpm smoke:production
 
 The smoke (`scripts/smoke-production.mjs`) requires Docker and free loopback ports 80/443. It uses a
 unique Compose project `confab-smoke-*`, builds the real production image, runs workerd and Caddy
-with `CONFAB_DOMAIN=localhost` (Caddy internal CA) bound to `127.0.0.1`, and runs twelve checks:
+with `CONFAB_DOMAIN=localhost` (Caddy internal CA) bound to `127.0.0.1`, and runs thirteen checks:
 
 1. Production image: pinned workerd version, non-root user `65532:65532`, runtime command/args, and
    that `/bin/sh`, Node, and pnpm are absent from the runtime image.
@@ -3477,11 +3602,16 @@ with `CONFAB_DOMAIN=localhost` (Caddy internal CA) bound to `127.0.0.1`, and run
    and `Origin`, posts a Message to `#general`, and asserts the pushed `message.created` event
    (conversation, sequence, client idempotency key, Message body/author, no email), then confirms
    Caddy's access logs record the closed `/ws` upgrade as `101`.
-5. Attachments through Caddy: uploads a PNG and an HTML file as streamed `POST /api/attachments`
+5. The internal backup status route is not reachable through Caddy: with a valid token and body,
+   every spelling of `/api/internal/backup-status` that a server might resolve to it, sent literally
+   (dot segments, encoded separators, absolute-form and opaque targets), gets Caddy's own
+   `404` (no `Via` header, which every proxied response has) and nothing is stored, while the same
+   post from the `backend` network is stored.
+6. Attachments through Caddy: uploads a PNG and an HTML file as streamed `POST /api/attachments`
    requests, claims both on a Message, verifies inline PNG and `attachment`-disposition HTML
    downloads with `nosniff`, exact byte round-trips through local R2, unauthenticated download
    `401`, foreign-Origin upload `403`, and no Attachment filename/body canaries in logs.
-6. Cross-feature chat through Caddy: creates an Admin invite, accepts it as a second Member
+7. Cross-feature chat through Caddy: creates an Admin invite, accepts it as a second Member
    (auto-joined to `#general`), and opens an authenticated WebSocket for that Member. An Admin root
    Message carries Markdown, raw HTML source, and a direct `@handle` Mention; the smoke verifies the
    verbatim source, structured Mention resolution, and live `message.created`. It then adds and
@@ -3490,22 +3620,22 @@ with `CONFAB_DOMAIN=localhost` (Caddy internal CA) bound to `127.0.0.1`, and run
    (mention-based Thread participation, unread Reply, live Reply event), reads the Thread (combined
    Thread/Conversation read state), and verifies a private Channel created by Admin is absent from
    the second Member's directory and returns `404` for non-member Message reads.
-7. User Avatar upload/download through Caddy: an authenticated Member fetches the Avatar with
+8. User Avatar upload/download through Caddy: an authenticated Member fetches the Avatar with
    exact bytes, immutable private caching, `nosniff`, the sandbox CSP, and Caddy security headers;
    an unauthenticated fetch returns `401`.
-8. v0.2 daily-driver features through Caddy: the ephemeral online Presence snapshot on `/ws`
+9. v0.2 daily-driver features through Caddy: the ephemeral online Presence snapshot on `/ws`
    connect, a `#general` Channel topic update with a live `conversation.updated` event, full-text
    Search (Message body, Attachment filename, Tombstone exclusion, private-Channel isolation), a
    Conversation Pin with a live `pin.updated` event, and a muted Notification preference with its
    live update event.
-9. Caddy JSON access/runtime logs: JSON-only, TLS metadata, statuses/duration, no request/response
+10. Caddy JSON access/runtime logs: JSON-only, TLS metadata, statuses/duration, no request/response
    headers, and no canary cookies, `Authorization` headers, or bodies in any log, including
    Attachment upload/download entries.
-10. Application logs: JSON request events on stdout with expected levels and fields (including
+11. Application logs: JSON request events on stdout with expected levels and fields (including
    `/ws` `401`/`403`/`101` and Attachment upload/download), plain-text workerd runtime line on
    stderr, no canary secrets or Attachment filenames/bytes, and periodic Caddy active health-check
    requests observed at the configured ~5s interval with no client traffic.
-11. Failover and persistence: graceful `docker compose stop workerd` (SIGTERM, exit 0), Caddy
+12. Failover and persistence: graceful `docker compose stop workerd` (SIGTERM, exit 0), Caddy
    returning `503` after its health check fails and recording it, workerd restart with health
    recovering to `200`, Workspace SQLite files and local R2 Attachment files persisting in `/data`
    across the restart, and the seeded Attachment still streaming successfully after the restart.

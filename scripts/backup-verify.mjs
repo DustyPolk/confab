@@ -27,10 +27,12 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { recordDrill, signalExitCode } from "./lib/backup-run.mjs";
+import { signalExitCode } from "./lib/backup-run.mjs";
+import { parseOnlineSettings } from "./lib/online-snapshot.mjs";
+import { postBackupStatus } from "./lib/status-post.mjs";
 import * as ops from "./lib/ops.mjs";
 import { runForDestination } from "./lib/remote-run.mjs";
-import { GAVE_WAY, drill, watchForYieldRequest } from "./lib/restore-drill.mjs";
+import { GAVE_WAY, drill, settleDrill, watchForYieldRequest } from "./lib/restore-drill.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const logger = ops.createLogger("backup-verify");
@@ -45,7 +47,9 @@ Usage:
 
 Downloads the newest snapshot from destination <ID> (set in CONFAB_DESTINATIONS),
 checks it exactly as a restore does before it changes anything, removes it, and
-records the outcome under "drills" in status.json. Changes no live state.
+records the outcome under "drills" in status.json. When
+CONFAB_BACKUP_STATUS_TOKEN_FILE is set it also posts the outcome to the
+Workspace, whether or not status.json could be written. Changes no live state.
 
 Exit status: 0 passed; 75 gave way to a backup or restore that needed the lock
 (nothing recorded; run it again later); any other non-zero value failed.
@@ -70,31 +74,6 @@ function parseArgs(argv) {
     }
   }
   return options;
-}
-
-/** Records the outcome under the lock (not when the drill gave way), and says if the destination looks rolled back. */
-function settle({ lock, value, config, id }) {
-  if (value.code === "gave_way") {
-    return;
-  }
-  const { recorded, lastUploaded } = recordDrill({
-    lock,
-    backupDir: config.backupDir,
-    id,
-    outcome: value.ok ? "ok" : "failed",
-    failureCode: value.ok ? null : value.code,
-    snapshotId: value.ok ? value.value : null,
-    logger,
-  });
-  if (!recorded) {
-    logger.warn(`status.json does not exist yet (no backup has run), so this drill's outcome was not recorded there.`);
-  }
-  if (value.ok && lastUploaded !== null && value.value < lastUploaded) {
-    logger.warn(
-      `The newest snapshot in ${id} is ${value.value}, older than ${lastUploaded}, which the last backup recorded uploading there: ` +
-        "the destination may have been rolled back or its newer snapshots deleted.",
-    );
-  }
 }
 
 async function main() {
@@ -123,7 +102,23 @@ async function main() {
         logger,
         notice: "stopping the drill, recording it as interrupted, and releasing the lock",
         stop: yieldWatch.signal,
-        settle: ({ lock, value }) => settle({ lock, value: gaveWayOr(value), config, id }),
+        settle: ({ lock, value, signal }) =>
+          settleDrill({
+            lock,
+            value: gaveWayOr(value),
+            backupDir: config.backupDir,
+            id,
+            logger,
+            post: (facts) =>
+              postBackupStatus({
+                ...facts,
+                env: process.env,
+                project: () => ops.renderCompose(config),
+                image: parseOnlineSettings(process.env).settings.helperImage,
+                signal,
+                logger,
+              }),
+          }),
       },
       ({ destination, openSession, signal }) => drill({ config, destination, openSession, signal, logger }),
     );

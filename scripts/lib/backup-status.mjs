@@ -1,43 +1,23 @@
-// status.json and the closed table of failure codes it records: one entry for
-// the local snapshot and one per backup destination. Pure: the shell that
-// reads and writes the file is scripts/backup.mjs. Shape: docs/deployment.md,
-// "Backup destinations".
-import { DESTINATION_ID_PATTERN } from "./destination-config.mjs";
+// What the backup scripts add to status.json (src/shared/backup-status.ts, the
+// one definition of its codes, shape, and parser): the operator's hint for
+// each code and how a run or a drill folds into the previous file. Pure: the
+// shell that reads and writes the file is scripts/lib/backup-run.mjs. Shape:
+// docs/deployment.md, "Backup destinations".
+import {
+  FAILURE_CODES,
+  MAX_STATUS_DESTINATIONS,
+  ONLINE_FAILURE_CODES,
+  STALE_AFTER_MS,
+  STATUS_SCHEMA_VERSION,
+  attemptedInLatestRun,
+  isAheadOfClock,
+  newestEntries,
+  savedInLatestRun,
+} from "../../src/shared/backup-status.ts";
+
+export * from "../../src/shared/backup-status.ts";
 
 export const STATUS_FILE_NAME = "status.json";
-
-const FAILURE_CODES = Object.freeze([
-  "config_invalid",
-  "stop_failed",
-  "copy_failed",
-  "commit_failed",
-  "safety_copy_pending",
-  "repository_unreachable",
-  "auth_failed",
-  "wrong_password",
-  "repository_locked",
-  "upload_failed",
-  "verify_failed",
-  "retention_failed",
-  "download_failed",
-  "budget_exceeded",
-  "image_unavailable",
-  "interrupted",
-  "snapshot_not_found",
-  "manifest_invalid",
-  "not_enough_space",
-  "listing_mismatch",
-  "staging_invalid",
-  "snapshot_invalid",
-  "online_impossible",
-  "online_budget_exceeded",
-  "reference_missing",
-  "online_check_failed",
-  "unknown",
-]);
-
-/** The codes that say why an online snapshot was not taken (and, with a fallback, the stop-and-copy method was used instead). */
-export const ONLINE_FAILURE_CODES = Object.freeze(["online_impossible", "online_budget_exceeded", "reference_missing", "online_check_failed"]);
 
 /** What the operator should do about each failure code; fixed text, never restic's. */
 export const FAILURE_HINTS = Object.freeze({
@@ -70,6 +50,12 @@ export const FAILURE_HINTS = Object.freeze({
   unknown: "see the journal",
 });
 
+/** What the operator should do about each problem that belongs to the whole run. */
+export const RUN_PROBLEM_HINTS = Object.freeze({
+  ping_url_invalid: "CONFAB_BACKUP_PING_URL is not a usable URL, so no ping was sent: the journal says what it must be",
+  settings_invalid: "a backup setting is not valid: the journal names the variable; a destination listed as not attempted did not run",
+});
+
 /**
  * An error that carries the FailureCode status.json records for it, and the
  * online failure status.json records as `local.onlineFallback`: its own code
@@ -97,69 +83,9 @@ export function localFailureCode(error, { committed }) {
   return committed ? "unknown" : "copy_failed";
 }
 
-const ISO_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
-const nullableString = (value) => value === null || (typeof value === "string" && value.length <= 128);
-const nullableNumber = (value) => value === null || (Number.isSafeInteger(value) && value >= 0);
-
-function validTarget(target) {
-  return (
-    target !== null && typeof target === "object" &&
-    ISO_PATTERN.test(target.lastAttemptAt) &&
-    ((target.lastOutcome === "ok" && target.failureCode === null) ||
-      (target.lastOutcome === "failed" && FAILURE_CODES.includes(target.failureCode))) &&
-    (target.lastSuccessAt === null || ISO_PATTERN.test(target.lastSuccessAt)) &&
-    nullableString(target.snapshotId) && nullableNumber(target.bytes) && nullableNumber(target.durationMs)
-  );
-}
-
-/** Reads a status.json text; anything that is not exactly a BackupStatus yields null. */
-export function parseStatus(text) {
-  let value;
-  try {
-    value = JSON.parse(text);
-  } catch {
-    return null;
-  }
-  if (value === null || typeof value !== "object" || value.schemaVersion !== 1 || !ISO_PATTERN.test(value.updatedAt)) {
-    return null;
-  }
-  if (!validTarget(value.local) || !(value.local.mode === null || value.local.mode === "online" || value.local.mode === "quiesced") || !nullableNumber(value.local.outageMs)) {
-    return null;
-  }
-  // Absent in a file an older version wrote.
-  if (value.local.onlineFallback !== undefined && value.local.onlineFallback !== null && !ONLINE_FAILURE_CODES.includes(value.local.onlineFallback)) {
-    return null;
-  }
-  if (value.destinations === null || typeof value.destinations !== "object") {
-    return null;
-  }
-  for (const [id, target] of Object.entries(value.destinations)) {
-    if (!DESTINATION_ID_PATTERN.test(id) || !validTarget(target) || !nullableString(target.resticSnapshot) || !(target.lastVerifiedAt === null || ISO_PATTERN.test(target.lastVerifiedAt))) {
-      return null;
-    }
-  }
-  if (value.drills !== undefined) {
-    if (value.drills === null || typeof value.drills !== "object" || Array.isArray(value.drills)) {
-      return null;
-    }
-    for (const [id, drill] of Object.entries(value.drills)) {
-      if (!DESTINATION_ID_PATTERN.test(id) || !validDrill(drill)) {
-        return null;
-      }
-    }
-  }
-  return value;
-}
-
-function validDrill(drill) {
-  return (
-    drill !== null && typeof drill === "object" &&
-    ISO_PATTERN.test(drill.lastRunAt) &&
-    ((drill.lastOutcome === "ok" && drill.failureCode === null) ||
-      (drill.lastOutcome === "failed" && FAILURE_CODES.includes(drill.failureCode))) &&
-    (drill.lastPassedAt === null || ISO_PATTERN.test(drill.lastPassedAt)) &&
-    nullableString(drill.lastPassedSnapshotId)
-  );
+/** A size or duration as status.json holds it: a count, or null when there is none. A clock set back can make a duration negative. */
+function count(value) {
+  return Number.isFinite(value) ? Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.round(value))) : null;
 }
 
 function mergeTarget(previous, attempt, now) {
@@ -170,8 +96,8 @@ function mergeTarget(previous, attempt, now) {
       failureCode: null,
       lastSuccessAt: now,
       snapshotId: attempt.snapshotId,
-      bytes: attempt.bytes,
-      durationMs: attempt.durationMs,
+      bytes: count(attempt.bytes),
+      durationMs: count(attempt.durationMs),
     };
   }
   return {
@@ -181,8 +107,18 @@ function mergeTarget(previous, attempt, now) {
     lastSuccessAt: previous?.lastSuccessAt ?? null,
     snapshotId: previous?.snapshotId ?? null,
     bytes: previous?.bytes ?? null,
-    durationMs: attempt.durationMs,
+    durationMs: count(attempt.durationMs),
   };
+}
+
+/** A step that failed after the commit leaves this run's snapshot saved. It stays named until a run succeeds. */
+function savedSnapshot(previous, attempt, now) {
+  if (attempt.outcome === "ok") {
+    return null;
+  }
+  return attempt.committed === undefined
+    ? previous?.savedSnapshot ?? null
+    : { savedAt: now, snapshotId: attempt.committed.snapshotId, bytes: count(attempt.committed.bytes) ?? 0 };
 }
 
 /**
@@ -191,11 +127,16 @@ function mergeTarget(previous, attempt, now) {
  * previous entry; one no longer configured is dropped. A failure keeps the
  * last success's time, snapshot id, and size, so a rollback or a stalled
  * destination stays visible. `local` and each attempt are the unions in
- * backup-status.d.mts.
+ * backup-status.d.mts. The file holds the first MAX_STATUS_DESTINATIONS of
+ * `configuredIds`; `onDropped` is told the rest.
  */
-export function buildStatus({ previous, now, local, attempts, configuredIds }) {
+export function buildStatus({ previous, now, local, attempts, configuredIds, problems = [], onDropped }) {
+  const keptIds = configuredIds.slice(0, MAX_STATUS_DESTINATIONS);
+  if (configuredIds.length > keptIds.length) {
+    onDropped?.("destinations", configuredIds.slice(MAX_STATUS_DESTINATIONS));
+  }
   const destinations = {};
-  for (const id of configuredIds) {
+  for (const id of keptIds) {
     const prior = previous?.destinations?.[id];
     const attempt = attempts.find((entry) => entry.id === id);
     if (attempt === undefined) {
@@ -210,17 +151,16 @@ export function buildStatus({ previous, now, local, attempts, configuredIds }) {
       lastVerifiedAt: attempt.verifiedAt ?? prior?.lastVerifiedAt ?? null,
     };
   }
-  // A local step that failed after the commit leaves this run's snapshot committed: name it, not the previous one.
-  const committed = local.outcome === "failed" ? local.committed ?? null : null;
-  const drills = Object.fromEntries(configuredIds.filter((id) => previous?.drills?.[id] !== undefined).map((id) => [id, previous.drills[id]]));
+  const drills = Object.fromEntries(keptIds.filter((id) => previous?.drills?.[id] !== undefined).map((id) => [id, previous.drills[id]]));
   return {
-    schemaVersion: 1,
+    schemaVersion: STATUS_SCHEMA_VERSION,
     updatedAt: now,
+    run: { problems: [...new Set(problems)] },
     local: {
       ...mergeTarget(previous?.local, local, now),
-      ...(committed === null ? {} : { snapshotId: committed.snapshotId, bytes: committed.bytes }),
+      savedSnapshot: savedSnapshot(previous?.local, local, now),
       mode: local.outcome === "ok" ? local.mode : previous?.local?.mode ?? null,
-      outageMs: local.outcome === "ok" ? local.outageMs : previous?.local?.outageMs ?? null,
+      outageMs: local.outcome === "ok" ? count(local.outageMs) : previous?.local?.outageMs ?? null,
       // Why this run did not take its snapshot online, or null: it did, or online was not asked for.
       onlineFallback: local.onlineFallback ?? null,
     },
@@ -237,7 +177,7 @@ export function buildStatus({ previous, now, local, attempts, configuredIds }) {
  * lastVerifiedAt stays the nightly read-back's. Null when there is no
  * status.json yet (no backup has run): there is nothing to record on.
  */
-export function recordDrillRun({ previous, now, id, outcome, failureCode = null, snapshotId = null }) {
+export function recordDrillRun({ previous, now, id, outcome, failureCode = null, snapshotId = null, onDropped }) {
   if (previous === null || previous === undefined) {
     return null;
   }
@@ -252,7 +192,68 @@ export function recordDrillRun({ previous, now, id, outcome, failureCode = null,
           lastPassedAt: prior?.lastPassedAt ?? null,
           lastPassedSnapshotId: prior?.lastPassedSnapshotId ?? null,
         };
-  return { ...previous, drills: { ...previous.drills, [id]: drill } };
+  // The newest drills, should a long run of drills with no backup between them name more IDs than the file holds.
+  return { ...previous, drills: newestEntries("drills", { ...previous.drills, [id]: drill }, "lastRunAt", onDropped) };
+}
+
+/** status.json as lines an operator can read; `now` is in milliseconds. */
+export function formatStatus(status, now) {
+  const age = (iso) => {
+    const ahead = isAheadOfClock(iso, now);
+    const minutes = ahead ? Math.ceil((Date.parse(iso) - now) / 60_000) : Math.max(0, Math.floor((now - Date.parse(iso)) / 60_000));
+    const [value, unit] = minutes < 60 ? [minutes, "min"] : minutes < 48 * 60 ? [Math.floor(minutes / 60), "h"] : [Math.floor(minutes / 1440), "days"];
+    return `${iso} (${value} ${unit} ${ahead ? "ahead of this clock" : "ago"})`;
+  };
+  const why = (code) => `${code}: ${FAILURE_HINTS[code]}`;
+  const target = (name, entry, extra, failed = "FAILED") => [
+    "",
+    `${name}: ${attemptedInLatestRun(status, entry) ? "" : "NOT ATTEMPTED in the latest run; its last attempt: "}${entry.lastOutcome === "ok" ? "ok" : `${failed}, ${why(entry.failureCode)}`}`,
+    `  last attempt:  ${age(entry.lastAttemptAt)}`,
+    `  last success:  ${entry.lastSuccessAt === null ? "never" : `${age(entry.lastSuccessAt)}, ${entry.snapshotId ?? "no snapshot id"}${entry.bytes === null ? "" : `, ${entry.bytes} bytes`}`}`,
+    ...extra,
+  ];
+  const { local } = status;
+  const saved = local.savedSnapshot;
+  const savedNow = savedInLatestRun(local);
+  const stale = local.lastSuccessAt === null || now - Date.parse(local.lastSuccessAt) > STALE_AFTER_MS;
+  const lines = [`Last backup run: ${age(status.updatedAt)}`];
+  for (const problem of status.run.problems) {
+    lines.push(`Problem with the run, ${problem}: ${RUN_PROBLEM_HINTS[problem]}`);
+  }
+  if (local.lastSuccessAt !== null && isAheadOfClock(local.lastSuccessAt, now)) {
+    lines.push("WARNING: the last local success is dated in the future, so its age is not known: this clock is wrong, or it was when that backup ran.");
+  }
+  if (stale) {
+    lines.push(
+      `WARNING: no local backup has succeeded in the last ${STALE_AFTER_MS / 3_600_000} hours.` +
+        (saved === null ? "" : ` A run that then failed did save ${saved.snapshotId} at ${age(saved.savedAt)}.`),
+    );
+  }
+  lines.push(
+    ...target("Local snapshot", local, [
+      ...(saved === null ? [] : [`  saved since:   ${age(saved.savedAt)}, ${saved.snapshotId}, ${saved.bytes} bytes, by a run that then failed`]),
+      ...(local.mode === null ? [] : [`  method:        ${local.mode}${local.outageMs === null ? "" : `, chat stopped for ${local.outageMs} ms`}`]),
+      ...(local.onlineFallback === null ? [] : [`  fallback:      not taken online, ${why(local.onlineFallback)}`]),
+    ], savedNow === null ? "FAILED" : `FAILED after saving ${savedNow.snapshotId}`),
+  );
+  const ids = [...new Set([...Object.keys(status.destinations), ...Object.keys(status.drills ?? {})])];
+  for (const id of ids) {
+    const entry = status.destinations[id];
+    const drill = status.drills?.[id];
+    const drillLines =
+      drill === undefined
+        ? []
+        : [
+            `  restore drill: ${drill.lastOutcome === "ok" ? "passed" : `FAILED, ${why(drill.failureCode)}`} at ${age(drill.lastRunAt)}`,
+            `  drill passed:  ${drill.lastPassedAt === null ? "never" : `${age(drill.lastPassedAt)}, ${drill.lastPassedSnapshotId}`}`,
+          ];
+    lines.push(
+      ...(entry === undefined
+        ? ["", `Destination ${id}: no upload recorded`, ...drillLines]
+        : target(`Destination ${id}`, entry, [`  verified:      ${entry.lastVerifiedAt === null ? "never" : age(entry.lastVerifiedAt)}`, ...drillLines])),
+    );
+  }
+  return `${lines.join("\n")}\n`;
 }
 
 /** The URL for a dead-man's-switch ping: the base on success, `<base>/fail` on failure. */

@@ -145,6 +145,48 @@ test("two members run a project together in the table and on the board", async (
       }
       await shot(admin, "board");
 
+      // Both see the same charts. One Member adds one and the other sees each change.
+      await admin.getByRole("button", { name: "Charts" }).click();
+      await member.getByRole("button", { name: "Charts" }).click();
+      await expect(admin).toHaveURL(/\?view=charts$/);
+      const chart = (page: Page, name: string) => page.getByRole("region", { name, exact: true });
+      await expect(chart(admin, "Tasks by status").getByRole("listitem")).toHaveText([
+        /To do.*1.*33%/,
+        /In progress.*1.*33%/,
+        /Blocked.*0.*0%/,
+        /Done.*1.*33%/,
+      ]);
+      await admin.getByRole("button", { name: "New chart" }).click();
+      const settings = admin.getByRole("group", { name: "Chart type" });
+      await expect(settings.getByRole("button", { name: "Column" })).toBeFocused();
+      await expect(chart(member, "Tasks by priority")).toBeVisible();
+      await admin.getByRole("button", { name: "Due date" }).click();
+      await admin.getByRole("group", { name: "Split by" }).getByText("Status").click();
+      await shot(admin, "chart-settings");
+      await admin.keyboard.press("Escape");
+      const due = chart(member, "Open tasks by due date and status");
+      await expect(due.getByRole("img", { name: "Overdue: 1 task, To do 1" })).toBeVisible();
+
+      // The arrow keys move between bars, and the figures follow.
+      const people = chart(admin, "Tasks by assignee and status");
+      await people.getByRole("img", { name: "Alice Member: 1 task, In progress 1" }).focus();
+      await admin.keyboard.press("ArrowDown");
+      await expect(people.getByRole("img", { name: /^Unassigned: 2 tasks/ })).toBeFocused();
+      await expect(admin.locator(".chart-tip")).toContainText("2tasks, 67%");
+      await shot(admin, "charts");
+      await expect(chart(admin, "Progress over time").getByRole("img").last()).toHaveAccessibleName(
+        /: 3 tasks, 1 done$/,
+      );
+
+      await member
+        .getByRole("button", { name: "Edit chart: Open tasks by due date and status" })
+        .click();
+      await member.getByRole("button", { name: "Delete chart" }).click();
+      await expect(chart(admin, "Open tasks by due date and status")).toHaveCount(0);
+      for (const page of [admin, member]) {
+        await page.getByRole("button", { name: "Board" }).click();
+      }
+
       // The board survives a reload, and the list shows progress.
       await admin.reload();
       await expect(column(admin, "Done").getByTestId("task-card")).toHaveCount(1);

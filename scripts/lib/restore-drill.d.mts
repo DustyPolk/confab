@@ -1,3 +1,5 @@
+import type { BackupLock } from "./backup-run.mjs";
+import type { BackupStatus } from "./backup-status.mjs";
 import type { Destination } from "./destination-config.mjs";
 import type { Logger, ResticSession } from "./restic.mjs";
 
@@ -12,3 +14,12 @@ export function drill(options: {
   signal: AbortSignal;
   logger: Logger;
 }): Promise<{ ok: true; value: string } | { ok: false; code: string; message: string }>;
+
+export function settleDrill(options: {
+  lock: BackupLock;
+  value: { ok: true; value: string } | { ok: false; code: string; message: string };
+  backupDir: string;
+  id: string;
+  logger: Logger;
+  post: (facts: { status: BackupStatus; drill: string }) => Promise<unknown>;
+}): Promise<void>;

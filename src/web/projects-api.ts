@@ -9,6 +9,7 @@ import type {
   TaskResponse,
   UpdateTaskInput,
 } from "../shared/projects";
+import type { ChartSettings } from "../shared/project-charts";
 import { requestJson } from "./api";
 
 const projectsPath = (channelId: string): string =>
@@ -41,6 +42,31 @@ export function renameProject(projectId: string, name: string): Promise<ProjectR
 
 export function deleteProject(projectId: string): Promise<DeleteProjectResponse> {
   return requestJson(projectPath(projectId), { method: "DELETE" });
+}
+
+const chartPath = (projectId: string, chartId: string): string =>
+  `${projectPath(projectId)}/charts/${encodeURIComponent(chartId)}`;
+
+export function createChart(projectId: string, settings: ChartSettings): Promise<ProjectResponse> {
+  return requestJson(`${projectPath(projectId)}/charts`, {
+    method: "POST",
+    body: JSON.stringify(settings),
+  });
+}
+
+export function updateChart(
+  projectId: string,
+  chartId: string,
+  settings: ChartSettings,
+): Promise<ProjectResponse> {
+  return requestJson(chartPath(projectId, chartId), {
+    method: "PATCH",
+    body: JSON.stringify(settings),
+  });
+}
+
+export function deleteChart(projectId: string, chartId: string): Promise<ProjectResponse> {
+  return requestJson(chartPath(projectId, chartId), { method: "DELETE" });
 }
 
 export function createTask(projectId: string, input: CreateTaskInput): Promise<TaskResponse> {

@@ -2,6 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 
 import {
   productionSharesOneClientIpKey,
+  isBackupStatusTokenHashInvalid,
   readR2DeleteGraceSetting,
   resolveAttachmentCleanupSweepSeconds,
   resolveR2DeleteGraceSeconds,
@@ -217,6 +218,7 @@ import {
   type UnpinMessageResult,
 } from "./domain/pins";
 import {
+  changeChart as changeChartInTransaction,
   createProject as createProjectInTransaction,
   createTask as createTaskInTransaction,
   deleteProject as deleteProjectInTransaction,
@@ -225,6 +227,8 @@ import {
   listProjects as listProjectsInTransaction,
   renameProject as renameProjectInTransaction,
   updateTask as updateTaskInTransaction,
+  type ChangeChartInput,
+  type ChangeChartResult,
   type CreateProjectInput,
   type CreateProjectResult,
   type CreateTaskDomainInput,
@@ -296,6 +300,14 @@ import {
   type UpdateMemberResult,
 } from "./domain/members";
 import {
+  getBackupReport as getBackupReportInTransaction,
+  storeBackupStatus as storeBackupStatusInTransaction,
+  throttleBackupStatusPost as throttleBackupStatusPostInTransaction,
+  type GetBackupReportResult,
+  type ThrottleBackupStatusInput,
+} from "./domain/backup-status";
+import type { BackupStatusPost } from "../shared/backup-status";
+import {
   beginPasswordResetAccept as beginPasswordResetAcceptInTransaction,
   checkPasswordResetRequest as checkPasswordResetRequestInTransaction,
   completePasswordResetAccept as completePasswordResetAcceptInTransaction,
@@ -340,6 +352,7 @@ import {
   logSearchIndexRebuildProgress,
   logSetupCompleted,
   logSetupRequired,
+  logBackupStatusTokenInvalid,
   logR2DeleteGraceInvalid,
   logSharedClientIpKeyWarning,
   logStorageQuotaReached,
@@ -438,9 +451,9 @@ const SEARCH_INDEX_REBUILD = {
   progressLogMs: 10_000,
 } as const;
 
-/** Post-commit effects of a created or renamed Project. */
+/** Post-commit effects of a created or renamed Project, or of a change to its Charts. */
 function projectSavedEffects(
-  result: CreateProjectResult | RenameProjectResult,
+  result: CreateProjectResult | RenameProjectResult | ChangeChartResult,
 ): WorkspacePostCommitEffects {
   return {
     publishRealtime:
@@ -924,6 +937,9 @@ export class Workspace extends DurableObject<Env> {
     if (invalid) {
       logR2DeleteGraceInvalid(seconds);
     }
+    if (isBackupStatusTokenHashInvalid(this.env)) {
+      logBackupStatusTokenInvalid();
+    }
     this.ctx.storage.sql.exec("UPDATE r2_delete_grace SET seconds = ? WHERE seconds != ?", seconds, seconds);
   }
 
@@ -1391,6 +1407,24 @@ export class Workspace extends DurableObject<Env> {
     return this.runner.run((sql, nowMs) => listAdminMembersInTransaction(sql, input, nowMs));
   }
 
+  /** Counts one backup status post that carried the token; false when the window is used up. */
+  async throttleBackupStatusPost(input: ThrottleBackupStatusInput): Promise<boolean> {
+    return this.runner.run(
+      (sql, nowMs) => throttleBackupStatusPostInTransaction(sql, input, nowMs),
+      () => ({ maintenance: "ensure_alarm" }),
+    );
+  }
+
+  /** Replaces the host's last backup status. */
+  async storeBackupStatus(post: BackupStatusPost): Promise<void> {
+    this.runner.run((sql, nowMs) => storeBackupStatusInTransaction(sql, post, nowMs));
+  }
+
+  /** The last backup status, for an active Admin. */
+  async getBackupReport(input: { actingUserId: string }): Promise<GetBackupReportResult> {
+    return this.runner.run((sql) => getBackupReportInTransaction(sql, input));
+  }
+
   /** Lists active Members for pickers: ID, Handle, display name, and derived Avatar only. */
   async listMemberDirectory(
     input: ListDirectoryMembersInput,
@@ -1646,6 +1680,13 @@ export class Workspace extends DurableObject<Env> {
   async renameProject(input: RenameProjectInput): Promise<RenameProjectResult> {
     return this.runner.run(
       (sql, nowMs) => renameProjectInTransaction(sql, input, this.projectWriteLimit(), nowMs),
+      projectSavedEffects,
+    );
+  }
+
+  async changeChart(input: ChangeChartInput): Promise<ChangeChartResult> {
+    return this.runner.run(
+      (sql, nowMs) => changeChartInTransaction(sql, input, this.projectWriteLimit(), nowMs),
       projectSavedEffects,
     );
   }

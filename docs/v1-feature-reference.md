@@ -350,6 +350,26 @@ transaction.
   only when the matching capability is present; non-Admins are redirected to `/` and the API rejects
   them.
 
+## Backup status for Admins
+
+The Workspace settings page has a **Backups** section, for Admins only, that shows what the host's
+backup script last posted (`docs/deployment.md`, "Backup status for Admins"; Migration 28 keeps one
+record, replaced by each post).
+
+| Route | Who | Behaviour |
+| --- | --- | --- |
+| `GET /api/admin/backup-status` | Admin | `200 { "report": { "receivedAt", "status" } \| null, "now" }`. `status` is `status.json` version 2; `now` is the server's time, which the page measures ages from. `report` is `null` while `BACKUP_STATUS_TOKEN_SHA256` is unset, even when one is stored. `401` signed out, `403 forbidden` for a non-Admin. |
+| `POST /api/internal/backup-status` | The host, with the token | `204` and the record is stored. The body is `{ "drill", "status" }`, at most 16 KiB: `status` is `status.json` version 2, and `drill` is `null` for a backup run or the ID of the destination a restore drill ran for. A run's post replaces the record. A drill's adds that drill to it, and replaces it only when its `status.updatedAt` is later than the stored one's and not in the future. It exists only with `BACKUP_STATUS_TOKEN_SHA256`, refuses a request with `X-Confab-Client-Ip`, and answers every refusal, any other method included, with the same 404 as an unknown route. Throttled (`backupStatus`, `30 / 3600s`, counting only requests with the token). Caddy answers 404 for `/api/internal/*` and for a target that is not a well-formed path. |
+
+The section shows "No backup has reported yet" until a post arrives. It then sums the report up
+(failures first, then a last local success older than 36 hours, run problems, destinations the
+latest run did not attempt, and a stop-and-copy fallback) and lists the local snapshot and each
+destination with its last success and snapshot id, size, last attempt, last verification, and last
+restore drill. Failure codes are shown in plain words. A snapshot saved by a run that then failed is
+shown apart from the last success. An open page loads the report again every 5 minutes while it is
+visible and when the tab is shown or focused again, and measures ages on the server's time; when it
+cannot, it says so and keeps what it showed.
+
 ## Channels and Channel membership
 
 Channels are named Conversations with an immutable lowercase slug and immutable visibility; there
@@ -2219,18 +2239,27 @@ caller cannot see both answer the same `404`, with no Admin override. DMs have n
 | `PATCH /api/projects/:projectId` | Renames the Project. |
 | `DELETE /api/projects/:projectId` | Deletes the Project and its Tasks. Allowed for its creator, for an Admin in a public Channel, and for any Channel member once the creator has left the Channel (`403 project_delete_forbidden` otherwise). |
 | `POST /api/projects/:projectId/tasks` | Body `title` (1 to 200 characters) and optionally `description` (up to 2,000), `status`, `priority`, `assigneeId`, and `dueDate` (`YYYY-MM-DD`). Returns `201 { task, project }`. At most 500 Tasks per Project (`422 task_limit_reached`). |
+| `POST /api/projects/:projectId/charts` | Adds a chart. Body exactly `{ type, groupBy, splitBy }` (below). Returns `201 { project }`. At most 12 per Project (`422 chart_limit_reached`). |
+| `PATCH /api/projects/:projectId/charts/:chartId` | Replaces the chart's settings, with the same body. `404 chart_not_found` if it was deleted. |
+| `DELETE /api/projects/:projectId/charts/:chartId` | Deletes the chart. Any Channel member can. |
 | `PATCH /api/tasks/:taskId` | Changes any of those fields, or moves the Task on the board. `409 task_place_changed` if the Task it should land next to has moved away. |
 | `DELETE /api/tasks/:taskId` | Deletes the Task. Any Channel member can. |
 
 - `status` is `todo`, `in_progress`, `blocked`, or `done`; `priority` is `none`, `low`, `medium`, or
   `high`. Only a current Channel member can be assigned; an assignee who leaves the Channel stays on
   the Task until someone changes it.
+- Charts: every Project carries `charts`, the settings of its charts, and starts with three. A
+  `column` or `bar` chart counts Tasks by `groupBy` (`status`, `assignee`, `priority`, or `due`) and
+  can split each bar by `splitBy` (`status` or `priority`, but not the one it groups by, or null). A
+  `donut` takes `status` or `priority` and no split. A `line` shows all and done Tasks over time, with
+  both null. The web client works out the figures from the Tasks. Charts by due date count open Tasks
+  only. The line leaves out deleted Tasks and forgets an earlier completion of a reopened one.
 - Changes are throttled per Member by `PROJECT_WRITE_RATE_LIMIT_*` (default `120 / 60s`).
 - Realtime: `project.updated` and `task.updated` go to the Channel's members only.
 - Web: `/channels/:slug/projects` and `/channels/:slug/projects/:projectId`, with
-  `?view=board` for the board. A Task opens as a page beside its Project and saves as it is edited.
-  Dragging needs a mouse; on touch and keyboard, change the status in the table or on the Task page
-  instead.
+  `?view=board` for the board and `?view=charts` for the charts. A Task opens as a page beside its Project and saves as it is edited.
+  Cards move with a mouse, or by touch after a short press; on a keyboard, change the status in the
+  table or on the Task page instead.
 
 ## Channel Whiteboards
 

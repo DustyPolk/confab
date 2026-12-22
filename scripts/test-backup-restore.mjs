@@ -2849,7 +2849,7 @@ async function runInterruptedRestorePhase() {
     `${label}: the backup did not say what waits:\n${truncate(pendingOutput)}`,
   );
   const status = JSON.parse(fs.readFileSync(path.join(backupDir, "status.json"), "utf8"));
-  assert(status.local.lastOutcome === "failed" && status.local.failureCode === "safety_copy_pending" && status.local.snapshotId === backupId, `${label}: status.json local: ${JSON.stringify(status.local)}`);
+  assert(status.local.lastOutcome === "failed" && status.local.failureCode === "safety_copy_pending" && status.local.savedSnapshot?.snapshotId === backupId, `${label}: status.json local: ${JSON.stringify(status.local)}`);
   assert(status.destinations.PEND?.lastOutcome === "ok" && status.destinations.PEND.snapshotId === backupId, `${label}: the committed snapshot was not uploaded: ${JSON.stringify(status.destinations.PEND)}`);
   const committed = readSnapshotManifest("nightly", backupId);
   const paths = committed.data.files.map((file) => file.path);

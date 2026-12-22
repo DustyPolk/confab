@@ -16,7 +16,7 @@ export function runForDestination<T>(
     logger: Logger;
     lock?: boolean;
     notice?: string | (() => string);
-    settle?: (outcome: { lock: BackupLock; value: T | RemoteRefusal }) => void;
+    settle?: (outcome: { lock: BackupLock; value: T | RemoteRefusal; signal: AbortSignal }) => void | Promise<void>;
     stop?: AbortSignal | null;
     env?: Record<string, string | undefined>;
     deps?: {

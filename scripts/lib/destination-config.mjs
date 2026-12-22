@@ -8,10 +8,11 @@
 // module validates their shape and names keys or lines, never values.
 import path from "node:path";
 
+import { DESTINATION_ID_PATTERN } from "../../src/shared/backup-status.ts";
 import { parsePromotionWeekday } from "./backup.mjs";
 
 const MAX_DESTINATIONS = 8;
-export const DESTINATION_ID_PATTERN = /^[A-Z0-9]{1,16}$/;
+export { DESTINATION_ID_PATTERN };
 const DEFAULT_KEEP = Object.freeze({ daily: 7, weekly: 4, monthly: 6 });
 const DEFAULT_VERIFY_PERCENT = 5;
 const DEFAULT_BUDGET_MINUTES = 60;
@@ -496,10 +497,11 @@ const RESTART_CALL_MS = 5_000;
 /**
  * The longest a run needs to exit when a signal lands during the workerd stop:
  * wait for the stop to finish (the grace period and 10 s), start workerd,
- * wait for it to answer, then send the /fail ping.
+ * wait for it to answer, post the status to the Workspace (`postMs`, 0 when no
+ * token is configured), then send the /fail ping.
  */
-export function stopBoundMs({ graceSeconds, healthWaitMs, pingMs }) {
-  return graceSeconds * 1000 + STOP_SETTLE_MARGIN_MS + RESTART_CALL_MS + healthWaitMs + pingMs;
+export function stopBoundMs({ graceSeconds, healthWaitMs, pingMs, postMs = 0 }) {
+  return graceSeconds * 1000 + STOP_SETTLE_MARGIN_MS + RESTART_CALL_MS + healthWaitMs + postMs + pingMs;
 }
 
 /**
@@ -507,15 +509,15 @@ export function stopBoundMs({ graceSeconds, healthWaitMs, pingMs }) {
  * service) with stopBoundMs. When systemd's SIGKILL comes first, the lock stays
  * behind, and workerd stays stopped if the kill lands before the restart.
  */
-export function stopTimeoutWarnings({ unitTimeoutMs, graceSeconds, healthWaitMs, pingMs }) {
-  const boundMs = stopBoundMs({ graceSeconds, healthWaitMs, pingMs });
+export function stopTimeoutWarnings({ unitTimeoutMs, graceSeconds, healthWaitMs, pingMs, postMs = 0 }) {
+  const boundMs = stopBoundMs({ graceSeconds, healthWaitMs, pingMs, postMs });
   if (unitTimeoutMs === null || unitTimeoutMs >= boundMs) {
     return [];
   }
   const seconds = (ms) => Math.ceil(ms / 1000);
   return [
     `TimeoutStopSec is ${seconds(unitTimeoutMs)} s, less than the ${seconds(boundMs)} s a run needs to exit when a stop lands while workerd is stopping: ` +
-      `${graceSeconds + seconds(STOP_SETTLE_MARGIN_MS)} s for the stop to finish, ${seconds(RESTART_CALL_MS)} s to start workerd, ${seconds(healthWaitMs)} s for it to answer, and ${seconds(pingMs)} s for the ping. ` +
+      `${graceSeconds + seconds(STOP_SETTLE_MARGIN_MS)} s for the stop to finish, ${seconds(RESTART_CALL_MS)} s to start workerd, ${seconds(healthWaitMs)} s for it to answer, ${postMs > 0 ? `${seconds(postMs)} s to post the status, ` : ""}and ${seconds(pingMs)} s for the ping. ` +
       "If systemd's SIGKILL comes first, workerd can stay stopped and the lock stays behind. " +
       "Raise TimeoutStopSec in confab-backup.service, or lower CONFAB_HEALTH_TIMEOUT_SECONDS or workerd's stop_grace_period.",
   ];

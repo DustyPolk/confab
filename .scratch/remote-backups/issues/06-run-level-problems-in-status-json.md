@@ -1,6 +1,6 @@
 # `status.json` has no place for a problem that belongs to the run, such as a malformed ping URL
 
-Status: needs-triage
+Status: done on `feature/backup-status` (Phase 5), awaiting review
 
 Found while fixing review round 3, finding M2 (`feature/backup-destinations`).
 
@@ -26,3 +26,10 @@ status route will read. That is a schema decision for Phase 5, not a fix.
 - Add a run-level list of closed problem codes (`ping_url_invalid`, `settings_invalid`) to
   `status.json` with a schema version bump, or
 - leave it to the journal and the exit status, and say so in the Admin page's help text.
+
+## Decided and built (Phase 5)
+
+`status.json` version 2 has `run: { problems: [...] }` with `ping_url_invalid` and `settings_invalid`.
+`settings_invalid` covers an invalid online-capture setting and a destination setting that belongs to
+no one destination. The scripts read version 1 and carry its history forward, and the Admin page shows
+each problem in words.

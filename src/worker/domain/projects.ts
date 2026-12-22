@@ -10,6 +10,7 @@
  * - Any Channel member can create and rename Projects and create, change, and
  *   delete Tasks. Deleting a whole Project is limited to its creator, to an
  *   Admin in a public Channel, or to any member once the creator has left.
+ * - Any Channel member can add, change, and delete Charts.
  * - A Task can be assigned only to a current Channel member. An assignee who
  *   leaves later stays on the Task until someone changes it.
  * - Mutations are throttled per Member through the `projectWrite` policy.
@@ -25,6 +26,11 @@ import {
   type TaskStatus,
   type UpdateTaskInput,
 } from "../../shared/projects";
+import {
+  MAX_CHARTS_PER_PROJECT,
+  type ChartSettings,
+  type ProjectChart,
+} from "../../shared/project-charts";
 import type { RateLimitConfig } from "../config";
 import { isActiveMember } from "./auth";
 import {
@@ -50,6 +56,7 @@ type ProjectRow = {
   name: string;
   created_at: string;
   version: number;
+  charts: string;
   creator_id: string;
   creator_handle: string;
   creator_display_name: string;
@@ -59,7 +66,7 @@ type ProjectRow = {
 };
 
 const PROJECT_SELECT = `SELECT
-    p.id, p.conversation_id, p.name, p.created_at, p.version,
+    p.id, p.conversation_id, p.name, p.created_at, p.version, p.charts,
     u.id AS creator_id,
     u.handle AS creator_handle,
     u.display_name AS creator_display_name,
@@ -122,6 +129,7 @@ function toProject(row: ProjectRow): Project {
     createdAt: row.created_at,
     taskCount: Number(row.task_count),
     doneTaskCount: Number(row.done_task_count),
+    charts: JSON.parse(row.charts) as ProjectChart[],
     version: Number(row.version),
   };
 }
@@ -320,6 +328,64 @@ export function renameProject(
   sql.exec(
     "UPDATE projects SET name = ?, version = version + 1 WHERE id = ?",
     input.name,
+    input.projectId,
+  );
+  return { status: "ok", project: readProject(sql, input.projectId) };
+}
+
+/** `add` appends a Chart, `update` replaces its settings, and `remove` deletes it. */
+export type ChartChange =
+  | { kind: "add" | "update"; chartId: string; settings: ChartSettings }
+  | { kind: "remove"; chartId: string };
+
+export interface ChangeChartInput extends ProjectRefInput {
+  change: ChartChange;
+}
+
+export type ChangeChartResult =
+  | { status: "ok"; project: Project }
+  | { status: "limit_reached" }
+  | { status: "chart_not_found" }
+  | AccessFailure
+  | RateLimited;
+
+export function changeChart(
+  sql: DomainSqlStorage,
+  input: ChangeChartInput,
+  rateLimit: RateLimitConfig,
+  nowMs: number = Date.now(),
+): ChangeChartResult {
+  const refused = admitWrite(sql, input.actingUserId, projectWriteRateLimitBucket, rateLimit, nowMs);
+  if (refused !== null) {
+    return refused;
+  }
+  const project = findProject(sql, input.projectId);
+  if (project === null) {
+    return { status: "not_found" };
+  }
+  const access = checkChannelAccess(sql, project.conversationId, input.actingUserId);
+  if (access.status !== "allowed") {
+    return access;
+  }
+  const { change } = input;
+  let { charts } = project;
+  if (change.kind === "add") {
+    if (charts.length >= MAX_CHARTS_PER_PROJECT) {
+      return { status: "limit_reached" };
+    }
+    charts = [...charts, { id: change.chartId, ...change.settings }];
+  } else if (!charts.some((chart) => chart.id === change.chartId)) {
+    return { status: "chart_not_found" };
+  } else if (change.kind === "update") {
+    charts = charts.map((chart) =>
+      chart.id === change.chartId ? { id: chart.id, ...change.settings } : chart,
+    );
+  } else {
+    charts = charts.filter((chart) => chart.id !== change.chartId);
+  }
+  sql.exec(
+    "UPDATE projects SET charts = ?, version = version + 1 WHERE id = ?",
+    JSON.stringify(charts),
     input.projectId,
   );
   return { status: "ok", project: readProject(sql, input.projectId) };

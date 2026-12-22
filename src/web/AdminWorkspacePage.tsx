@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import type { AuthSessionResponse, SendTestEmailResponse } from "../shared/api";
 import { validateWorkspaceUpdateInput } from "../shared/validation";
 import { ApiRequestError, fetchSession, sendTestEmail, updateWorkspace } from "./api";
+import { BackupStatusSection } from "./BackupStatusSection";
 import { describeEmailFailure } from "./email-delivery";
 
 interface AdminWorkspacePageProps {
@@ -242,6 +243,13 @@ export function AdminWorkspacePage({
           ) : null}
         </section>
       ) : null}
+
+      <BackupStatusSection
+        onSignedOut={onSignedOut}
+        onForbidden={() => {
+          void refreshAfterForbidden();
+        }}
+      />
 
       <section className="admin-section" aria-labelledby="workspace-details-heading">
         <h3 id="workspace-details-heading">Workspace details</h3>

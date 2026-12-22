@@ -89,7 +89,10 @@ test("two members draw on one whiteboard together", async ({ browser }) => {
       await admin.keyboard.type("Ship it");
       await admin.keyboard.press("Escape");
       await expect.poll(types).toEqual(["ellipse", "rectangle", "text"]);
-      expect((await stored()).find((element) => element.type === "text")?.text).toBe("Ship it");
+      // The empty text shape can be saved before the text that was typed into it.
+      await expect
+        .poll(async () => (await stored()).find((element) => element.type === "text")?.text)
+        .toBe("Ship it");
       await shot(admin, "whiteboard");
       await shot(member, "whiteboard-member");
 

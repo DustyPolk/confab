@@ -3,9 +3,12 @@ import { useCallback, useRef } from "react";
 
 import type { MessageAuthor } from "../shared/api";
 import type { CreateTaskInput, Project, UpdateTaskInput } from "../shared/projects";
+import type { ChartSettings } from "../shared/project-charts";
 import type { RealtimeEvent } from "../shared/realtime";
 import {
+  applyChartSettings,
   applyOptimisticUpdate,
+  applyProjectChange,
   applyProjectEvent,
   applyProjectListEvent,
   applyTaskChange,
@@ -13,12 +16,15 @@ import {
   type ProjectState,
 } from "./project-state";
 import {
+  createChart,
   createProject,
   createTask,
+  deleteChart,
   deleteTask,
   fetchProject,
   fetchProjects,
   renameProject,
+  updateChart,
   updateTask,
 } from "./projects-api";
 import { useLiveResource, type ChannelContentHandlers } from "./use-live-resource";
@@ -59,6 +65,11 @@ export interface OpenProject {
   gone: boolean;
   retry: () => void;
   rename: (name: string) => Promise<void>;
+  /** Resolves to the new Chart's ID. */
+  addChart: (settings: ChartSettings) => Promise<string | null>;
+  /** Shows the change at once and restores the server's copy if it is refused. */
+  editChart: (chartId: string, settings: ChartSettings) => Promise<void>;
+  removeChart: (chartId: string) => Promise<void>;
   addTask: (input: CreateTaskInput) => Promise<void>;
   /** Shows the change at once and restores the server's copy if it is refused. */
   editTask: (taskId: string, input: UpdateTaskInput) => Promise<void>;
@@ -85,9 +96,35 @@ export function useOpenProject(
   const rename = useCallback(
     async (name: string): Promise<void> => {
       const { project } = await renameProject(projectId, name);
-      change((state) =>
-        project.version >= state.project.version ? { ...state, project } : state,
-      );
+      change((state) => applyProjectChange(state, project));
+    },
+    [projectId, change],
+  );
+  const addChart = useCallback(
+    async (settings: ChartSettings): Promise<string | null> => {
+      const { project } = await createChart(projectId, settings);
+      change((state) => applyProjectChange(state, project));
+      return project.charts.at(-1)?.id ?? null;
+    },
+    [projectId, change],
+  );
+  const editChart = useCallback(
+    async (chartId: string, settings: ChartSettings): Promise<void> => {
+      change((state) => applyChartSettings(state, chartId, settings));
+      try {
+        const { project } = await updateChart(projectId, chartId, settings);
+        change((state) => applyProjectChange(state, project));
+      } catch (caught) {
+        retry();
+        throw caught;
+      }
+    },
+    [projectId, change, retry],
+  );
+  const removeChart = useCallback(
+    async (chartId: string): Promise<void> => {
+      const { project } = await deleteChart(projectId, chartId);
+      change((state) => applyProjectChange(state, project));
     },
     [projectId, change],
   );
@@ -123,5 +160,17 @@ export function useOpenProject(
     },
     [change],
   );
-  return { state: value, error, gone, retry, rename, addTask, editTask, removeTask };
+  return {
+    state: value,
+    error,
+    gone,
+    retry,
+    rename,
+    addChart,
+    editChart,
+    removeChart,
+    addTask,
+    editTask,
+    removeTask,
+  };
 }

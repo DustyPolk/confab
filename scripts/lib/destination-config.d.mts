@@ -72,13 +72,14 @@ export function startTimeoutWarnings(input: {
   budgetsMs: readonly number[];
 }): string[];
 
-export function stopBoundMs(input: { graceSeconds: number; healthWaitMs: number; pingMs: number }): number;
+export function stopBoundMs(input: { graceSeconds: number; healthWaitMs: number; pingMs: number; postMs?: number }): number;
 
 export function stopTimeoutWarnings(input: {
   unitTimeoutMs: number | null;
   graceSeconds: number;
   healthWaitMs: number;
   pingMs: number;
+  postMs?: number;
 }): string[];
 
 export function checkSecretFileStats(

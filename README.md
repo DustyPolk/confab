@@ -33,8 +33,8 @@ A one-minute walkthrough. Select the preview for the full-quality video, or reco
   preferences (`all`, `mentions`, `muted`), tab-title and favicon unread indicators, and optional
   desktop notifications and sound. Confab can be added to a phone's home screen, and with push
   notifications turned on it notifies the phone while closed (off by default).
-- **Projects:** each Channel has a Projects tab with Projects made of Tasks, shown as a table or a
-  drag-and-drop board. Tasks have a status, priority, assignee, due date, and description, and
+- **Projects:** each Channel has a Projects tab with Projects made of Tasks, shown as a table, a
+  drag-and-drop board, or charts. Tasks have a status, priority, assignee, due date, and description, and
   changes appear live for everyone in the Channel.
 - **Whiteboards:** each Channel has a Whiteboards tab with shared drawings in the
   [Excalidraw](https://github.com/excalidraw/excalidraw) editor. Members draw on one at the same time.
@@ -191,6 +191,9 @@ B2, Azure, Google Cloud Storage, a restic REST server, or a local path) in `env/
 backup then uploads each snapshot with restic, verifies it, and applies per-destination retention,
 without giving the chat server any network route or bucket key. See
 [Backup destinations](docs/deployment.md#backup-destinations).
+
+Admins can see on the Workspace settings page when the last backup succeeded and what failed, once
+the host is given a status token: [Backup status for Admins](docs/deployment.md#backup-status-for-admins).
 
 See [docs/deployment.md](docs/deployment.md) for the complete deployment, TLS, hardening,
 scheduling, restore, and upgrade runbooks.
