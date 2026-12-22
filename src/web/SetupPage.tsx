@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 
-import type { AuthSessionResponse } from "../shared/api";
 import {
   validateSetupInput,
   type SetupFieldErrors,
@@ -9,7 +8,7 @@ import {
 import { ApiRequestError, submitSetup } from "./api";
 
 interface SetupPageProps {
-  onAuthenticated: (session: AuthSessionResponse) => void;
+  onAuthenticated: () => void;
   /** Called when the server reports setup is already closed (for example after a restart or another tab). */
   onSetupClosed: () => void;
 }
@@ -149,8 +148,8 @@ export function SetupPage({ onAuthenticated, onSetupClosed }: SetupPageProps): R
     setFieldErrors({});
     setFormError(null);
     try {
-      const session = await submitSetup(validation.values);
-      onAuthenticated(session);
+      await submitSetup(validation.values);
+      onAuthenticated();
     } catch (error) {
       if (error instanceof ApiRequestError) {
         if (error.code === "setup_already_completed") {

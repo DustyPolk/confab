@@ -370,29 +370,14 @@ describe("when the server says the Channel's members changed", () => {
     expect(t.handles()).toEqual(["ada"]);
   });
 
-  it.each(["before", "after"])(
-    "catches up on what it missed when the list loads %s the tab's first connection opens",
-    async (order) => {
-      const t = setupLive();
-      // The server greets each new connection with who is online. The first
-      // one is no reconnect, and a change just before it was never announced.
-      const connectionOpens = () =>
-        t.transport.realtime.emit(buildPresenceSnapshotEvent([ada.id]));
-      if (order === "before") {
-        await t.answer(0, ada);
-        connectionOpens();
-        await settle();
-      } else {
-        connectionOpens();
-        await settle();
-        await t.answer(0, ada);
-      }
-      expect(t.requests).toHaveLength(2);
-      expect(t.handles()).toEqual(["ada"]);
-      await t.answer(1, ada, bob);
-      expect(t.handles()).toEqual(["ada", "bob"]);
-    },
-  );
+  it("does not load again when the tab's first connection opens", async () => {
+    // The provider reports a change just before that as a reconnect.
+    const t = setupLive();
+    await t.answer(0, ada);
+    t.transport.realtime.emit(buildPresenceSnapshotEvent([ada.id]));
+    await settle();
+    expect(t.requests).toHaveLength(1);
+  });
 
   it("starts nothing once the Channel is closed", async () => {
     const t = setupLive();

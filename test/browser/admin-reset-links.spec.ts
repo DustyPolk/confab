@@ -11,7 +11,7 @@ import {
   type StartAppOptions,
 } from "../harness";
 import { startMailFixtures, type MailFixtures } from "../harness/mail-fixtures";
-import { horizontalOverflow, signInThroughUi, waitForRealtimeConnected, withApp } from "./support";
+import { holdRealtime, horizontalOverflow, signInThroughUi, waitForRealtimeConnected, withApp } from "./support";
 
 /** What a Member and an Admin see of a password reset link that an Admin starts (ADR-0013). */
 
@@ -96,6 +96,24 @@ test("a Member is warned on every device and cancels the link from one of them",
     } finally {
       await phoneContext.close();
     }
+  });
+});
+
+test("a link made after Confab opened and before its first connection is shown without a reload", async ({ page }) => {
+  await withWorld(async ({ app, admin, aliceId }) => {
+    await signInThroughUi(page, app, ALICE.email, ALICE.password);
+    await waitForRealtimeConnected(page);
+
+    const connection = await holdRealtime(page);
+    await page.reload();
+    // The opening answer is on screen, and said that there is no link.
+    await connection.requested;
+    await expect(page.getByRole("heading", { level: 1, name: ADMIN.workspaceName })).toBeVisible();
+    await expect(warningOn(page)).toHaveCount(0);
+
+    await createPasswordReset(admin, aliceId);
+    connection.release();
+    await expect(warningOn(page)).toBeVisible();
   });
 });
 

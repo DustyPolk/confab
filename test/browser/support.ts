@@ -93,7 +93,7 @@ export async function waitForRealtimeConnected(page: Page): Promise<void> {
  */
 export async function controlRealtime(page: Page): Promise<{ reconnect(): Promise<void> }> {
   const connections: WebSocketRoute[] = [];
-  await page.routeWebSocket("**/ws", (connection) => {
+  await page.routeWebSocket(/\/ws(\?|$)/, (connection) => {
     connection.connectToServer();
     connections.push(connection);
   });
@@ -105,6 +105,25 @@ export async function controlRealtime(page: Page): Promise<{ reconnect(): Promis
       await waitForRealtimeConnected(page);
     },
   };
+}
+
+/**
+ * Keeps the page's next realtime connections from reaching the server until
+ * `release`. `requested` resolves when the page asks for the first one.
+ */
+export async function holdRealtime(
+  page: Page,
+): Promise<{ requested: Promise<void>; release(): void }> {
+  let onRequested = (): void => undefined;
+  let release = (): void => undefined;
+  const requested = new Promise<void>((resolve) => (onRequested = resolve));
+  const released = new Promise<void>((resolve) => (release = resolve));
+  await page.routeWebSocket(/\/ws(\?|$)/, async (connection) => {
+    onRequested();
+    await released;
+    connection.connectToServer();
+  });
+  return { requested, release: () => release() };
 }
 
 /** Signs a browser page in through the real /signin form and waits for the shell. */

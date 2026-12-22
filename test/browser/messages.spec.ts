@@ -353,7 +353,7 @@ test("refreshes the view and sidebar when a removed Member's send is denied", as
 
     // Keep the realtime stream silent so this test exercises the denied-send
     // fallback; the live removal path is covered in realtime.spec.ts.
-    await page.routeWebSocket(/\/ws$/, () => {
+    await page.routeWebSocket(/\/ws(\?|$)/, () => {
       // Mocked socket with no server connection: no live events arrive.
     });
 
