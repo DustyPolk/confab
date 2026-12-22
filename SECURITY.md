@@ -43,7 +43,10 @@ operator runbook is in [docs/deployment.md](docs/deployment.md).
   iterations). Setup, session, Invite, and password-reset tokens are 256-bit random values stored
   only as SHA-256 hashes.
 - **Sessions:** server-side sessions in `HttpOnly; SameSite=Lax` cookies, marked `Secure` in
-  production. Changing a password revokes all other sessions and closes their WebSockets.
+  production. A session ends after 30 days without use, and always 90 days after sign-in. A Member
+  can see where they are signed in and end any of those sessions (profile, **Devices**). For that list
+  Confab stores the browser's and system's names, such as "Firefox on Windows", and no IP address.
+  Changing a password revokes all other sessions and closes their WebSockets.
 - **Rate limiting:** every request that changes something except signing out, search, and WebSocket
   upgrades are rate limited. Limits are configurable through environment bindings.
 - **Origin and headers:** every non-safe HTTP method and the `/ws` upgrade must come from the
@@ -204,7 +207,6 @@ Storage are documented by restic but were not run against those providers in thi
   ([ADR-0013](docs/adr/0013-admins-do-not-see-reset-links-when-email-is-on.md)). A link made while email
   was off, or before the upgrade that added this, keeps working for up to 7 days after email is turned
   on, unless it is cancelled.
-- A session that stays in use never ends on its own. A limit of 90 days is planned.
 - Private Channels have no owner or moderator. Any member can add or remove any other member,
   including whoever created the Channel, and removals are not announced. Because Admins cannot
   reach private Channels, an Admin cannot undo a hostile removal; only a remaining member can add

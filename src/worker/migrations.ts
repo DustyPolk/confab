@@ -1795,6 +1795,19 @@ export const MIGRATIONS: readonly Migration[] = [
       )`,
     ],
   },
+  {
+    version: 30,
+    name: "session_devices_and_maximum_age",
+    statements: [
+      // The device's browser and system names, for the Member's own list of sessions.
+      `ALTER TABLE sessions ADD COLUMN browser TEXT`,
+      `ALTER TABLE sessions ADD COLUMN system TEXT`,
+      // A session ends 90 days after sign-in, whatever its use had extended it to.
+      `UPDATE sessions
+          SET expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', created_at, '+90 days')
+        WHERE expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', created_at, '+90 days')`,
+    ],
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

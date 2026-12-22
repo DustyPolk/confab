@@ -19,6 +19,7 @@ import {
   validateWorkspaceUpdateInput,
 } from "../../shared/validation";
 import { toAuthSessionResponse } from "../auth/presentation";
+import { readSessionDevice } from "../auth/device";
 import { buildSessionCookie, issueSessionToken } from "../auth/session";
 import {
   resolveClientIpKey,
@@ -154,6 +155,7 @@ export async function handleSetupComplete({
     passwordHash,
     sessionId: generateId("ses"),
     sessionTokenHash: session.tokenHash,
+    device: readSessionDevice(request),
     generalConversationId: generateId("cnv"),
   });
 
@@ -162,7 +164,7 @@ export async function handleSetupComplete({
       return jsonResponse(toAuthSessionResponse(completion.identity, env), {
         status: 201,
         headers: {
-          "set-cookie": buildSessionCookie(session.token, {
+          "set-cookie": buildSessionCookie(session, {
             secure: resolveCookieSecure(env),
           }),
         },

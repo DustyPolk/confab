@@ -72,6 +72,7 @@ import {
   revokeSessionById as revokeSessionRecord,
   updateDisplayName as updateDisplayNameInTransaction,
   type AuthenticatedSession,
+  type SessionOwner,
   type BeginSignInInput,
   type BeginSignInResult,
   type BeginPasswordChangeInput,
@@ -83,6 +84,13 @@ import {
   type UpdateDisplayNameInput,
   type UpdateDisplayNameResult,
 } from "./domain/auth";
+import {
+  endOwnSession as endOwnSessionInTransaction,
+  listOwnSessions as listOwnSessionsInTransaction,
+  type EndOwnSessionInput,
+  type EndOwnSessionResult,
+  type ListOwnSessionsResult,
+} from "./domain/sessions";
 import {
   consumeRateLimit,
   hasRateLimitBuckets as hasRateLimitBucketsInTransaction,
@@ -133,6 +141,7 @@ import {
   type RevokeInviteInput,
   type RevokeInviteResult,
 } from "./domain/invites";
+import type { SessionDevice } from "./auth/device";
 import { toUserDirectoryIdentity } from "./auth/presentation";
 import {
   addChannelMember as addChannelMemberInTransaction,
@@ -1080,14 +1089,43 @@ export class Workspace extends DurableObject<Env> {
     );
   }
 
+  /** Where the acting Member is signed in. */
+  async listOwnSessions(input: SessionOwner): Promise<ListOwnSessionsResult> {
+    return this.runner.run((sql, nowMs) => listOwnSessionsInTransaction(sql, input, nowMs));
+  }
+
   /**
-   * Validates a session token hash, rolls the 30-day expiry forward only when
+   * Ends one of the acting Member's sessions and closes its WebSockets. Its
+   * push subscription belongs to the session and stops with it.
+   */
+  async endOwnSession(input: EndOwnSessionInput): Promise<EndOwnSessionResult> {
+    return this.runner.run(
+      (sql, nowMs) =>
+        endOwnSessionInTransaction(sql, input, resolveRateLimit(this.env, "sessionEnd"), nowMs),
+      (result) =>
+        result.status === "unauthenticated"
+          ? undefined
+          : {
+              closeSockets:
+                result.status === "ended"
+                  ? [{ kind: "session", sessionId: input.targetSessionId }]
+                  : undefined,
+              maintenance: "ensure_alarm",
+            },
+    );
+  }
+
+  /**
+   * Validates a session token hash, rolls the expiry forward only when
    * due (scheduling maintenance alarm coverage on rolled sessions), and returns
    * the acting identity, session id, and roll flag, or null when unusable.
    */
-  async authenticateSession(input: { tokenHash: string }): Promise<AuthenticatedSession | null> {
+  async authenticateSession(input: {
+    tokenHash: string;
+    device: SessionDevice;
+  }): Promise<AuthenticatedSession | null> {
     return this.runner.run(
-      (sql, nowMs) => readAuthenticatedSession(sql, input.tokenHash, nowMs),
+      (sql, nowMs) => readAuthenticatedSession(sql, input.tokenHash, nowMs, input.device),
       (session) => (session !== null && session.rolled ? { maintenance: "ensure_alarm" } : undefined),
     );
   }

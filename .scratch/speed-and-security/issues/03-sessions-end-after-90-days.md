@@ -4,14 +4,14 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] A session ends 90 days after sign-in however often it is used. The existing 30 days without use still applies.
-- [ ] The limit holds for HTTP requests, an open WebSocket, push notifications, and the cookie's own expiry.
-- [ ] "Where you're signed in" shows each session's browser and system, when it began, when it was last used, and which one is this device.
-- [ ] Signing one out ends it at once, closes its connections, and stops its push notifications. A Member can never see or end another Member's sessions.
-- [ ] What is stored about a device is only what the list shows. No IP address is stored.
-- [ ] It works on a phone.
-- [ ] The upgrade notes say that sessions older than 90 days end.
-- [ ] Rule S7 in `docs/security-model.md` has its test and no gap.
-- [ ] Closes `.scratch/security-hardening/issues/13`.
+- [x] A session ends 90 days after sign-in however often it is used. The existing 30 days without use still applies.
+- [x] The limit holds for HTTP requests, an open WebSocket, push notifications, and the cookie's own expiry.
+- [x] "Where you're signed in" shows each session's browser and system, when it began, when it was last used, and which one is this device.
+- [x] Signing one out ends it at once, closes its connections, and stops its push notifications. A Member can never see or end another Member's sessions.
+- [x] What is stored about a device is only what the list shows. No IP address is stored.
+- [x] It works on a phone.
+- [x] The upgrade notes say that sessions older than 90 days end.
+- [x] Rule S7 in `docs/security-model.md` has its test and no gap.
+- [x] Closes `.scratch/security-hardening/issues/13`.

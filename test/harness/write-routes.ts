@@ -72,6 +72,7 @@ export const WRITE_ROUTES: Readonly<Record<string, WriteRoute>> = {
   "POST /api/admin/email/test": {},
   "PATCH /api/admin/members/:userId": { json: { role: "member" } },
   "POST /api/admin/members/:userId/password-resets": {},
+  "DELETE /api/admin/members/:userId/password-resets/:resetId": {},
 
   // Auth, Profile & Avatars
   "POST /api/auth/login": { json: { email: "nobody@example.test", password } },
@@ -86,6 +87,8 @@ export const WRITE_ROUTES: Readonly<Record<string, WriteRoute>> = {
     file: { bytes: new Uint8Array([1]), headers: { "content-type": "image/png" } },
   },
   "DELETE /api/auth/me/avatar": {},
+  "DELETE /api/auth/sessions/:sessionId": {},
+  "DELETE /api/auth/me/admin-reset/:resetId": {},
 
   // Invites & Password Resets
   "POST /api/invites/inspect": { json: { token } },

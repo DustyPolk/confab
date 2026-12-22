@@ -49,6 +49,7 @@ import {
   type PinUpdatedPayload,
   type RealtimeRevocationReason,
 } from "../../shared/realtime";
+import { readSessionDevice } from "../auth/device";
 import { buildSessionCookie, readSessionToken } from "../auth/session";
 import {
   resolveClientIpKey,
@@ -491,6 +492,7 @@ export async function acceptRealtimeUpgrade(
       sql,
       {
         tokenHash,
+        device: readSessionDevice(request),
         clientIp,
         userMaxAttempts: userUpgradeLimit.maxAttempts,
         userWindowSeconds: userUpgradeLimit.windowSeconds,
@@ -577,9 +579,10 @@ export async function acceptRealtimeUpgrade(
   publishPresenceOnConnect(state, pair[1], session.identity.user.id);
   const headers = session.rolled
     ? {
-        "set-cookie": buildSessionCookie(sessionToken, {
-          secure: resolveCookieSecure(env),
-        }),
+        "set-cookie": buildSessionCookie(
+          { token: sessionToken, createdAt: session.sessionCreatedAt },
+          { secure: resolveCookieSecure(env) },
+        ),
       }
     : undefined;
   return {

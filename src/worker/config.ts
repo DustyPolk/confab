@@ -218,6 +218,10 @@ export interface ConfigEnv extends MailEnv {
   PROFILE_UPDATE_RATE_LIMIT_MAX?: string;
   /** Display name update throttling: window length in seconds (positive integer). */
   PROFILE_UPDATE_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** Ending a signed-in device's session: maximum attempts per window, per Member (positive integer). */
+  SESSION_END_RATE_LIMIT_MAX?: string;
+  /** Ending a signed-in device's session: window length in seconds (positive integer). */
+  SESSION_END_RATE_LIMIT_WINDOW_SECONDS?: string;
   /** WebSocket upgrade throttling: maximum attempts per window, per User (positive integer). */
   REALTIME_UPGRADE_RATE_LIMIT_MAX?: string;
   /** WebSocket upgrade throttling: window length in seconds (positive integer). */
@@ -530,6 +534,14 @@ export const RATE_LIMIT_POLICIES = {
     maxEnvVar: "PROFILE_UPDATE_RATE_LIMIT_MAX",
     windowEnvVar: "PROFILE_UPDATE_RATE_LIMIT_WINDOW_SECONDS",
     defaultMaxAttempts: 20,
+    defaultWindowSeconds: 900,
+    partition: "user",
+    resetOnSuccess: false,
+  },
+  sessionEnd: {
+    maxEnvVar: "SESSION_END_RATE_LIMIT_MAX",
+    windowEnvVar: "SESSION_END_RATE_LIMIT_WINDOW_SECONDS",
+    defaultMaxAttempts: 60,
     defaultWindowSeconds: 900,
     partition: "user",
     resetOnSuccess: false,

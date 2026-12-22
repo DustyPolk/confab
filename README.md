@@ -283,7 +283,7 @@ docs/                      Deployment runbook, V1 feature reference, test invent
 - **Authentication & interval-rolled sessions:** PBKDF2-HMAC-SHA-256 (`600,000` iterations,
   16-byte random salt, 32-byte key) with dummy verification on unknown emails; 256-bit random
   setup, session, Invite, and password-reset tokens stored as SHA-256 hashes only;
-  `HttpOnly; SameSite=Lax` 30-day session cookies (`Secure` in production/HTTPS) whose server-side
+  `HttpOnly; SameSite=Lax` session cookies that last 30 days without use and at most 90 days (`Secure` in production/HTTPS) whose server-side
   `last_used_at`/`expires_at` roll forward at most once per hour (`SESSION_ROLL_INTERVAL_MS`),
   avoiding SQLite write churn on every read; single-pass `/ws` upgrade authentication + quota/rate
   checks in one DO transaction; password changes rotate the current session cookie while revoking
@@ -370,6 +370,7 @@ the logs name the setting, because sending nothing silently would be worse.
 | `MESSAGE_EDIT_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `60` | Message editing attempts per Member. |
 | `REACTION_TOGGLE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `120` / `60` | Reaction add/remove attempts per Member (hard 50-distinct-emoji cap per Message). |
 | `PROFILE_UPDATE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `20` / `900` | Display name update and reset-link cancellation attempts per Member. |
+| `SESSION_END_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `900` | Devices a Member signs out from "Where you're signed in". |
 | `REALTIME_UPGRADE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `60` | `/ws` WebSocket upgrade attempts per authenticated User. |
 | `REALTIME_UPGRADE_IP_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `60` | Unauthenticated `/ws` WebSocket upgrade attempts per client IP. |
 | `SEARCH_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `60` | Full-text Message search queries per Member (`GET /api/search`). |

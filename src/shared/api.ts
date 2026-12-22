@@ -668,6 +668,28 @@ export interface LogoutResponse {
   loggedOut: true;
 }
 
+/** One of the signed-in Member's own sessions, as "Where you're signed in" lists it. */
+export interface SignedInDevice {
+  id: string;
+  /** Browser name, or null when Confab did not recognize it. */
+  browser: string | null;
+  /** System name, or null when Confab did not recognize it. */
+  system: string | null;
+  createdAt: string;
+  /** At most an hour behind the actual last use. */
+  lastUsedAt: string;
+  /** Whether this is the session that asked. */
+  current: boolean;
+}
+
+export interface SignedInDevicesResponse {
+  sessions: SignedInDevice[];
+}
+
+export interface EndSessionResponse {
+  ended: true;
+}
+
 export interface PasswordChangeResponse {
   passwordChanged: true;
 }

@@ -86,6 +86,28 @@ test("uses the whole app by touch on a phone", async ({ page }) => {
     await tap(page, tabs.getByRole("button", { name: "You" }));
     await tap(page, page.getByRole("menuitem", { name: "Notifications" }));
     await expect(page.getByTestId("push-setting")).toBeInViewport();
+    // Where else this Member is signed in, and ending it.
+    const lost = app.client({
+      defaultHeaders: {
+        "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0",
+      },
+    });
+    const lostSignIn = await lost.post("/api/auth/login", {
+      json: { email: "phone-admin@example.test", password },
+    });
+    expect(lostSignIn.status).toBe(200);
+    await tap(page, page.getByRole("tab", { name: "Devices" }));
+    const devices = page.getByRole("list", { name: "Signed-in devices" }).getByRole("listitem");
+    await expect(devices).toHaveCount(3);
+    await expect(devices.first()).toContainText("Safari on iPhone");
+    await expect(devices.first()).toContainText("This device");
+    await expectFullWidth(page);
+    for (const tab of await page.getByRole("tab").all()) {
+      await expect(tab).toBeInViewport({ ratio: 1 });
+    }
+    await tap(page, page.getByRole("button", { name: "Sign out Firefox on Windows" }));
+    await expect(devices).toHaveCount(2);
+    expect((await lost.get("/api/auth/me")).status).toBe(401);
     await tap(page, page.getByRole("button", { name: "Close" }));
     await tap(page, tabs.getByRole("button", { name: "You" }));
     await tap(page, page.getByRole("menuitem", { name: "Members" }));

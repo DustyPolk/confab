@@ -16,6 +16,7 @@ import type {
   CancelPasswordResetResponse,
   AdminResetNoticeResponse,
   CreatePasswordResetResponse,
+  EndSessionResponse,
   InviteInspectResponse,
   InviteListResponse,
   JoinChannelResponse,
@@ -43,6 +44,7 @@ import type {
   SendReplyResponse,
   SendTestEmailResponse,
   SetupStatusResponse,
+  SignedInDevicesResponse,
   ThreadResponse,
   ThreadReadResponse,
   UnpinMessageResponse,
@@ -178,6 +180,18 @@ export async function requestPasswordReset(email: string): Promise<void> {
 /** POST /api/auth/logout — revokes the current session and clears the cookie. */
 export function signOut(): Promise<LogoutResponse> {
   return requestJson<LogoutResponse>("/api/auth/logout", { method: "POST" });
+}
+
+/** GET /api/auth/sessions — where the signed-in Member is signed in. */
+export function fetchSignedInDevices(signal?: AbortSignal): Promise<SignedInDevicesResponse> {
+  return requestJson<SignedInDevicesResponse>("/api/auth/sessions", { method: "GET", signal });
+}
+
+/** DELETE /api/auth/sessions/:sessionId — ends one of the Member's own sessions. */
+export function endSession(sessionId: string): Promise<EndSessionResponse> {
+  return requestJson<EndSessionResponse>(`/api/auth/sessions/${encodeURIComponent(sessionId)}`, {
+    method: "DELETE",
+  });
 }
 
 /** PATCH /api/auth/me — updates the signed-in User's display name. */

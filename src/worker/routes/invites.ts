@@ -21,6 +21,7 @@ import {
   validateResetTokenInput,
 } from "../../shared/validation";
 import { toAuthSessionResponse } from "../auth/presentation";
+import { readSessionDevice } from "../auth/device";
 import {
   buildClearSessionCookie,
   buildSessionCookie,
@@ -395,6 +396,7 @@ export async function handleInviteAccept({
     sessionTokenHash: session.tokenHash,
     previousSessionTokenHash:
       previousToken === null ? null : await hashSessionToken(previousToken),
+    device: readSessionDevice(request),
   });
 
   switch (completion.status) {
@@ -402,7 +404,7 @@ export async function handleInviteAccept({
       return jsonResponse(toAuthSessionResponse(completion.identity, env), {
         status: 201,
         headers: {
-          "set-cookie": buildSessionCookie(session.token, {
+          "set-cookie": buildSessionCookie(session, {
             secure: resolveCookieSecure(env),
           }),
         },
