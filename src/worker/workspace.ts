@@ -13,6 +13,7 @@ import {
   resolveAvatarPendingTtlSeconds,
   resolveRateLimit,
   resolveSetupUrl,
+  resolveTurnOffTwoFactorHandle,
   type RateLimitConfig,
 } from "./config";
 import {
@@ -345,6 +346,7 @@ import {
 import type { RateLimited } from "./domain/channel-content";
 import type { BackupStatusPost } from "../shared/backup-status";
 import type { AdminResetNotice } from "../shared/api";
+import type { TwoFactorState } from "../shared/two-factor";
 import {
   beginPasswordResetAccept as beginPasswordResetAcceptInTransaction,
   cancelOwnAdminReset as cancelOwnAdminResetInTransaction,
@@ -376,6 +378,24 @@ import {
   type ThrottlePasswordResetRequestResult,
 } from "./domain/password-resets";
 import {
+  applyOperatorTurnOff,
+  beginTwoFactorChange as beginTwoFactorChangeInTransaction,
+  beginTwoFactorConfirm as beginTwoFactorConfirmInTransaction,
+  confirmTwoFactor as confirmTwoFactorInTransaction,
+  dismissTwoFactorNotices as dismissTwoFactorNoticesInTransaction,
+  readTwoFactorState as readTwoFactorStateInTransaction,
+  startTwoFactor as startTwoFactorInTransaction,
+  turnOffTwoFactor as turnOffTwoFactorInTransaction,
+  type BeginTwoFactorChangeResult,
+  type BeginTwoFactorConfirmResult,
+  type ConfirmTwoFactorInput,
+  type ConfirmTwoFactorResult,
+  type SecondStepProof,
+  type StartTwoFactorResult,
+  type TurnOffTwoFactorResult,
+  type VerifiedPasswordInput,
+} from "./domain/two-factor";
+import {
   renameWorkspace as renameWorkspaceInTransaction,
   type RenameWorkspaceInput,
   type RenameWorkspaceResult,
@@ -398,6 +418,7 @@ import {
   logSetupCompleted,
   logSetupRequired,
   logBackupStatusTokenInvalid,
+  logOperatorTwoFactor,
   logR2DeleteGraceInvalid,
   logSharedClientIpKeyWarning,
   logStorageQuotaReached,
@@ -437,6 +458,7 @@ import {
   publishReactionUpdated,
   publishReadStateUpdated,
   publishReplyCreated,
+  publishTwoFactorUpdated,
   publishUserUpdated,
   recentChangesOf,
 } from "./realtime/hub";
@@ -476,6 +498,9 @@ let loggedSetupTokenHash: string | null = null;
 
 /** Whether this workerd process has logged the shared client IP key warning. */
 let warnedSharedClientIpKey = false;
+
+/** Whether this workerd process has said what it did about `TURN_OFF_TWO_FACTOR_FOR`. */
+let loggedOperatorTwoFactor = false;
 
 /**
  * Migration 18's search index rebuild runs one unit per maintenance alarm,
@@ -626,6 +651,7 @@ export class Workspace extends DurableObject<Env> {
       try {
         this.migrate();
         this.recordR2DeleteGrace();
+        this.applyOperatorTwoFactorSetting();
         // An unfinished search index rebuild continues in the maintenance
         // alarm, so startup time does not depend on how much is left.
         if (!isSearchIndexRebuilding(this.ctx.storage.sql)) {
@@ -702,6 +728,9 @@ export class Workspace extends DurableObject<Env> {
         return;
       case "admin-reset.updated":
         publishAdminResetUpdated(this.ctx, effect.userId, effect.reset);
+        return;
+      case "two-factor.updated":
+        publishTwoFactorUpdated(this.ctx, effect.userId);
         return;
       case "notification-preference.updated":
         publishNotificationPreferenceUpdated(
@@ -1019,6 +1048,22 @@ export class Workspace extends DurableObject<Env> {
     this.ctx.storage.sql.exec("UPDATE r2_delete_grace SET seconds = ? WHERE seconds != ?", seconds, seconds);
   }
 
+  /**
+   * Turns off two-factor sign-in for the Member the operator named, once
+   * (ADR-0014). A Handle that matches nobody is logged as an error and does not
+   * keep the server from starting.
+   */
+  private applyOperatorTwoFactorSetting(): void {
+    const handle = resolveTurnOffTwoFactorHandle(this.env);
+    const result = this.ctx.storage.transactionSync(() =>
+      applyOperatorTurnOff(this.ctx.storage.sql, handle, Date.now()),
+    );
+    if (result.status !== "not_set" && !loggedOperatorTwoFactor) {
+      loggedOperatorTwoFactor = true;
+      logOperatorTwoFactor(result);
+    }
+  }
+
   /** Logs a warning while any live Message has no search index entry. */
   private warnAboutUnsearchableMessages(): void {
     const count = countUnsearchableMessages(this.ctx.storage.sql);
@@ -1171,7 +1216,8 @@ export class Workspace extends DurableObject<Env> {
    */
   async completeSignIn(input: CompleteSignInInput): Promise<CompleteSignInResult> {
     return this.runner.run(
-      (sql, nowMs) => completeSignInInTransaction(sql, input, nowMs),
+      (sql, nowMs) =>
+        completeSignInInTransaction(sql, input, resolveRateLimit(this.env, "twoFactorCode"), nowMs),
       (result) =>
         result.status === "created"
           ? {
@@ -1181,9 +1227,97 @@ export class Workspace extends DurableObject<Env> {
                 result.revokedSessionId !== null
                   ? [{ kind: "session", sessionId: result.revokedSessionId }]
                   : undefined,
+              publishRealtime: result.usedRecoveryCode
+                ? [{ kind: "two-factor.updated", userId: input.userId }]
+                : undefined,
               maintenance: "ensure_alarm",
             }
+          : PRUNE_RATE_LIMIT_BUCKETS,
+    );
+  }
+
+  /** Whether two-factor sign-in is on, and what the acting session should tell the Member. */
+  async readTwoFactorState(input: SessionOwner): Promise<TwoFactorState> {
+    return this.runner.run((sql, nowMs) => readTwoFactorStateInTransaction(sql, input, nowMs));
+  }
+
+  /** Counts one password guess and reads what the Worker needs to check it and a code. */
+  async beginTwoFactorChange(input: SessionOwner): Promise<BeginTwoFactorChangeResult> {
+    return this.runner.run(
+      (sql, nowMs) =>
+        beginTwoFactorChangeInTransaction(
+          sql,
+          { ...input, ...resolveRateLimit(this.env, "passwordChange") },
+          nowMs,
+        ),
+      () => PRUNE_RATE_LIMIT_BUCKETS,
+    );
+  }
+
+  /** Keeps a new authenticator key until a code from the same session confirms it. */
+  async startTwoFactor(
+    input: VerifiedPasswordInput & { secret: string },
+  ): Promise<StartTwoFactorResult> {
+    return this.runner.run((sql, nowMs) => startTwoFactorInTransaction(sql, input, nowMs));
+  }
+
+  /** Counts one try at confirming the new key and reads it. */
+  async beginTwoFactorConfirm(input: SessionOwner): Promise<BeginTwoFactorConfirmResult> {
+    return this.runner.run(
+      (sql, nowMs) =>
+        beginTwoFactorConfirmInTransaction(
+          sql,
+          input,
+          resolveRateLimit(this.env, "twoFactorCode"),
+          nowMs,
+        ),
+      () => PRUNE_RATE_LIMIT_BUCKETS,
+    );
+  }
+
+  /** Turns two-factor sign-in on and tells the Member's other devices. */
+  async confirmTwoFactor(input: ConfirmTwoFactorInput): Promise<ConfirmTwoFactorResult> {
+    return this.runner.run(
+      (sql, nowMs) => confirmTwoFactorInTransaction(sql, input, nowMs),
+      (result) =>
+        result.status === "turned_on"
+          ? { publishRealtime: [{ kind: "two-factor.updated", userId: input.userId }] }
           : undefined,
+    );
+  }
+
+  /** Turns two-factor sign-in off and tells the Member's other devices. */
+  async turnOffTwoFactor(
+    input: VerifiedPasswordInput & { proof: SecondStepProof | null },
+  ): Promise<TurnOffTwoFactorResult> {
+    return this.runner.run(
+      (sql, nowMs) =>
+        turnOffTwoFactorInTransaction(
+          sql,
+          input,
+          resolveRateLimit(this.env, "twoFactorCode"),
+          nowMs,
+        ),
+      (result) => ({
+        publishRealtime:
+          result.status === "turned_off"
+            ? [{ kind: "two-factor.updated", userId: input.userId }]
+            : undefined,
+        maintenance: "ensure_alarm",
+      }),
+    );
+  }
+
+  /** The acting session has shown its notices up to `lastSeenId`. */
+  async dismissTwoFactorNotices(
+    input: SessionOwner & { lastSeenId: number },
+  ): Promise<{ status: "dismissed" } | RateLimited> {
+    return this.runner.run(
+      (sql, nowMs) =>
+        this.limited(sql, "profileUpdate", input.userId, nowMs, () =>
+          dismissTwoFactorNoticesInTransaction(sql, input),
+        ),
+      () => PRUNE_RATE_LIMIT_BUCKETS,
     );
   }
 

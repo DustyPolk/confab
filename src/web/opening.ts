@@ -5,7 +5,7 @@
 import type { OpenedConfab, OpeningResponse } from "../shared/api";
 import { formatSequenceCursor } from "../shared/messages";
 import { isConversationRoute, parseAppRoute } from "../shared/routes";
-import { requestJsonNow } from "./api";
+import { requestJsonNow, TWO_FACTOR_PATH } from "./api";
 import { dropOpeningAnswers, keepOpeningAnswer } from "./opening-answers";
 
 /** An address in Confab: its path and query string. */
@@ -34,6 +34,7 @@ export function applyOpening({ pathname, search }: OpeningAddress, opened: Opene
   dropOpeningAnswers();
   keepOpeningAnswer("/api/conversations", opened.conversations);
   keepOpeningAnswer("/api/auth/me/admin-reset", { reset: opened.session.adminReset ?? null });
+  keepOpeningAnswer(TWO_FACTOR_PATH, opened.twoFactor);
   if (opened.channels !== null) {
     keepOpeningAnswer("/api/channels", opened.channels);
   }

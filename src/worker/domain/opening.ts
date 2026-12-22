@@ -18,6 +18,7 @@ import { readAdminResetNotice } from "./password-resets";
 import { listConversationPins } from "./pins";
 import type { DomainSqlStorage } from "./sql-storage";
 import { getThread } from "./threads";
+import { readTwoFactorState } from "./two-factor";
 
 export interface OpenConfabInput {
   /** Null when the visitor brought no session token. */
@@ -93,6 +94,7 @@ export function openConfab(
   const opened: OpenConfabResult = {
     session,
     adminReset: readAdminResetNotice(sql, actingUserId, nowMs),
+    twoFactor: readTwoFactorState(sql, { userId: actingUserId, sessionId: session.sessionId }, nowMs),
     conversations: { conversations },
     channels: null,
     conversation: null,

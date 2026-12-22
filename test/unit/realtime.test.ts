@@ -30,6 +30,7 @@ import {
   buildMessageUpdatedEvent,
   buildChannelMembersUpdatedEvent,
   buildAdminResetUpdatedEvent,
+  buildTwoFactorUpdatedEvent,
   buildNotificationPreferenceUpdatedEvent,
   buildPresenceSnapshotEvent,
   buildPresenceUpdatedEvent,
@@ -1302,6 +1303,15 @@ describe("user.updated events", () => {
         JSON.stringify(payload),
       ).toBeNull();
     }
+  });
+
+  it("parses two-factor.updated events, which say nothing more", () => {
+    const event = buildTwoFactorUpdatedEvent();
+    expect(parseRealtimeEvent(JSON.parse(JSON.stringify(event)))).toEqual({
+      type: "two-factor.updated",
+      payload: {},
+    });
+    expect(parseRealtimeEvent({ type: "two-factor.updated", payload: { on: true } })).toBeNull();
   });
 
   it("builds and parses admin-reset.updated events and rejects malformed payloads", () => {

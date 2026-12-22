@@ -83,6 +83,10 @@ export const WRITE_ROUTES: Readonly<Record<string, WriteRoute>> = {
   "POST /api/auth/me/password": {
     json: { currentPassword: "not-the-password", newPassword: password },
   },
+  "POST /api/auth/me/two-factor": { json: { password: "not-the-password" } },
+  "POST /api/auth/me/two-factor/confirm": { json: { code: "000000" } },
+  "POST /api/auth/me/two-factor/off": { json: { password: "not-the-password", code: "000000" } },
+  "POST /api/auth/me/two-factor/notices": { json: { lastSeenId: 1 } },
   "PUT /api/auth/me/avatar": {
     file: { bytes: new Uint8Array([1]), headers: { "content-type": "image/png" } },
   },

@@ -274,7 +274,7 @@ describe("validateSignInInput", () => {
       }),
     ).toEqual({
       ok: true,
-      values: { email: "admin@example.test", password: "  correct horse battery  " },
+      values: { email: "admin@example.test", password: "  correct horse battery  ", code: null },
     });
   });
 
@@ -297,12 +297,26 @@ describe("validateSignInInput", () => {
     }
   });
 
+  it("takes the second step's code when there is one, and refuses one that can't be right", () => {
+    const credentials = { email: "admin@example.test", password: "short" };
+    expect(validateSignInInput({ ...credentials, code: "123 456" })).toMatchObject({
+      ok: true,
+      values: { code: { kind: "app" } },
+    });
+    for (const code of ["12345", "", 123456]) {
+      expect(validateSignInInput({ ...credentials, code })).toMatchObject({
+        ok: false,
+        fields: { code: expect.any(String) },
+      });
+    }
+  });
+
   it("does not apply account-creation password length rules to sign-in", () => {
     // A wrong short password is still a credential attempt, not a validation
     // error: the server must answer with the same generic failure.
     expect(validateSignInInput({ email: "admin@example.test", password: "short" })).toEqual({
       ok: true,
-      values: { email: "admin@example.test", password: "short" },
+      values: { email: "admin@example.test", password: "short", code: null },
     });
   });
 

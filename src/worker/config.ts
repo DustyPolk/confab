@@ -142,6 +142,15 @@ export interface ConfigEnv extends MailEnv {
   PASSWORD_CHANGE_RATE_LIMIT_MAX?: string;
   /** Password-change throttling: window length in seconds (positive integer). */
   PASSWORD_CHANGE_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** Authenticator code throttling: maximum guesses per window, per User (positive integer). */
+  TWO_FACTOR_CODE_RATE_LIMIT_MAX?: string;
+  /** Authenticator code throttling: window length in seconds (positive integer). */
+  TWO_FACTOR_CODE_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /**
+   * The Handle of a Member whose two-factor sign-in the next start turns off,
+   * once. See `applyOperatorTurnOff`.
+   */
+  TURN_OFF_TWO_FACTOR_FOR?: string;
   /** Invite inspection throttling: maximum attempts per window, per client IP (positive integer). */
   INVITE_INSPECT_RATE_LIMIT_MAX?: string;
   /** Invite inspection throttling: window length in seconds (positive integer). */
@@ -373,6 +382,16 @@ export const RATE_LIMIT_POLICIES = {
     windowEnvVar: "PASSWORD_CHANGE_RATE_LIMIT_WINDOW_SECONDS",
     defaultMaxAttempts: 10,
     defaultWindowSeconds: 900,
+    partition: "user",
+    resetOnSuccess: true,
+  },
+  // Each guess has about 3 chances in a million, so 10 an hour make a break-in
+  // unlikely for months, for someone who already has the password.
+  twoFactorCode: {
+    maxEnvVar: "TWO_FACTOR_CODE_RATE_LIMIT_MAX",
+    windowEnvVar: "TWO_FACTOR_CODE_RATE_LIMIT_WINDOW_SECONDS",
+    defaultMaxAttempts: 10,
+    defaultWindowSeconds: 3600,
     partition: "user",
     resetOnSuccess: true,
   },
@@ -1027,6 +1046,11 @@ export function resolveAvatarPendingMaxCount(env: ConfigEnv): number {
 export function resolveBackupStatusTokenHash(env: ConfigEnv): string | null {
   const raw = env.BACKUP_STATUS_TOKEN_SHA256?.trim().toLowerCase() ?? "";
   return /^[0-9a-f]{64}$/.test(raw) ? raw : null;
+}
+
+/** The Handle in the operator's `TURN_OFF_TWO_FACTOR_FOR`, typed with or without its @, or null when unset. */
+export function resolveTurnOffTwoFactorHandle(env: ConfigEnv): string | null {
+  return env.TURN_OFF_TWO_FACTOR_FOR?.trim().replace(/^@/, "").toLowerCase() || null;
 }
 
 /** Whether the status token setting holds something that is not a SHA-256 in hex. */

@@ -52,6 +52,14 @@ import type {
   UpdateWorkspaceResponse,
   UploadAttachmentResponse,
 } from "../shared/api";
+import type {
+  ConfirmTwoFactorResponse,
+  DismissTwoFactorNoticesResponse,
+  SecondStepCode,
+  StartTwoFactorResponse,
+  TurnOffTwoFactorResponse,
+  TwoFactorState,
+} from "../shared/two-factor";
 import {
   ATTACHMENT_FILENAME_HEADER,
   ATTACHMENT_UPLOAD_PATH,
@@ -173,13 +181,47 @@ export function submitSetup(values: SetupFormValues): Promise<AuthSessionRespons
 
 /** POST /api/auth/login — signs in with email and password and starts a fresh session. */
 export function signIn(
-  values: SignInFormValues,
+  values: SignInFormValues & { code: SecondStepCode | null },
   options: { keepsDeviceCopy: boolean },
 ): Promise<AuthSessionResponse> {
   return requestJson<AuthSessionResponse>("/api/auth/login", {
     method: "POST",
-    body: JSON.stringify({ ...values, ...options }),
+    body: JSON.stringify({ ...values, code: values.code?.code, ...options }),
   });
+}
+
+/** Also where the opening answer leaves the state it brings along. */
+export const TWO_FACTOR_PATH = "/api/auth/me/two-factor";
+
+/** GET — whether two-factor sign-in is on, and what this device should tell the Member. */
+export function fetchTwoFactorState(signal?: AbortSignal): Promise<TwoFactorState> {
+  return requestJson<TwoFactorState>(TWO_FACTOR_PATH, { method: "GET", signal });
+}
+
+function postTwoFactor<T>(step: string, body: unknown): Promise<T> {
+  return requestJson<T>(`${TWO_FACTOR_PATH}${step}`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+/** Checks the password and gets a new key for the authenticator app. Turns nothing on yet. */
+export function startTwoFactor(password: string): Promise<StartTwoFactorResponse> {
+  return postTwoFactor("", { password });
+}
+
+/** Turns two-factor sign-in on. The recovery codes in the answer can't be asked for again. */
+export function confirmTwoFactor(code: string): Promise<ConfirmTwoFactorResponse> {
+  return postTwoFactor("/confirm", { code });
+}
+
+export function turnOffTwoFactor(password: string, code: string): Promise<TurnOffTwoFactorResponse> {
+  return postTwoFactor("/off", { password, code });
+}
+
+/** This device has shown the notices up to `lastSeenId`. */
+export function dismissTwoFactorNotices(lastSeenId: number): Promise<DismissTwoFactorNoticesResponse> {
+  return postTwoFactor("/notices", { lastSeenId });
 }
 
 /**

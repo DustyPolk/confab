@@ -26,6 +26,13 @@ import {
 } from "./rate-limit";
 import { queryInBatches } from "./sql-batch";
 import type { DomainSqlStorage } from "./sql-storage";
+import {
+  addTwoFactorNotice,
+  moveTwoFactorNotices,
+  passSecondStep,
+  readTwoFactorSecret,
+  type SecondStepProof,
+} from "./two-factor";
 
 export interface SessionIdentity {
   user: {
@@ -466,6 +473,8 @@ export interface SignInCandidate {
   userId: string;
   passwordHash: string;
   membershipStatus: MembershipStatus;
+  /** The key to check an authenticator code against, or null while two-factor sign-in is off. */
+  twoFactorSecret: string | null;
 }
 
 export interface BeginSignInInput {
@@ -548,6 +557,7 @@ export function beginSignIn(
       userId: row.user_id,
       passwordHash: row.password_hash,
       membershipStatus: row.status === "active" ? "active" : "deactivated",
+      twoFactorSecret: readTwoFactorSecret(sql, row.user_id),
     },
   };
 }
@@ -569,6 +579,8 @@ export interface CompleteSignInInput {
   /** Browser and system names for the Member's list of signed-in devices. */
   device: SessionDevice;
   keepsDeviceCopy?: boolean;
+  /** What the Worker found out about the code of the second step, or null without one. */
+  secondStep: SecondStepProof | null;
 }
 
 export type CompleteSignInResult =
@@ -577,18 +589,24 @@ export type CompleteSignInResult =
       identity: SessionIdentity;
       /** Session rotated out by presenting an existing cookie, or null. */
       revokedSessionId: string | null;
+      /** The Member's other sessions have something new to show. */
+      usedRecoveryCode: boolean;
     }
-  | { status: "invalid" };
+  | { status: "invalid" }
+  | { status: "two_factor_required" }
+  | { status: "two_factor_wrong_code" }
+  | { status: "rate_limited"; retryAfterSeconds: number };
 
 /**
  * Atomically re-checks that the User is still active with the verified
- * password hash, rotates out any previously presented session, creates a fresh
+ * password hash, uses up the second step when two-factor sign-in is on, rotates out any previously presented session, creates a fresh
  * server-side session, and clears the sign-in throttling window after the
  * successful credential check.
  */
 export function completeSignIn(
   sql: DomainSqlStorage,
   input: CompleteSignInInput,
+  twoFactorRateLimit: RateLimitConfig,
   nowMs: number = Date.now(),
 ): CompleteSignInResult {
   const rows = sql
@@ -607,6 +625,18 @@ export function completeSignIn(
   const identity = readUserIdentity(sql, input.userId);
   if (identity === null) {
     return { status: "invalid" };
+  }
+  const second = passSecondStep(sql, input.userId, input.secondStep, twoFactorRateLimit, nowMs);
+  switch (second.status) {
+    case "missing":
+      return { status: "two_factor_required" };
+    case "wrong":
+      return { status: "two_factor_wrong_code" };
+    case "rate_limited":
+      return second;
+    case "not_on":
+    case "passed":
+      break;
   }
 
   const now = new Date(nowMs).toISOString();
@@ -636,6 +666,14 @@ export function completeSignIn(
     },
     nowMs,
   );
+  const usedRecoveryCode = second.status === "passed" && second.by === "recovery";
+  if (usedRecoveryCode) {
+    addTwoFactorNotice(
+      sql,
+      { userId: input.userId, kind: "recovery_code_used", sessionId: input.sessionId },
+      nowMs,
+    );
+  }
   // Successful sign-in resets only this `(clientIp, email)` targeted bucket
   // (driven by `RATE_LIMIT_POLICIES.signIn.resetOnSuccess`), never clearing
   // another IP's targeted bucket, another User's bucket, the IP-wide spraying
@@ -646,7 +684,7 @@ export function completeSignIn(
     signInRateLimitBucket(input.clientIp, identity.user.email),
   );
 
-  return { status: "created", identity, revokedSessionId };
+  return { status: "created", identity, revokedSessionId, usedRecoveryCode };
 }
 
 /**
@@ -976,6 +1014,7 @@ export function completePasswordChange(
     },
     nowMs,
   );
+  moveTwoFactorNotices(sql, { fromSessionId: input.sessionId, toSessionId: input.newSessionId });
   // The device keeps its notifications across the rotation.
   sql.exec(
     "UPDATE push_subscriptions SET session_id = ? WHERE session_id = ?",
