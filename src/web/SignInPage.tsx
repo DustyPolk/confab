@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 
-import type { AuthSessionResponse } from "../shared/api";
 import {
   validateSignInInput,
   type SignInFieldErrors,
@@ -10,7 +9,7 @@ import { ApiRequestError, signIn } from "./api";
 import { FORGOT_PASSWORD_PATH, handleSpaLinkClick } from "./router";
 
 interface SignInPageProps {
-  onAuthenticated: (session: AuthSessionResponse) => void;
+  onAuthenticated: () => void;
   /** Whether this deployment can email a reset link. Decides which password help the page shows. */
   emailEnabled: boolean;
   onNavigate: (path: string) => void;
@@ -93,8 +92,8 @@ export function SignInPage({
     setFieldErrors({});
     setFormError(null);
     try {
-      const session = await signIn(validation.values);
-      onAuthenticated(session);
+      await signIn(validation.values);
+      onAuthenticated();
     } catch (error) {
       if (error instanceof ApiRequestError) {
         if (error.fields !== undefined && Object.keys(error.fields).length > 0) {

@@ -11,13 +11,16 @@ import {
 
 import type { AuthSessionResponse } from "../shared/api";
 import {
+  OPENED_QUERY_PARAM,
   REALTIME_CLOSE_CODES,
+  REALTIME_PATH,
   buildRealtimeUrl,
   computeReconnectDelay,
   parseRealtimeEventJson,
   type RealtimeEvent,
 } from "../shared/realtime";
 import { createBrowserWebTransport, fetchSession } from "./api";
+import { dropOpeningAnswers } from "./opening-answers";
 import type {
   RealtimeConnectionStatus,
   WebRealtimePort,
@@ -71,6 +74,8 @@ export function useWebTransport(): WebTransportPort {
 }
 
 export interface RealtimeProviderProps {
+  /** The mark of the answer that opened Confab. */
+  openedMark: string;
   /** Called with the refreshed session after a reconnect (rolling cookie renewed). */
   onSessionRefreshed: (session: AuthSessionResponse) => void;
   /** Called when the session is revoked, the Membership is deactivated, or re-auth fails. */
@@ -103,11 +108,15 @@ function detachSocket(ws: WebSocket): void {
  *   `GET /api/auth/me` (rolling the session cookie), updates the session, and
  *   increments `reconnectCount` so the shell re-fetches Conversation summaries
  *   and the active timeline re-fetches its history (later Threads/Mentions too).
+ * - The first connection hands back the mark of the opening answer. When the
+ *   server says that something may have changed since (`opening.outdated`),
+ *   the provider refreshes as after a reconnect, so nothing in between is missed.
  * - A prompt `session.revoked` notice triggers the same auth re-check without
  *   waiting for the WebSocket close handshake to finish.
  * - Unmounting or signing out closes the socket cleanly and cancels all timers.
  */
 export function RealtimeProvider({
+  openedMark,
   onSessionRefreshed,
   onSignedOut,
   children,
@@ -118,6 +127,7 @@ export function RealtimeProvider({
   const reconnectListenersRef = useRef<Set<() => void>>(new Set());
   const callbacksRef = useRef({ onSessionRefreshed, onSignedOut });
   callbacksRef.current = { onSessionRefreshed, onSignedOut };
+  const openedMarkRef = useRef(openedMark);
 
   const subscribe = useCallback((listener: (event: RealtimeEvent) => void): (() => void) => {
     listenersRef.current.add(listener);
@@ -206,6 +216,7 @@ export function RealtimeProvider({
         }
         // Even if the auth re-check failed transiently, re-fetching state lets
         // the shell/timeline surface a 401 or recover.
+        dropOpeningAnswers();
         for (const listener of [...reconnectListenersRef.current]) {
           try {
             listener();
@@ -238,7 +249,11 @@ export function RealtimeProvider({
       }
       let ws: WebSocket;
       try {
-        ws = new WebSocket(buildRealtimeUrl(window.location));
+        // Later connections refresh whatever is on screen, so only the first needs the mark.
+        const path = openedBefore
+          ? REALTIME_PATH
+          : `${REALTIME_PATH}?${OPENED_QUERY_PARAM}=${encodeURIComponent(openedMarkRef.current)}`;
+        ws = new WebSocket(buildRealtimeUrl(window.location, path));
       } catch {
         scheduleReconnect();
         return;
@@ -285,6 +300,14 @@ export function RealtimeProvider({
         }
         if (parsed.type === "session.revoked") {
           void checkAfterRevocation();
+        }
+        if (parsed.type === "opening.outdated") {
+          void refreshAfterReconnect();
+          return;
+        }
+        // Who is online changes none of what the opening answer holds.
+        if (parsed.type !== "presence.snapshot" && parsed.type !== "presence.updated") {
+          dropOpeningAnswers();
         }
         dispatch(parsed);
       };

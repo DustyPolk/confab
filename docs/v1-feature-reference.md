@@ -78,6 +78,7 @@ are ever sent.
 
 | Method and path | Access | Behavior |
 | --- | --- | --- |
+| `GET /api/opening?at=<address>` | Public | Everything the web app needs to open, in one answer. Always `200` with `setupRequired`, `emailEnabled`, and `opened`. `opened` is `null` without an active session. Otherwise it holds `session` (as `GET /api/auth/me`), `conversations` (as `GET /api/conversations`), and `mark` for the first WebSocket. When `at` is the address of a Channel or DM (path and query string), `channels` holds `GET /api/channels` (Channels only), and `conversation` holds its `id`, newest or `?message=` page of `messages`, `members` (for a DM, `GET /api/members`), `pins`, and the `?thread=` Thread. Each part has the body and the access rules of the route it saves a request to, read in one transaction. `conversation` is `null` for one the caller is not in, exactly as for one that does not exist. Refreshes the rolling session cookie. |
 | `GET /api/setup` | Public | Reports `{ "setupRequired": boolean, "emailEnabled": boolean }`; `emailEnabled` is the one fact the sign-in page needs to offer "Forgot password?". Reveals no token, mail setting, or Workspace/user data. |
 | `POST /api/setup` | Public while unconfigured | Requires a same-origin `Origin`; is throttled; accepts `setupToken`, `workspaceName`, `email`, `handle`, `displayName`, `password`; creates the Workspace, Admin, session, and `#general` atomically; returns `201` with the session state and `Set-Cookie`. |
 | `POST /api/auth/login` | Public | Requires a same-origin `Origin`; is throttled; accepts `email` and `password`; verifies the password for an active Membership and starts a fresh session; returns the session state with `Set-Cookie`. Wrong password, unknown email, and deactivated Membership all return the same generic `401 invalid_credentials` with no cookie. |
@@ -1596,6 +1597,13 @@ replay log and mutations remain HTTP-only.
   revocation read identity back from the tags. Client frames are ignored (server-push only; a
   malformed or injected frame cannot mutate state or echo events), mutations remain HTTP, and the
   server sends no replay of past events on connect or reconnect.
+- **Nothing is missed on opening:** a tab's first WebSocket hands back the `mark` of its
+  `GET /api/opening` answer (`/ws?opened=<mark>`). If anything was announced to that Member since,
+  or the server can't tell (it restarted, or the mark is too old), the first frame is
+  `opening.outdated` with an empty payload, and the web app refreshes as after a reconnect. The DO
+  checks this right after it accepts the socket, so each change is either found there or
+  delivered live. It keeps the recent announcements in memory only (`src/worker/realtime/recent-changes.ts`),
+  and a mark says nothing about activity the Member can't see. A connection without a mark gets no such frame.
 - **Event envelope:** every frame is JSON `{ "type": "<event type>", "payload": { … } }`. The
   envelope is extensible: known types are `message.created`, `message.updated`, `message.deleted`,
   `reaction.updated`, `conversation.updated`, `channel-members.updated`, `read-state.updated`,
@@ -1981,7 +1989,7 @@ out of band. With email on, a Member can also request a link for themself from t
   exposes only reset metadata (never raw tokens, hashes, or URLs), with status derived from
   timestamps: `used` > `revoked` > `expired` > `pending`.
 - **Warning and cancelling:** while a link that an Admin made is pending, every signed-in device of the
-  Member shows who made it and when, from `GET /api/auth/me` when Confab opens,
+  Member shows who made it and when, from `GET /api/opening` when Confab opens,
   `GET /api/auth/me/admin-reset` after that, and the
   `admin-reset.updated` realtime event, which goes only to that Member's sockets. The Member can cancel
   the link there, and an Admin can on the Members screen.

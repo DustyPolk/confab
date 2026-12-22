@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
 
-import { fetchSession, fetchSetupStatus } from "./api";
 import { AppShell } from "./AppShell";
 import { ContextMenuProvider } from "./context-menu/ContextMenuProvider";
 import { ForgotPasswordPage } from "./ForgotPasswordPage";
 import { InvitePage } from "./InvitePage";
+import { applyOpening, requestOpening } from "./opening";
+import { dropOpeningAnswers } from "./opening-answers";
 import { ResetPage } from "./ResetPage";
 import {
   HOME_PATH,
@@ -26,7 +27,12 @@ type AppState =
   | { phase: "error"; message: string }
   | { phase: "setup" }
   | { phase: "unauthenticated" }
-  | { phase: "authenticated"; session: AuthSessionResponse };
+  | {
+      phase: "authenticated";
+      session: AuthSessionResponse;
+      /** The mark of the opening answer, for the first WebSocket. */
+      openedMark: string;
+    };
 
 const RESET_COMPLETE_NOTICE = "Your password has been updated. Sign in with your new password.";
 
@@ -100,7 +106,8 @@ function ErrorScreen({ message, onRetry }: { message: string; onRetry: () => voi
 }
 
 /**
- * Top-level SPA flow: resolves setup state, then the session, and routes to
+ * Top-level SPA flow: asks once for the setup state, the session, and what the
+ * first screen needs, and routes to
  * setup, the sign-in screen, the public invite and reset pages, or the
  * authenticated shell. No protected screen renders without an active session.
  * Public `/invite` and `/reset` are available before sign-in; `/reset` is also
@@ -115,7 +122,7 @@ export function App(): React.JSX.Element {
   const [state, setState] = useState<AppState>({ phase: "loading" });
   const [bootAttempt, setBootAttempt] = useState(0);
   const [signInNotice, setSignInNotice] = useState<string | null>(null);
-  // Whether "Forgot password?" is offered. Read from the public setup status at boot.
+  // Whether "Forgot password?" is offered. The opening answer says so.
   const [emailEnabled, setEmailEnabled] = useState(false);
 
   useEffect(() => {
@@ -124,20 +131,24 @@ export function App(): React.JSX.Element {
 
     async function boot(): Promise<void> {
       try {
-        const status = await fetchSetupStatus(controller.signal);
+        const { pathname, search } = window.location;
+        const address = { pathname, search };
+        const { setupRequired, emailEnabled, opened } = await requestOpening(
+          address,
+          controller.signal,
+        );
         if (controller.signal.aborted) {
           return;
         }
-        setEmailEnabled(status.emailEnabled);
-        if (status.setupRequired) {
+        setEmailEnabled(emailEnabled);
+        if (setupRequired) {
           setState({ phase: "setup" });
-          return;
+        } else if (opened === null) {
+          setState({ phase: "unauthenticated" });
+        } else {
+          applyOpening(address, opened);
+          setState({ phase: "authenticated", session: opened.session, openedMark: opened.mark });
         }
-        const session = await fetchSession(controller.signal);
-        if (controller.signal.aborted) {
-          return;
-        }
-        setState(session === null ? { phase: "unauthenticated" } : { phase: "authenticated", session });
       } catch (error) {
         if (controller.signal.aborted) {
           return;
@@ -156,16 +167,16 @@ export function App(): React.JSX.Element {
     };
   }, [bootAttempt]);
 
-  const handleAuthenticated = useCallback(
-    (session: AuthSessionResponse): void => {
-      setSignInNotice(null);
-      setState({ phase: "authenticated", session });
-      navigate(HOME_PATH, { replace: true });
-    },
-    [navigate],
-  );
+  // Signing in opens Confab like a reload does, so the first screen again needs one request.
+  const handleAuthenticated = useCallback((): void => {
+    setSignInNotice(null);
+    setState({ phase: "loading" });
+    navigate(HOME_PATH, { replace: true });
+    setBootAttempt((attempt) => attempt + 1);
+  }, [navigate]);
 
   const handleSignedOut = useCallback((): void => {
+    dropOpeningAnswers();
     setSignInNotice(null);
     setState({ phase: "unauthenticated" });
     navigate(SIGN_IN_PATH, { replace: true });
@@ -174,13 +185,16 @@ export function App(): React.JSX.Element {
   const handleResetComplete = useCallback((): void => {
     // All sessions for the reset User were revoked; send the User to sign-in
     // with the new password.
+    dropOpeningAnswers();
     setState({ phase: "unauthenticated" });
     setSignInNotice(RESET_COMPLETE_NOTICE);
     navigate(SIGN_IN_PATH, { replace: true });
   }, [navigate]);
 
   const handleSessionChange = useCallback((session: AuthSessionResponse): void => {
-    setState({ phase: "authenticated", session });
+    setState((current) =>
+      current.phase === "authenticated" ? { ...current, session } : current,
+    );
   }, []);
 
   const handleCurrentUserUpdated = useCallback((updated: MemberDirectoryEntry): void => {
@@ -198,7 +212,7 @@ export function App(): React.JSX.Element {
         return current;
       }
       return {
-        phase: "authenticated",
+        ...current,
         session: {
           ...current.session,
           user: {
@@ -310,6 +324,7 @@ export function App(): React.JSX.Element {
   // the WebSocket cleanly.
   return (
     <RealtimeProvider
+      openedMark={state.openedMark}
       onSessionRefreshed={handleSessionChange}
       onSignedOut={handleSignedOut}
     >

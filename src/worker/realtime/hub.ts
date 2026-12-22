@@ -14,7 +14,8 @@
  * state once per publish rather than once per User, and delivers both
  * Conversation/Message frames and affected-User `read-state.updated` frames
  * in a single snapshot pass. Events are best-effort after commit with no
- * replay log; reconnecting clients re-fetch authoritative state over HTTP.
+ * replay log; reconnecting clients re-fetch authoritative state over HTTP, and
+ * so does a first connection that is told `opening.outdated`.
  */
 import type {
   AdminResetNotice,
@@ -37,6 +38,7 @@ import {
   buildMessageUpdatedEvent,
   buildAdminResetUpdatedEvent,
   buildNotificationPreferenceUpdatedEvent,
+  buildOpeningOutdatedEvent,
   buildPinUpdatedEvent,
   buildPresenceSnapshotEvent,
   buildPresenceUpdatedEvent,
@@ -45,6 +47,7 @@ import {
   buildSessionRevokedEvent,
   buildThreadReadStateUpdatedEvent,
   buildUserUpdatedEvent,
+  OPENED_QUERY_PARAM,
   type ChannelContentEvent,
   type PinUpdatedPayload,
   type RealtimeRevocationReason,
@@ -58,6 +61,7 @@ import {
   resolveRateLimit,
 } from "../config";
 import { authenticateRealtimeUpgrade } from "../domain/auth";
+import { checkConversationAccess } from "../domain/conversation-access";
 import { buildConversationSummaryForUser } from "../domain/conversations";
 import { readMessageViews } from "../domain/messages";
 import { readConversationReadStates, readThreadReadStates } from "../domain/read-state";
@@ -79,6 +83,7 @@ import {
   type SocketCandidate,
   type SocketIdentity,
 } from "./delivery";
+import { createRecentChanges, type RecentChanges } from "./recent-changes";
 import { validateRealtimeUpgradeRequest } from "./upgrade";
 
 const SOCKET_USER_TAG_PREFIX = "user:";
@@ -93,6 +98,18 @@ const SESSION_ROTATED_CLOSE_REASON = "session_rotated";
  * Holds weak references only (zero timers, zero SQLite state, zero leaks).
  */
 const notifiedDisconnectedSockets = new WeakSet<WebSocket>();
+
+const recentChangesByWorkspace = new WeakMap<DurableObjectState, RecentChanges>();
+
+/** What this Workspace announced lately (see `recent-changes.ts`). */
+export function recentChangesOf(state: DurableObjectState): RecentChanges {
+  let changes = recentChangesByWorkspace.get(state);
+  if (changes === undefined) {
+    changes = createRecentChanges();
+    recentChangesByWorkspace.set(state, changes);
+  }
+  return changes;
+}
 
 type SocketEntry = SocketCandidate<WebSocket>;
 
@@ -411,12 +428,14 @@ function listAudienceSockets(
  * SQLite `transactionSync` (see `planDeliveries`), then sends the resulting
  * frames and revocation closes. A revoked socket's User who has no socket left
  * is announced offline to the whole Workspace, as Presence is Workspace-wide.
+ * The announcement is remembered for Members whose first socket is on its way.
  */
 function deliverToAudience(
   state: DurableObjectState,
   audience: Audience,
   prepare: (ctx: DeliveryContext<SqlStorage>) => PayloadBuilder,
 ): void {
+  recentChangesOf(state).record(audience);
   const plan = state.storage.transactionSync(() => {
     const access: ConversationAccessCache = new Map();
     const sockets = listAudienceSockets(state, audience, access);
@@ -465,7 +484,7 @@ export async function acceptRealtimeUpgrade(
   env: Env,
   request: Request,
 ): Promise<RealtimeUpgradeOutcome> {
-  const { pathname } = new URL(request.url);
+  const { pathname, searchParams } = new URL(request.url);
   if (pathname !== "/ws") {
     return { response: errorResponse(404, "not_found", "Not found"), stateChanged: false };
   }
@@ -576,7 +595,22 @@ export async function acceptRealtimeUpgrade(
       sessionId: session.sessionId,
     }),
   );
-  publishPresenceOnConnect(state, pair[1], session.identity.user.id);
+  // Checked with the socket already accepted and nothing awaited in between, so
+  // each change is either found here or announced on the socket.
+  const mark = searchParams.get(OPENED_QUERY_PARAM);
+  const userId = session.identity.user.id;
+  if (
+    mark !== null &&
+    recentChangesOf(state).mayHaveChanged(
+      mark,
+      userId,
+      (conversationId) =>
+        checkConversationAccess(state.storage.sql, conversationId, userId).status === "allowed",
+    )
+  ) {
+    pair[1].send(JSON.stringify(buildOpeningOutdatedEvent()));
+  }
+  publishPresenceOnConnect(state, pair[1], userId);
   const headers = session.rolled
     ? {
         "set-cookie": buildSessionCookie(

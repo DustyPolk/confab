@@ -664,6 +664,41 @@ export interface SetupStatusResponse {
   emailEnabled: boolean;
 }
 
+/**
+ * Response of GET /api/opening: everything the first screen needs, so that
+ * opening Confab waits for one answer. Each part is the whole body of the route
+ * it saves a request to, under that route's access rules.
+ */
+export interface OpeningResponse extends SetupStatusResponse {
+  /** Null for anyone without an active session. */
+  opened: OpenedConfab | null;
+}
+
+export interface OpenedConfab {
+  /**
+   * The moment of this answer, for the server only. The first WebSocket hands it
+   * back (`/ws?opened=`), and learns whether anything changed in between.
+   */
+  mark: string;
+  session: AuthSessionResponse;
+  conversations: ConversationListResponse;
+  /** Null unless the address is a Channel's. */
+  channels: ChannelDirectoryResponse | null;
+  /** The addressed Conversation; null when there is none that the Member is in. */
+  conversation: OpenedConversation | null;
+}
+
+export interface OpenedConversation {
+  id: string;
+  /** Null when the address shows the Channel's Projects, Whiteboards, or Notes instead. */
+  messages: MessageListResponse | null;
+  /** The Channel's members, or for a DM the Workspace's: whom its composer may suggest comes from there. */
+  members: ChannelMemberListResponse | MemberDirectoryResponse;
+  pins: ConversationPinsResponse;
+  /** The addressed Thread; null when there is none. */
+  thread: ThreadResponse | null;
+}
+
 /** Response of POST /api/password-resets/request, identical for every address and every outcome. */
 export interface PasswordResetRequestResponse {
   accepted: true;

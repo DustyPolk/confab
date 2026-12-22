@@ -61,6 +61,7 @@ import {
   handleMessageReactionAdd,
   handleMessageReactionRemove,
 } from "./routes/messages";
+import { handleOpening } from "./routes/opening";
 import { handlePasswordResetRequest } from "./routes/password-reset-request";
 import { BACKUP_STATUS_POST_PATH, handleAdminBackupStatus, handleBackupStatusPost } from "./routes/backup-status";
 import {
@@ -117,6 +118,9 @@ import { handleSpaAsset, handleStaticAsset } from "./static-assets";
 export const API_ROUTES = defineRoutes<Env, ExecutionContext, AuthContext>((r) => [
   // Deployment health
   r.public("GET", "/api/health", handleHealth),
+
+  // Opening Confab
+  r.public("GET", "/api/opening", handleOpening),
 
   // Setup, Workspace & Members
   r.public("GET", "/api/setup", handleSetupStatus),

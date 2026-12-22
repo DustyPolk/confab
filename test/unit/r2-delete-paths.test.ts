@@ -64,6 +64,7 @@ describe("deleting R2 objects", () => {
     // `.delete(` is also how a Map or Set removes an entry; those files are listed with their counts.
     expect(Object.fromEntries(filesMatching(/\.delete\s*\(/g)), HOW_TO_FIX).toEqual({
       "mail/send-gate.ts": 2,
+      "realtime/recent-changes.ts": 2,
       "storage/attachments.ts": 1,
     });
     const storage = sources.get("storage/attachments.ts")!;

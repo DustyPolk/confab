@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 
-import type { AuthSessionResponse } from "../shared/api";
 import {
   validateInviteAcceptInput,
   type InviteAcceptFieldErrors,
@@ -10,7 +9,7 @@ import { SIGN_IN_PATH } from "./router";
 import { useFragmentTokenInspection } from "./use-fragment-token-inspection";
 
 interface InvitePageProps {
-  onAuthenticated: (session: AuthSessionResponse) => void;
+  onAuthenticated: () => void;
 }
 
 type FormField = "handle" | "displayName" | "password";
@@ -141,8 +140,8 @@ export function InvitePage({ onAuthenticated }: InvitePageProps): React.JSX.Elem
     setFieldErrors({});
     setFormError(null);
     try {
-      const session = await acceptInvite(validation.values);
-      onAuthenticated(session);
+      await acceptInvite(validation.values);
+      onAuthenticated();
     } catch (error) {
       if (error instanceof ApiRequestError) {
         if (error.code === "invite_unavailable" || error.status === 404) {

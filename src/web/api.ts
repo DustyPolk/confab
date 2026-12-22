@@ -43,7 +43,6 @@ import type {
   SendDirectMessageResponse,
   SendReplyResponse,
   SendTestEmailResponse,
-  SetupStatusResponse,
   SignedInDevicesResponse,
   ThreadResponse,
   ThreadReadResponse,
@@ -68,6 +67,7 @@ import type {
   SignInFormValues,
 } from "../shared/validation";
 
+import { takeOpeningAnswer } from "./opening-answers";
 import {
   ApiRequestError,
   type FetchMessagesTransportOptions,
@@ -103,6 +103,10 @@ function errorFromResponseText(status: number, text: string): ApiRequestError {
 
 /** Same-origin JSON request. Throws `ApiRequestError` for every failure. */
 export async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const answer = init.method === "GET" ? takeOpeningAnswer(path) : undefined;
+  if (answer !== undefined) {
+    return answer as T;
+  }
   const headers = new Headers(init.headers);
   headers.set("Accept", "application/json");
   if (init.body !== undefined && !headers.has("content-type")) {
@@ -142,11 +146,6 @@ export async function requestJson<T>(path: string, init: RequestInit = {}): Prom
     );
   }
   return payload as T;
-}
-
-/** GET /api/setup — whether first-run setup is still required. */
-export function fetchSetupStatus(signal?: AbortSignal): Promise<SetupStatusResponse> {
-  return requestJson<SetupStatusResponse>("/api/setup", { method: "GET", signal });
 }
 
 /** POST /api/setup — completes first-run setup and signs the first Admin in. */

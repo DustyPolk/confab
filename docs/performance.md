@@ -27,7 +27,8 @@ A sent Message already shows in the very next frame, and the rest of the time is
 
 **Where the time goes today**
 
-- Reopening takes four steps that wait for each other: setup status, session, Conversations, Messages.
+- Reopening waits for one answer, `GET /api/opening`. The times above are from before that, when it
+  took four steps that waited for each other.
 - Switching forgets the Conversation you left. Coming back requests the Messages again, along with
   every Channel, the member list, and the Pins.
 - On the slow phone about 100 ms of a 423 ms switch is the network. The rest appears to be rendering,
@@ -51,7 +52,7 @@ limit is lowered with it.
 
 | Journey | Requests | Steps |
 | --- | --- | --- |
-| Reopen Confab until Messages show | 8 | 4 |
+| Reopen Confab until Messages show | 2 | 1 |
 | Switch to a Conversation opened before | 5 | 1 |
 
 Times vary from run to run and from machine to machine, so each has an allowance on top of its limit.
