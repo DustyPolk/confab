@@ -106,13 +106,13 @@ fresh first-run state. For a real deployment on a server with HTTPS, see
 
 | Component | Version |
 | --- | --- |
-| workerd | `1.20261214.1` (npm binary for tests, `cloudflare/workerd` image in production) |
+| workerd | `1.20261217.1` (npm binary for tests, `cloudflare/workerd` image in production) |
 | Caddy | `2.11.9` (production ingress; certificate/ACME state is reissuable and excluded from backups) |
 | Node | `26.12.1` Debian trixie slim in containers; host Node 26+ for build/tests |
 | pnpm | `12.29.0` (`packageManager` field; `allowBuilds` in `pnpm-workspace.yaml`) |
 | React / Vite | `19.3.1` / `8.4.4` |
-| TypeScript / Vitest | `7.0.2` / `5.1.2` |
-| Playwright (Chromium) | `1.66.0` |
+| TypeScript / Vitest | `7.1.2` / `5.1.2` |
+| Playwright (Chromium) | `1.66.1` |
 | esbuild | `0.28.2` |
 
 All dependency versions are exact in `package.json` and locked in `pnpm-lock.yaml`.
@@ -153,7 +153,7 @@ Useful dev commands:
 The production stack (`compose.yaml`) runs on a single Linux host: Caddy `2.11.9` publishes ports
 80/443, manages automatic TLS, attaches security headers, overwrites `X-Confab-Client-Ip` with
 `{client_ip}`, writes JSON access logs, health-checks `/api/health`, and proxies HTTP and
-WebSockets to a hardened `cloudflare/workerd:1.20261214.1` container (UID/GID `65532`, read-only
+WebSockets to a hardened `cloudflare/workerd:1.20261217.1` container (UID/GID `65532`, read-only
 root filesystem, `cap_drop: ALL`, named `/data` volume, `0640` read-only env file).
 
 ```sh
