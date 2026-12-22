@@ -1250,10 +1250,13 @@ stored records.
   `dangerouslySetInnerHTML` and no third-party Markdown/HTML libraries. Supported syntax: bold
   (`**text**`, `__text__`), italic (`*text*`, `_text_`), strikethrough (`~~text~~`), inline code
   (`` `code` ``), fenced code blocks (triple backticks or tildes, with an optional safe language
-  label), blockquotes (`> `, including nested quotes), and links (`[label](url)` with inline
+  label), blockquotes (`> `, including nested quotes), bullet lists (`- ` or `* `) and numbered
+  lists (`1. `), nested by two or more spaces, and links (`[label](url)` with inline
   formatting in the label). Inline formatting nests, backslash escapes ASCII punctuation (including
   `\@`, which suppresses a Mention), and malformed or unclosed markers stay literal; headings,
-  lists, tables, and images are not part of the subset and remain readable plain text. Links are
+  tables, and images are not part of the subset and remain readable plain text. A list shows the numbers
+  that were typed. A number of more than two digits starts no list ("2026. What a year"), and right
+  below other text only `1.` does. Links are
   restricted to `http:`, `https:`, and `mailto:`; destinations are trimmed, validated (no
   whitespace, control characters, or backslashes), and canonicalized for http(s). Unsafe or
   unsupported schemes (`javascript:`, `data:`, `vbscript:`, `file:`, `blob:`, `about:`,
@@ -1330,7 +1333,11 @@ stored records.
   Enter or Tab selects it, Escape closes the menu without changing the draft, and a mouse click
   selects it. Selecting replaces the typed token with `@handle ` as plain text, preserving
   surrounding text and caret position; Enter still sends when no suggestions are open, and
-  pending/retry/Attachment/Tombstone behavior is unchanged. The edit form remains a plain-text
+  pending/retry/Attachment/Tombstone behavior is unchanged. In a list, the key that starts a new line
+  (Shift+Enter, or Enter on a touch keyboard) also starts the next item, and ends the list on an
+  empty one. The formatting bar has a button for each kind of list. Unsent text is kept as a Draft for
+  each Conversation and Thread (`src/web/drafts.ts`) in the Device copy, and a pencil in the sidebar
+  marks a Conversation with one. Attachments that were not sent are not kept. The edit form remains a plain-text
   source editor (hints note that Markdown and `@mentions` render on save). Ticket 17 adds the
   Mentions view, unread Mention counts, and mention-based Thread participation (see
   [Mentions view, unread mentions, and mention-based Thread participation](#mentions-view-unread-mentions-and-mention-based-thread-participation)).

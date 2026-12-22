@@ -17,6 +17,13 @@ export interface SavedShell {
   readonly refreshedAt: number;
 }
 
+/** Text that was written but not sent, in the composer of a Conversation or of one of its Threads. */
+export interface SavedDraft {
+  readonly conversationId: string;
+  readonly threadRootId: string | null;
+  readonly body: string;
+}
+
 export interface SavedConversation {
   readonly id: string;
   /** The newest Messages, oldest first. */

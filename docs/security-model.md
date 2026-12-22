@@ -56,13 +56,16 @@ Confab shows it at once on opening, while it asks the server. These limits are p
 [ADR-0012](adr/0012-recent-messages-kept-on-the-device.md) says why it exists.
 
 - **Kept:** the sidebar, people's names, and the newest 50 Messages of each of the 30 most recently
-  opened Conversations, private Channels and DMs included.
+  opened Conversations, private Channels and DMs included. Also the text of every Draft.
 - **Never kept:** Attachment files, Notes, Whiteboards, Projects, search results, passwords, or tokens.
 - **All of it is wiped** at sign-out (even if the server can't be reached), when the server says the
   session has ended, when a different Member signs in, and when Confab opens more than 7 days after
   the server last answered.
 - **One Conversation is wiped** when the Member loses access to it, or 7 days after the server last
   refreshed it. That also bounds how long a deleted Message can stay on a device that missed the deletion.
+  Its Drafts are wiped only when access ends, or when they are sent or emptied: the Member wrote them.
+- **An update of Confab** starts a new copy and keeps only the Drafts, which the server can't send again.
+- **Drafts never leave the device.** The server gets the text only when the Member sends it.
 - **Nothing is kept** when the Member chose "Don't keep Messages on this device" at sign-in. The
   server remembers that choice with the session, also when changing the password renews it.
 - **It is only for display.** The server still checks every request. Nothing in the copy grants access.

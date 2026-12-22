@@ -187,6 +187,23 @@ function renderBlocks(blocks: readonly BlockNode[], context: RenderContext): Rea
             <code>{block.code}</code>
           </pre>
         );
+      case "list": {
+        const items = block.items.map((item, itemIndex) => (
+          <li key={itemIndex}>
+            {renderInline(item.children, context)}
+            {renderBlocks(item.lists, context)}
+          </li>
+        ));
+        return block.ordered ? (
+          <ol key={index} className="markdown-list" start={block.start}>
+            {items}
+          </ol>
+        ) : (
+          <ul key={index} className="markdown-list">
+            {items}
+          </ul>
+        );
+      }
     }
   });
 }

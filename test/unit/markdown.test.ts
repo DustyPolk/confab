@@ -174,13 +174,77 @@ describe("safe Markdown block parsing", () => {
     ]);
   });
 
-  it("does not treat headings, lists, or tables as block markup", () => {
-    expect(parseMarkdown("# heading\n- item\n| a | b |")).toEqual([
+  it("does not treat headings or tables as block markup", () => {
+    expect(parseMarkdown("# heading\n| a | b |")).toEqual([
       {
         type: "paragraph",
-        children: [{ type: "text", text: "# heading\n- item\n| a | b |" }],
+        children: [{ type: "text", text: "# heading\n| a | b |" }],
       },
     ]);
+  });
+});
+
+/** Blocks as an outline: each list as its first number (or "-") and its items. */
+function outline(blocks: readonly BlockNode[]): unknown[] {
+  const text = (nodes: readonly InlineNode[]): string =>
+    nodes.map((node) => ("text" in node ? node.text : text(node.children))).join("");
+  return blocks.map((block) => {
+    switch (block.type) {
+      case "paragraph":
+        return text(block.children);
+      case "list":
+        return [
+          block.ordered ? block.start : "-",
+          ...block.items.map(({ children, lists }) =>
+            lists.length === 0 ? text(children) : [text(children), ...outline(lists)],
+          ),
+        ];
+      default:
+        return block.type;
+    }
+  });
+}
+
+describe("Markdown lists", () => {
+  it.each<[string, string, unknown[]]>([
+    ["bullets", "- a\n* b", [["-", "a", "b"]]],
+    ["numbers", "1. a\n2. b\n3. c", [[1, "a", "b", "c"]]],
+    ["a list right below text, and text right below a list", "buy:\n- milk\nthanks", ["buy:", ["-", "milk"], "thanks"]],
+    ["bullets inside numbers", "1. a\n  - b\n  - c\n2. d", [[1, ["a", ["-", "b", "c"]], "d"]]],
+    ["tabs", "- a\n\t- b\n\t\t- c\n- d", [["-", ["a", ["-", ["b", ["-", "c"]]]], "d"]]],
+    ["both kinds inside one item", "- a\n  - b\n  1. c", [["-", ["a", ["-", "b"], [1, "c"]]]]],
+    ["more text in an item", "- a\n  more\n- b", [["-", "a\nmore", "b"]]],
+    ["an empty item between others", "- a\n-\n- b", [["-", "a", "", "b"]]],
+    ["numbers that only repeat 1", "1. a\n1. b\n1. c", [[1, "a", "b", "c"]]],
+    ["the number that was typed", "10. December\n24. December", [[10, "December"], [24, "December"]]],
+    ["a list that goes on after code", "1. a\n```\nx\n```\n2. b", [[1, "a"], "code-block", [2, "b"]]],
+    ["more than 99 items", "99. a\n100. b", [[99, "a", "b"]]],
+    ["a year that starts a sentence", "2026. What a year", ["2026. What a year"]],
+    ["a year below a list", "1. a\n2026. What a year", [[1, "a"], "2026. What a year"]],
+    ["a number that ends a sentence", "It was day\n24. Then", ["It was day\n24. Then"]],
+    ["markers without a space or text", "-5 degrees\n1.5 hours\n**bold**\n-\n---", ["-5 degrees\n1.5 hours\nbold\n-\n---"]],
+    ["a quoted list", "> - a", ["blockquote"]],
+  ])("parses %s", (_name, source, expected) => {
+    expect(outline(parseMarkdown(source))).toEqual(expected);
+  });
+
+  it("parses formatting, links, and Mentions inside an item", () => {
+    const [list] = parseMarkdown("- **a** [b](https://example.test) @ada");
+    expect(list?.type === "list" && list.items[0]?.children.map(({ type }) => type)).toEqual([
+      "strong",
+      "text",
+      "link",
+      "text",
+      "mention",
+    ]);
+  });
+
+  it("stops nesting at eight levels without losing an item", () => {
+    const source = Array.from({ length: 20 }, (_, depth) => `${"  ".repeat(depth)}- ${depth}`).join("\n");
+    const flat = JSON.stringify(outline(parseMarkdown(source)));
+    for (let depth = 0; depth < 20; depth += 1) {
+      expect(flat).toContain(`"${depth}"`);
+    }
   });
 });
 
@@ -508,6 +572,30 @@ describe("linear-time worst-case inline parsing on 10,000-code-point adversarial
       expect(blocks, name).toHaveLength(1);
       expect(blocks[0]?.type, name).toBe("paragraph");
       expect(blockText(blocks), name).toBe(input);
+    }
+  });
+
+  it("parses lists in linear time without losing an item", () => {
+    const cases: [string, string, number][] = [
+      ["one item a line", "- a\n".repeat(2_500), 2_500],
+      ["ever deeper items", Array.from({ length: 130 }, (_, depth) => `${" ".repeat(depth)}- a\n`).join(""), 130],
+      ["markers in a line", `- ${"- ".repeat(4_999)}a`, 1],
+      ["blanks before no item", `- a\n${" ".repeat(9_000)}`, 1],
+      ["lists of two kinds in turn", "- a\n1. a\n".repeat(1_100), 2_200],
+    ];
+    for (const [name, input, items] of cases) {
+      const start = performance.now();
+      const blocks = parseMarkdown(input);
+      expect(performance.now() - start, name).toBeLessThan(100);
+      const count = (lists: readonly BlockNode[]): number =>
+        lists.reduce(
+          (sum, block) =>
+            block.type === "list"
+              ? sum + block.items.reduce((inner, item) => inner + 1 + count(item.lists), 0)
+              : sum,
+          0,
+        );
+      expect(count(blocks), name).toBe(items);
     }
   });
 

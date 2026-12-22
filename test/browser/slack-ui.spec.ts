@@ -101,6 +101,21 @@ test("delivers Slack UX: Quick Switcher, persisted theme switcher, formatting to
     const boldItem = items.filter({ hasText: "ship it" });
     await expect(boldItem.locator("strong")).toHaveText("ship it");
 
+    // A list goes on with Shift+Enter and ends on an empty item. Enter always sends.
+    await timeline.getByRole("button", { name: "Numbered list" }).click();
+    await expect(composer).toBeFocused();
+    await page.keyboard.type("write");
+    await page.keyboard.press("Shift+Enter");
+    await page.keyboard.type("ship");
+    await expect(composer).toHaveValue("1. write\n2. ship");
+    await page.keyboard.press("Shift+Enter");
+    await page.keyboard.press("Shift+Enter");
+    await page.keyboard.type("done");
+    await expect(composer).toHaveValue("1. write\n2. ship\ndone");
+    await page.keyboard.press("Enter");
+    const listItem = items.filter({ hasText: "done" });
+    await expect(listItem.locator("ol > li")).toHaveText(["write", "ship"]);
+
     // 6. Theme switching persists across reload.
     const accountMenu = await openAccountMenu(page);
     await accountMenu.getByRole("button", { name: "Dark" }).click();

@@ -14,4 +14,5 @@ Reopening Confab has to wait for the server, which takes most of the time on a p
 - Someone with a Member's unlocked device can read the copy. Sign-out wipes it, and the sign-in page offers not to keep one.
 - A removed Member can see what is already on their device until the server answers, or for at most 7 days offline.
 - Opening Confab with no connection needs the page itself. The service worker, which until now cached nothing (ADR-0011), may keep the current build and use it only when the server can't be reached, so it still never shows an old build in place of a new one.
+- Drafts are kept in the copy too, so that text that was not sent survives a reload. They were not put on the server: nobody else should be able to read what a Member decided not to send. So a Draft written on one device is not on another.
 - This is not offline use: nothing can be sent or changed without the server.

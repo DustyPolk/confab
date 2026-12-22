@@ -41,6 +41,10 @@ describe("mention handle extraction", () => {
     expect(extractMentionHandles("")).toEqual([]);
   });
 
+  it("extracts Mentions inside list items, nested ones too", () => {
+    expect(extractMentionHandles("1. @bob\n  - do it @ada\n2. done")).toEqual(["bob", "ada"]);
+  });
+
   it("requires token boundaries and never resolves email-like text", () => {
     for (const source of [
       "a@b",

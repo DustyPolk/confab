@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 
 import type { AuthSessionResponse } from "../shared/api";
 import { deviceCopy } from "./device-copy";
+import type { Drafts } from "./drafts";
 import type { OpenedConversations } from "./opened-conversations";
 import type { SidebarSyncStore } from "./sidebar-sync";
 import type { WebTransportPort } from "./transport";
@@ -14,11 +15,13 @@ export function useDeviceCopy(options: {
   session: AuthSessionResponse;
   sidebarStore: SidebarSyncStore;
   openedConversations: OpenedConversations;
+  drafts: Drafts;
   transport: WebTransportPort;
   /** The Conversation that was read from the copy with the shell. */
   savedConversationId: string | null;
 }): void {
-  const { session, sidebarStore, openedConversations, transport, savedConversationId } = options;
+  const { session, sidebarStore, openedConversations, drafts, transport, savedConversationId } =
+    options;
   const sessionRef = useRef(session);
   sessionRef.current = session;
   const saveShellSoonRef = useRef<() => void>(() => undefined);
@@ -75,6 +78,7 @@ export function useDeviceCopy(options: {
       if (document.visibilityState === "hidden") {
         saveShell();
         openedConversations.save();
+        drafts.save();
       }
     };
     saveShellSoonRef.current = saveSoon;
@@ -89,7 +93,7 @@ export function useDeviceCopy(options: {
         clearTimeout(timer);
       }
     };
-  }, [openedConversations, sidebarStore]);
+  }, [drafts, openedConversations, sidebarStore]);
 
   useEffect(() => {
     saveShellSoonRef.current();

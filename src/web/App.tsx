@@ -21,6 +21,7 @@ import {
 } from "./router";
 import { SetupPage } from "./SetupPage";
 import { SignInPage } from "./SignInPage";
+import type { SavedDraft } from "./saved-copy";
 import { finishSignOut, isSignOutPending } from "./sign-out";
 import { RealtimeProvider } from "./realtime";
 import { PresenceProvider } from "./presence";
@@ -44,6 +45,8 @@ type AppState =
       openedMark: string | null;
       /** What shows until the answer arrives. */
       saved: DeviceStart["saved"];
+      /** The Drafts that this Member left on the device. */
+      drafts: readonly SavedDraft[];
       serverReached: boolean;
     };
 
@@ -216,6 +219,8 @@ export function App(): React.JSX.Element {
         canVisitAuthenticatedRoute(route, start.saved.shell.session.capabilities)
           ? start.saved
           : null;
+      const draftsOf = (userId: string): readonly SavedDraft[] =>
+        start.drafts?.userId === userId ? start.drafts.list : [];
       setState(
         saved === null
           ? { phase: "loading" }
@@ -225,6 +230,7 @@ export function App(): React.JSX.Element {
               session: saved.shell.session,
               openedMark: null,
               saved,
+              drafts: draftsOf(saved.shell.session.user.id),
               serverReached: true,
             },
       );
@@ -296,6 +302,7 @@ export function App(): React.JSX.Element {
             session,
             openedMark,
             saved: null,
+            drafts: keepsDeviceCopy ? draftsOf(session.user.id) : [],
             serverReached: true,
           });
         }
@@ -547,6 +554,7 @@ export function App(): React.JSX.Element {
               <AppShell
                 session={state.session}
                 saved={state.saved}
+                savedDrafts={state.drafts}
                 pathname={pathname}
                 search={search}
                 onNavigate={navigate}

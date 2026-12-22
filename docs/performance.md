@@ -31,6 +31,7 @@ painting it.
 
 **Where the time goes today**
 
+- Typing writes nothing to storage. A Draft is saved after half a second without a keystroke.
 - Reopening shows the Device copy (`src/web/device-copy.ts`) and waits for no answer from the server.
   On the development machine the median went from 176 ms to 141
   and 131 ms on the laptop, and from 734 ms to 453 and 461 ms on the slow phone (one run before, two

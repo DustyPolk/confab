@@ -69,6 +69,19 @@ test("uses the whole app by touch on a phone", async ({ page }) => {
     await composer.fill("From a phone");
     await tap(page, page.getByRole("button", { name: "Send" }));
     await expect(page.getByRole("listitem").filter({ hasText: "From a phone" })).toBeVisible();
+    // The new line key goes on with a list.
+    await tap(page, page.getByRole("button", { name: "Formatting" }));
+    const bullets = page.getByRole("button", { name: "Bullet list" });
+    await bullets.scrollIntoViewIfNeeded();
+    await tap(page, bullets);
+    await expect(composer).toBeFocused();
+    await page.keyboard.type("milk");
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("eggs");
+    await expect(composer).toHaveValue("- milk\n- eggs");
+    await tap(page, page.getByRole("button", { name: "Send" }));
+    await expect(page.locator(".message-list ul > li")).toHaveText(["milk", "eggs"]);
+    await tap(page, page.getByRole("button", { name: "Formatting" }));
     // The keyboard closes when a menu takes the focus, and the menu must stay.
     await tap(page, last.getByRole("button", { name: "Message actions" }));
     await page.setViewportSize(full);

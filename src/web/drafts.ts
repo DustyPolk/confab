@@ -1,0 +1,130 @@
+/**
+ * The Drafts of this tab: text that was written in a composer but not sent. This is the only
+ * owner of them in memory. It starts with those from the Device copy, and hands each one over
+ * to be saved there after a pause in typing.
+ */
+import type { SavedDraft } from "./saved-copy";
+
+/** How long typing has to pause before it is saved, so that no keystroke waits for storage. */
+const SAVE_DELAY_MS = 500;
+
+/** The composer that a Draft was written in. */
+export interface DraftPlace {
+  readonly conversationId: string;
+  /** Null for the composer of the Conversation itself. */
+  readonly threadRootId: string | null;
+}
+
+export interface Drafts {
+  /** The text at this place, or "" when there is none. */
+  get(place: DraftPlace): string;
+  /** Text without a visible character removes the Draft. */
+  set(place: DraftPlace, body: string): void;
+  /** Whether the Conversation's own composer has a Draft. Those of its Threads don't count. */
+  has(conversationId: string): boolean;
+  /** Tells when what `has` answers changed. */
+  subscribe(listener: () => void): () => void;
+  /** Saving may begin: the server said who is signed in. */
+  startSaving(): void;
+  /** Saves now what still waits to be saved. */
+  save(): void;
+  /** The Member lost access to the Conversation. */
+  drop(conversationId: string): void;
+  /** Drops every Conversation that is not in the Member's list any more. */
+  keepOnly(conversationIds: ReadonlySet<string>): void;
+}
+
+export function createDrafts(options: {
+  saved?: readonly SavedDraft[];
+  onSave: (draft: SavedDraft) => void;
+}): Drafts {
+  const drafts = new Map<string, SavedDraft>();
+  const unsaved = new Map<string, SavedDraft>();
+  const listeners = new Set<() => void>();
+  let canSave = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+
+  const keyOf = ({ conversationId, threadRootId }: DraftPlace): string =>
+    `${conversationId}/${threadRootId ?? ""}`;
+  for (const draft of options.saved ?? []) {
+    drafts.set(keyOf(draft), draft);
+  }
+
+  function notify(): void {
+    for (const listener of [...listeners]) {
+      listener();
+    }
+  }
+
+  function stopTimer(): void {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  }
+
+  function save(): void {
+    stopTimer();
+    if (!canSave) {
+      return;
+    }
+    const waiting = [...unsaved.values()];
+    unsaved.clear();
+    waiting.forEach(options.onSave);
+  }
+
+  /** Without saving that: whoever ends access also wipes the Device copy. */
+  function dropWhere(isDropped: (conversationId: string) => boolean): void {
+    let changed = false;
+    for (const held of [drafts, unsaved]) {
+      for (const [key, { conversationId }] of held) {
+        if (isDropped(conversationId)) {
+          held.delete(key);
+          changed = true;
+        }
+      }
+    }
+    if (changed) {
+      notify();
+    }
+  }
+
+  return {
+    get: (place) => drafts.get(keyOf(place))?.body ?? "",
+    set({ conversationId, threadRootId }, body) {
+      const draft = { conversationId, threadRootId, body: body.trim().length === 0 ? "" : body };
+      const key = keyOf(draft);
+      const before = drafts.get(key)?.body ?? "";
+      if (draft.body === before) {
+        return;
+      }
+      unsaved.set(key, draft);
+      if (draft.body === "") {
+        drafts.delete(key);
+        // At once: a sent Message must not come back as a Draft.
+        save();
+      } else {
+        drafts.set(key, draft);
+        stopTimer();
+        timer = setTimeout(save, SAVE_DELAY_MS);
+      }
+      if (threadRootId === null && (before === "") !== (draft.body === "")) {
+        notify();
+      }
+    },
+    has: (conversationId) => drafts.has(keyOf({ conversationId, threadRootId: null })),
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    startSaving() {
+      canSave = true;
+      save();
+    },
+    save,
+    drop: (conversationId) => dropWhere((id) => id === conversationId),
+    keepOnly: (conversationIds) => dropWhere((id) => !conversationIds.has(id)),
+  };
+}
