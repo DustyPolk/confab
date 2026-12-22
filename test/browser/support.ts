@@ -138,6 +138,8 @@ export async function signInThroughUi(
   await page.getByLabel("Password").fill(password);
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page).toHaveURL(`${app.baseUrl}/`);
+  // The address changes before the answer that opens Confab arrives.
+  await expect(page.locator(".shell")).toBeVisible();
 }
 
 /** On a phone (`<= 760px`), goes to the Home screen, where the Channels and DMs are. */
