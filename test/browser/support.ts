@@ -1,4 +1,4 @@
-import { expect, type Locator, type Page } from "@playwright/test";
+import { expect, type Locator, type Page, type WebSocketRoute } from "@playwright/test";
 
 import { startApp, type RunningApp, type StartAppOptions } from "../harness";
 
@@ -85,6 +85,26 @@ export function horizontalOverflow(page: Page): Promise<number> {
 /** Waits until the shell's realtime WebSocket reports an open connection. */
 export async function waitForRealtimeConnected(page: Page): Promise<void> {
   await expect(page.locator(".shell")).toHaveAttribute("data-realtime-status", "open");
+}
+
+/**
+ * Lets a test drop the page's realtime connection, after which the page connects
+ * again. Call it before the page loads.
+ */
+export async function controlRealtime(page: Page): Promise<{ reconnect(): Promise<void> }> {
+  const connections: WebSocketRoute[] = [];
+  await page.routeWebSocket("**/ws", (connection) => {
+    connection.connectToServer();
+    connections.push(connection);
+  });
+  return {
+    async reconnect() {
+      const before = connections.length;
+      await connections.at(-1)!.close();
+      await expect.poll(() => connections.length, { timeout: 15_000 }).toBeGreaterThan(before);
+      await waitForRealtimeConnected(page);
+    },
+  };
 }
 
 /** Signs a browser page in through the real /signin form and waits for the shell. */

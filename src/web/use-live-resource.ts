@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import type { RealtimeEvent } from "../shared/realtime";
 import {
   createLiveResource,
+  type LiveResourceOptions,
   type LiveResourceSnapshot,
   type LiveResourceStore,
 } from "./live-resource";
@@ -28,7 +29,10 @@ export function useLiveResource<T>(
   load: ((signal: AbortSignal) => Promise<T>) | null,
   applyEvent: (value: T, event: RealtimeEvent) => T | null,
   handlers: ChannelContentHandlers,
-  { quietReconnect = false }: { quietReconnect?: boolean } = {},
+  {
+    quietReconnect = false,
+    keepOnAccessLost = false,
+  }: Pick<LiveResourceOptions<T>, "quietReconnect" | "keepOnAccessLost"> = {},
 ): LiveResource<T> {
   const { realtime } = useWebTransport();
   const handlersRef = useRef(handlers);
@@ -43,8 +47,9 @@ export function useLiveResource<T>(
         onSignedOut: () => handlersRef.current.onSignedOut(),
         onAccessLost: () => handlersRef.current.onAccessLost(),
         quietReconnect,
+        keepOnAccessLost,
       }),
-    [realtime, load, applyEvent, quietReconnect],
+    [realtime, load, applyEvent, quietReconnect, keepOnAccessLost],
   );
   useEffect(() => {
     if (load !== null) {

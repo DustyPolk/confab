@@ -24,6 +24,11 @@ export interface LiveResourceOptions<T> {
   onAccessLost: () => Promise<void>;
   /** After a reconnect, `refresh` instead of `retry`. */
   quietReconnect?: boolean;
+  /**
+   * Treat a 403 or 404 like any other failure, besides reporting it: a load
+   * shows the server's message and keeps its content, instead of ending in `gone`.
+   */
+  keepOnAccessLost?: boolean;
 }
 
 export interface LiveResourceStore<T> {
@@ -35,18 +40,20 @@ export interface LiveResourceStore<T> {
   /** Loads again, keeping what is on screen meanwhile, and shows a failure. */
   retry(): void;
   /**
-   * Loads again in the background: a failure shows only when nothing is loaded.
-   * A 401 still signs out, and lost access still ends in `gone`.
+   * Loads again in the background: a failure shows only when nothing was loaded.
+   * A 401 still signs out, and lost access is still reported.
    */
   refresh(): void;
-  /** Applies a local change if something is loaded. */
-  change(update: (value: T) => T): void;
+  /** Applies a local change to what is loaded, or to `ifNotLoaded` when that is given. */
+  change(update: (value: T) => T, ifNotLoaded?: T): void;
 }
 
 export function createLiveResource<T>(options: LiveResourceOptions<T>): LiveResourceStore<T> {
   const { realtime, load, applyEvent } = options;
   const listeners = new Set<() => void>();
   let snapshot: LiveResourceSnapshot<T> = { value: null, error: null, gone: false };
+  /** False while `value` holds only local changes, which a failure must not pass off as all. */
+  let loaded = false;
   let inFlight: { controller: AbortController; events: RealtimeEvent[] } | null = null;
   let disconnect: (() => void) | null = null;
 
@@ -78,18 +85,19 @@ export function createLiveResource<T>(options: LiveResourceOptions<T>): LiveReso
       options.onSignedOut();
       return;
     }
-    if (caught instanceof ApiRequestError && (caught.status === 403 || caught.status === 404)) {
+    const accessLost =
+      caught instanceof ApiRequestError && (caught.status === 403 || caught.status === 404);
+    if (accessLost && options.keepOnAccessLost !== true) {
       publish({ value: null, error: null, gone: true });
+    } else if (!quiet || !loaded || snapshot.value === null) {
+      publish({
+        error:
+          caught instanceof ApiRequestError ? caught.message : "Could not load. Please try again.",
+      });
+    }
+    if (accessLost) {
       void options.onAccessLost();
-      return;
     }
-    if (quiet && snapshot.value !== null) {
-      return;
-    }
-    publish({
-      error:
-        caught instanceof ApiRequestError ? caught.message : "Could not load. Please try again.",
-    });
   }
 
   async function start(quiet: boolean): Promise<void> {
@@ -108,6 +116,7 @@ export function createLiveResource<T>(options: LiveResourceOptions<T>): LiveReso
         return;
       }
       inFlight = null;
+      loaded = true;
       for (const event of request.events) {
         value = value === null ? null : applyEvent(value, event);
       }
@@ -151,9 +160,10 @@ export function createLiveResource<T>(options: LiveResourceOptions<T>): LiveReso
     },
     retry,
     refresh,
-    change(update) {
-      if (snapshot.value !== null) {
-        publish({ value: update(snapshot.value) });
+    change(update, ifNotLoaded) {
+      const current = snapshot.value ?? ifNotLoaded;
+      if (current !== undefined) {
+        publish({ value: update(current) });
       }
     },
   };

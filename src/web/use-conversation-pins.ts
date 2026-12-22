@@ -46,11 +46,13 @@ export function useConversationPins(
   const {
     value: pins,
     error,
-    gone,
     retry,
     refresh,
     change,
-  } = useLiveResource(load, applyEvent, handlers, { quietReconnect: true });
+  } = useLiveResource(load, applyEvent, handlers, {
+    quietReconnect: true,
+    keepOnAccessLost: true,
+  });
 
   // The event says that a Pin was added, but does not carry it.
   useEffect(
@@ -87,7 +89,7 @@ export function useConversationPins(
       }
       try {
         const { pin } = await apiPinMessage(conversationId, messageId);
-        change((current) => [pin, ...withoutPin(current, pin.message.id)]);
+        change((current) => [pin, ...withoutPin(current, pin.message.id)], []);
       } catch (caught) {
         await handleRefusal(caught);
       }
@@ -119,8 +121,8 @@ export function useConversationPins(
     pins,
     pinCount: pins?.length ?? 0,
     pinnedMessageIds,
-    loading: conversationId !== null && pins === null && error === null && !gone,
-    error: gone ? "Could not load pinned messages. Please try again." : error,
+    loading: conversationId !== null && pins === null && error === null,
+    error,
     retry,
     pinMessage,
     unpinMessage,

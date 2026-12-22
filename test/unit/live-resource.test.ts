@@ -75,7 +75,7 @@ function pinEvent(action: "pinned" | "unpinned", messageId: string): RealtimeEve
 }
 
 /** Pins of one Conversation, with every request held until the test answers it. */
-function openPins(options: { quietReconnect?: boolean } = {}) {
+function openPins(options: { quietReconnect?: boolean; keepOnAccessLost?: boolean } = {}) {
   const { realtime } = createInMemoryWebTransport();
   const requests: Array<Deferred<ConversationPinsResponse>> = [];
   const onSignedOut = vi.fn();
@@ -283,6 +283,49 @@ describe("live resource", () => {
       pins.realtime.emitReconnect();
       await pins.answer(2, pin("msg_1", "missed edit"));
       expect(pins.bodies()).toEqual(["missed edit"]);
+    });
+  });
+
+  describe("asked to keep its content when access is lost", () => {
+    it.each([403, 404])("shows the server's message when a load ends in %i", async (status) => {
+      const pins = openPins({ keepOnAccessLost: true });
+      await pins.refuse(0, status, "You cannot see these Pins.");
+      expect(pins.resource.getSnapshot()).toEqual({
+        value: null,
+        error: "You cannot see these Pins.",
+        gone: false,
+      });
+      expect(pins.onAccessLost).toHaveBeenCalledOnce();
+    });
+
+    it.each([403, 404])("changes nothing on screen when a refresh ends in %i", async (status) => {
+      const pins = openPins({ keepOnAccessLost: true });
+      await pins.answer(0, pin("msg_1", "one"));
+      pins.resource.refresh();
+      await pins.refuse(1, status);
+      expect(pins.bodies()).toEqual(["one"]);
+      expect(pins.resource.getSnapshot()).toMatchObject({ error: null, gone: false });
+      expect(pins.onAccessLost).toHaveBeenCalledOnce();
+    });
+  });
+
+  describe("a local change before anything is loaded", () => {
+    const pinOne = (pins: readonly ConversationPin[]) => [pin("msg_1", "mine"), ...pins];
+
+    it("shows at once when given what to start from", async () => {
+      const pins = openPins();
+      pins.resource.change(pinOne, []);
+      expect(pins.bodies()).toEqual(["mine"]);
+      await pins.answer(0, pin("msg_1", "mine"), pin("msg_2", "two"));
+      expect(pins.bodies()).toEqual(["mine", "two"]);
+    });
+
+    it("does not hide that the rest could not be loaded", async () => {
+      const pins = openPins();
+      pins.resource.change(pinOne, []);
+      pins.resource.refresh();
+      await pins.refuse(1, 500, "Server trouble");
+      expect(pins.resource.getSnapshot().error).toBe("Server trouble");
     });
   });
 });
