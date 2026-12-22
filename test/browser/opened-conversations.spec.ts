@@ -196,7 +196,7 @@ test("losing access and signing out leave nothing to go back to", async ({ page 
       await page.getByRole("button", { name: "Sign in" }).click();
       await waitForRealtimeConnected(page);
     });
-    expect(requests.some((request) => request.endsWith("/messages"))).toBe(true);
+    expect(requests).toContain("GET /api/opening");
   });
 });
 

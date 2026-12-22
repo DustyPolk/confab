@@ -139,10 +139,10 @@ export function ChannelPage({
 
   const joinedChannelId = joinedChannel?.id ?? null;
 
-  // Only a Channel that the Member has not joined has to be looked up.
-  const isJoined = joinedChannelId !== null;
+  // Only a Channel that the Member has not joined has to be looked up, and the list says which.
+  const needsLookup = conversations !== null && joinedChannelId === null;
   useEffect(() => {
-    if (isJoined) {
+    if (!needsLookup) {
       return;
     }
     const controller = new AbortController();
@@ -176,7 +176,7 @@ export function ChannelPage({
     return () => {
       controller.abort();
     };
-  }, [slug, isJoined, directoryAttempt, onSignedOut]);
+  }, [slug, needsLookup, directoryAttempt, onSignedOut]);
 
   useEffect(() => {
     setConfirmingLeave(false);
