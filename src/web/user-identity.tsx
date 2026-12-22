@@ -4,6 +4,7 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
+  useRef,
   useSyncExternalStore,
   type ReactNode,
 } from "react";
@@ -54,10 +55,14 @@ export function UserIdentityProvider({
   const defaultTransport = useWebTransport();
   const effectiveRealtime = realtime ?? defaultTransport.realtime;
 
+  const userRef = useRef(session.user);
+  userRef.current = session.user;
   const store = useMemo(
     () =>
       createUserIdentityStore({
         realtime: effectiveRealtime,
+        // Handed over later, this would render everything a second time.
+        initialUser: userRef.current,
         deferConnect: true,
       }),
     [effectiveRealtime],

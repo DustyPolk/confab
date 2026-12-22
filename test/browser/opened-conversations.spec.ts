@@ -145,6 +145,74 @@ test("going back shows the Conversation in the first frame, where it was left, w
   });
 });
 
+test("the Messages above follow the first frame, and nothing on screen moves", async ({ page }) => {
+  await withApp(async (app) => {
+    await workspace(app);
+    await signInThroughUi(page, app, email, password);
+    await waitForRealtimeConnected(page);
+    await sidebarLink(page, "room").click();
+    await expect(row(page, "room message 40.")).toBeInViewport();
+    await sidebarLink(page, "general").click();
+    await expect(row(page, "room message 40.")).toHaveCount(0);
+
+    // Slower, so that there is a moment between the two.
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Emulation.setCPUThrottlingRate", { rate: 4 });
+    // The same Messages stay in the same place in every frame, also when scrolled meanwhile.
+    for (const scrollBy of [0, -60, -200]) {
+      const frames = await page.evaluate(async (by) => {
+        document.querySelector<HTMLAnchorElement>('.slack-sidebar a[href="/channels/room"]')!.click();
+        const seen: { top: number; count: number }[] = [];
+        const look = (): void => {
+          const rows = [...document.querySelectorAll("li.message-item")];
+          seen.push({ top: Math.round(rows.at(-1)!.getBoundingClientRect().top), count: rows.length });
+        };
+        const frame = (): Promise<unknown> => new Promise((resolve) => requestAnimationFrame(resolve));
+        await frame();
+        look();
+        if (by !== 0) {
+          // Just after the first frame is painted, which is the first moment to scroll.
+          await new Promise((resolve) => {
+            const channel = new MessageChannel();
+            channel.port1.onmessage = resolve;
+            channel.port2.postMessage(0);
+          });
+          const list = document.querySelector(".timeline-scroll")!;
+          list.scrollTop += by;
+          // The browser sends this in the next frame, which may be too late here.
+          list.dispatchEvent(new Event("scroll"));
+          seen.length = 0;
+          look();
+        }
+        for (let i = 0; i < 40; i += 1) {
+          await frame();
+          look();
+        }
+        return seen;
+      }, scrollBy);
+      expect(new Set(frames.map(({ top }) => top)).size, JSON.stringify(frames)).toBe(1);
+      expect(frames.at(-1)!.count).toBe(40);
+      await page.locator(".timeline-scroll").evaluate((list) => (list.scrollTop = list.scrollHeight));
+      await page.waitForTimeout(100);
+      await sidebarLink(page, "general").click();
+      await expect(row(page, "room message 40.")).toHaveCount(0);
+    }
+
+    // Find in page and selecting reach every Message, not only what is on screen.
+    await sidebarLink(page, "room").click();
+    await expect(page.locator("li.message-item")).toHaveCount(40);
+    const { found, selected } = await page.evaluate(() => {
+      const found = (window as unknown as { find(text: string): boolean }).find("room message 1.");
+      getSelection()!.selectAllChildren(document.querySelector(".message-list")!);
+      return { found, selected: getSelection()!.toString() };
+    });
+    expect(found).toBe(true);
+    expect(selected).toContain("room message 1.");
+    expect(selected).toContain("room message 40.");
+    await expect(page.getByRole("listitem").filter({ hasText: "room message 1." })).toHaveCount(1);
+  });
+});
+
 test("a Conversation that missed Messages while disconnected gets them on going back", async ({
   page,
 }) => {

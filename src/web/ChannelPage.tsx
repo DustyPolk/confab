@@ -15,13 +15,11 @@ import {
   leaveChannel,
 } from "./api";
 import { ChannelMembersPanel } from "./ChannelMembersPanel";
-import { ChannelNotes } from "./ChannelNotes";
-import { ChannelProjects } from "./ChannelProjects";
 import { ChannelTabs } from "./ChannelTabs";
 import { ChannelTopicDialog } from "./ChannelTopicDialog";
-import { ChannelWhiteboards } from "./ChannelWhiteboards";
 import { ConversationPinsPanel } from "./ConversationPinsPanel";
 import { ConversationTimeline } from "./ConversationTimeline";
+import { ChannelNotes, ChannelProjects, ChannelWhiteboards } from "./later-screens";
 import { LeaveChannelConfirm } from "./LeaveChannelConfirm";
 import { HashIcon, LockIcon, PencilIcon, PinIcon, UsersIcon } from "./Icons";
 import { NotificationPreferencePicker } from "./NotificationPreferencePicker";

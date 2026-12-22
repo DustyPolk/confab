@@ -1228,7 +1228,7 @@
     height: 28px;
   }
 
-  .message-item:has(> .message-more-btn) {
+  .message-item.message-item--actions {
     padding-right: 40px;
   }
 

@@ -1,6 +1,7 @@
 import {
   Fragment,
   useCallback,
+  useDeferredValue,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -38,6 +39,9 @@ import type { ReadingPlace } from "./opened-conversations";
 import { findPlace, scrollToPlace } from "./reading-place";
 import type { LocalEntry } from "./timeline-state";
 import { useReadMarker } from "./use-read-marker";
+
+/** Lower than any Message, so that the first frame has enough of them to fill the screen. */
+const MIN_ROW_HEIGHT = 24;
 
 /**
  * What this timeline is attached to. An existing Conversation (Channel or DM)
@@ -135,6 +139,8 @@ export function ConversationTimeline({
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const pinnedToBottomRef = useRef(targetMessageSequence === null);
+  /** How far the Member has scrolled up from the newest Message. */
+  const distanceFromBottomRef = useRef(0);
   /** The height of the list when it was last known to be in place. */
   const settledHeightRef = useRef(0);
   const scrollToBottomOnLoadRef = useRef(false);
@@ -144,6 +150,7 @@ export function ConversationTimeline({
   /** What was on screen just before the Messages changed, when not at the bottom. */
   const placeBeforeUpdateRef = useRef<ReadingPlace | null>(null);
   const prevLastKeyRef = useRef<string | null>(null);
+  const prevNewestOnlyRef = useRef(false);
 
   useEffect(() => {
     return () => {
@@ -251,6 +258,18 @@ export function ConversationTimeline({
     [timeline.entries],
   );
 
+  // A Conversation opens with only the Messages that fit on screen. The ones above, and
+  // the action buttons, follow at once, when that frame no longer waits for them.
+  const openKey = timeline.loading ? null : resetKey;
+  const newestOnly =
+    useDeferredValue(openKey, null) !== openKey &&
+    targetMessageSequence === null &&
+    !timeline.hasNewer &&
+    (conversation?.place ?? null) === null;
+  const shownEntries = newestOnly
+    ? groupedEntries.slice(-Math.ceil(window.innerHeight / MIN_ROW_HEIGHT))
+    : groupedEntries;
+
   const lastEntryKey = useMemo(() => {
     const last = timeline.entries[timeline.entries.length - 1];
     if (last === undefined) {
@@ -338,6 +357,8 @@ export function ConversationTimeline({
     const newestChanged = prevLastKeyRef.current !== lastEntryKey;
     prevConversationIdRef.current = conversationId;
     prevLastKeyRef.current = lastEntryKey;
+    const olderFollowed = !conversationChanged && prevNewestOnlyRef.current && !newestOnly;
+    prevNewestOnlyRef.current = newestOnly;
 
     if (scrollToBottomOnLoadRef.current && !timeline.hasNewer) {
       scrollToBottomOnLoadRef.current = false;
@@ -368,14 +389,22 @@ export function ConversationTimeline({
       pinnedToBottomRef.current = true;
     }
 
+    if (olderFollowed && !newestChanged) {
+      container.scrollTop =
+        container.scrollHeight - container.clientHeight - distanceFromBottomRef.current;
+      return;
+    }
+
     if (conversationChanged || (newestChanged && pinnedToBottomRef.current)) {
       container.scrollTop = container.scrollHeight;
+      distanceFromBottomRef.current = 0;
       pinnedToBottomRef.current = true;
     }
   }, [
     conversation,
     conversationId,
     lastEntryKey,
+    newestOnly,
     targetMessageSequence,
     timeline.entries,
     timeline.hasNewer,
@@ -423,6 +452,7 @@ export function ConversationTimeline({
     }
     const distanceFromBottom =
       container.scrollHeight - container.scrollTop - container.clientHeight;
+    distanceFromBottomRef.current = distanceFromBottom;
     pinnedToBottomRef.current = distanceFromBottom < 80;
     if (conversation !== null) {
       conversation.place = pinnedToBottomRef.current ? null : findPlace(container);
@@ -504,7 +534,7 @@ export function ConversationTimeline({
                 </div>
               ) : (
                 <ol className="message-list" aria-label="Messages">
-                  {groupedEntries.map(({ entry, showDateDivider, dateLabel, compact }) => {
+                  {shownEntries.map(({ entry, showDateDivider, dateLabel, compact }) => {
                     const key =
                       entry.kind === "sent" ? entry.message.id : `local:${entry.clientMessageId}`;
                     return (
@@ -530,6 +560,7 @@ export function ConversationTimeline({
                           }
                           canModeratePublicChannel={canModeratePublicChannel}
                           onOpenThread={conversationId !== null ? handleOpenThread : undefined}
+                          actionsFollow={newestOnly}
                           onRetry={handleRetry}
                           retryDisabled={entry.kind === "local" && timeline.sending}
                           onEditMessage={engine.editMessage}

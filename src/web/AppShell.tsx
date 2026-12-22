@@ -12,10 +12,7 @@ import {
   formatUnreadMentionCount,
   formatUnreadMessageCount,
 } from "../shared/read-state";
-import { AdminInvitesPage } from "./AdminInvitesPage";
-import { AdminMembersPage } from "./AdminMembersPage";
 import { AdminResetWarning } from "./AdminResetWarning";
-import { AdminWorkspacePage } from "./AdminWorkspacePage";
 import {
   ApiRequestError,
   fetchConversationPins,
@@ -32,7 +29,6 @@ import {
   createDefaultBrowserAlertAdapter,
   updateFaviconUnreadIndicator,
 } from "./browser-alerts-dom";
-import { ChannelDirectoryPage } from "./ChannelDirectoryPage";
 import { ChannelPage } from "./ChannelPage";
 import { DirectMessagePage } from "./DirectMessagePage";
 import {
@@ -61,17 +57,25 @@ import {
   UsersIcon,
 } from "./Icons";
 import { NeedsServer, useConnection } from "./connection";
+import { dateText } from "./date-text";
 import { deviceCopy, type DeviceStart } from "./device-copy";
-import { MentionsPage } from "./MentionsPage";
+import {
+  AdminInvitesPage,
+  AdminMembersPage,
+  AdminWorkspacePage,
+  ChannelDirectoryPage,
+  loadLaterScreens,
+  MentionsPage,
+  NewDirectMessagePage,
+  SearchPage,
+} from "./later-screens";
 import { LeaveChannelConfirm } from "./LeaveChannelConfirm";
 import { createOpenedConversations } from "./opened-conversations";
 import { OpenedConversationsProvider } from "./opened-conversations-context";
 import { dropOpeningAnswers } from "./opening-answers";
-import { NewDirectMessagePage } from "./NewDirectMessagePage";
 import { createDefaultPushBrowser, listenForNotificationOpen, pushApi } from "./push-dom";
 import { createPushStore } from "./push-store";
 import { ProfileDialog, type ProfileTab } from "./ProfileDialog";
-import { SearchPage } from "./SearchPage";
 import { UserAvatar } from "./UserAvatar";
 import { QuickSwitcher } from "./QuickSwitcher";
 import { usePhoneLayout } from "./phone-layout";
@@ -129,9 +133,11 @@ interface AdminNavLink {
   icon: "members" | "invites" | "workspace";
 }
 
+const fullText = dateText();
+
 function formatLastActivityTitle(iso: string): string {
   const date = new Date(iso);
-  return Number.isNaN(date.getTime()) ? iso : date.toLocaleString();
+  return Number.isNaN(date.getTime()) ? iso : fullText(date);
 }
 
 function workspaceMonogram(name: string): string {
@@ -207,7 +213,16 @@ export function AppShell({
   const presence = usePresence();
   const user = resolveUser(session.user);
   const realtime = useRealtime();
-  const { serverReached } = useConnection();
+  const { opened, serverReached } = useConnection();
+  const { manageInvites, manageMembers, manageWorkspace } = session.capabilities;
+  useEffect(() => {
+    if (!opened) {
+      return undefined;
+    }
+    const controller = new AbortController();
+    void loadLaterScreens({ manageInvites, manageMembers, manageWorkspace }, controller.signal);
+    return () => controller.abort();
+  }, [opened, manageInvites, manageMembers, manageWorkspace]);
   const transport = useWebTransport();
   const theme = useTheme();
   const roleLabel = membership.role === "admin" ? "Admin" : "Member";

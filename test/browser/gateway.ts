@@ -13,10 +13,8 @@ export interface Gateway {
   readonly app: RunningApp;
   /** "down" ends every connection; "bad gateway" is a proxy that runs without its server. */
   state: "up" | "down" | "bad gateway";
-  /** Changes the web app's page, as another build would. */
-  changePage: ((html: string) => string) | null;
-  /** Answers these paths instead of the server. */
-  aliases: Map<string, string>;
+  /** Serves the web app as another build: its scripts have other names, and ask for each other by those. */
+  newBuild: boolean;
   /** Every request that the browser made, as "GET /api/opening". */
   readonly requests: string[];
   /** Keeps the answers to a path back until the returned function is called. */
@@ -24,6 +22,8 @@ export interface Gateway {
   /** Ends the open connections. */
   disconnect(): void;
 }
+
+const NEW_BUILD = ".newbuild.js";
 
 export async function withGateway(fn: (gateway: Gateway) => Promise<void>): Promise<void> {
   let target = 0;
@@ -47,7 +47,7 @@ export async function withGateway(fn: (gateway: Gateway) => Promise<void>): Prom
         host: "127.0.0.1",
         port: target,
         method: request.method,
-        path: `${gateway.aliases.get(url.pathname) ?? url.pathname}${url.search}`,
+        path: `${url.pathname.replace(NEW_BUILD, ".js")}${url.search}`,
         headers: { ...request.headers, "accept-encoding": "identity" },
         agent: false,
       },
@@ -60,8 +60,10 @@ export async function withGateway(fn: (gateway: Gateway) => Promise<void>): Prom
           await holds.get(url.pathname);
           let body = Buffer.concat(chunks);
           const headers = { ...incoming.headers };
-          if (gateway.changePage !== null && headers["content-type"]?.startsWith("text/html")) {
-            body = Buffer.from(gateway.changePage(body.toString("utf8")));
+          const isPage = headers["content-type"]?.startsWith("text/html") ?? false;
+          if ((isPage && gateway.newBuild) || url.pathname.endsWith(NEW_BUILD)) {
+            const names = /((?:assets|\.)\/[\w-]+)\.js\b/g;
+            body = Buffer.from(body.toString("utf8").replace(names, `$1${NEW_BUILD}`));
             delete headers.etag;
           }
           delete headers["transfer-encoding"];
@@ -115,8 +117,7 @@ export async function withGateway(fn: (gateway: Gateway) => Promise<void>): Prom
       client: (options) => new HttpClient(app.baseUrl, { origin: baseUrl, ...options }),
     },
     state: "up",
-    changePage: null,
-    aliases: new Map(),
+    newBuild: false,
     requests: [],
     hold(path) {
       let release = (): void => undefined;
