@@ -201,9 +201,11 @@ export function createChannelMembersStore(options: {
         return;
       }
       const unsubscribeEvents = transport.realtime.subscribe((event) => {
+        // The server sends `presence.snapshot` when a connection opens. A change
+        // before the tab's first one was not announced, and that one is no reconnect.
         if (
-          event.type === "channel-members.updated" &&
-          event.payload.conversationId === channelId
+          event.type === "presence.snapshot" ||
+          (event.type === "channel-members.updated" && event.payload.conversationId === channelId)
         ) {
           handleChange();
         }
