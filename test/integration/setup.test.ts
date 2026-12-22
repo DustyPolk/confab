@@ -652,7 +652,7 @@ describe("setup completion", () => {
       // The Admin is signed in: the session cookie authenticates /api/auth/me.
       const me = await client.get("/api/auth/me");
       expect(me.status).toBe(200);
-      expect(me.json<AuthSessionResponse>()).toEqual(body);
+      expect(me.json<AuthSessionResponse>()).toEqual({ ...body, adminReset: null });
     });
   });
 
@@ -697,7 +697,7 @@ describe("setup completion", () => {
 
       const me = await winnerClient.get("/api/auth/me");
       expect(me.status).toBe(200);
-      expect(me.json<AuthSessionResponse>()).toEqual(winnerBody);
+      expect(me.json<AuthSessionResponse>()).toEqual({ ...winnerBody, adminReset: null });
       expect((await loserClient.get("/api/auth/me")).status).toBe(401);
 
       // Only the winning Workspace/Admin exists: one completion log, closed setup.
@@ -769,7 +769,7 @@ describe("setup completion", () => {
         // The persisted session, Workspace, Admin, and #general survive the restart.
         const me = await client.get("/api/auth/me");
         expect(me.status).toBe(200);
-        expect(me.json<AuthSessionResponse>()).toEqual(setupBody);
+        expect(me.json<AuthSessionResponse>()).toEqual({ ...setupBody, adminReset: null });
         expect(me.setCookies[0]).toContain("confab_session=");
       } finally {
         await second.stop();

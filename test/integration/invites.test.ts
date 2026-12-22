@@ -739,7 +739,7 @@ describe("Invite acceptance", () => {
       // The session authenticates protected endpoints and survives a re-read.
       const me = await invitee.get("/api/auth/me");
       expect(me.status).toBe(200);
-      expect(me.json<AuthSessionResponse>()).toEqual(body);
+      expect(me.json<AuthSessionResponse>()).toEqual({ ...body, adminReset: null });
 
       // The invite is consumed and lists the new User as its consumer.
       const list = await admin.client.get("/api/admin/invites");

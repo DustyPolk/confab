@@ -90,7 +90,7 @@ describe("profile display name", () => {
       // The change is read back through the same session.
       const me = await setup.client.get("/api/auth/me");
       expect(me.status).toBe(200);
-      expect(me.json<AuthSessionResponse>()).toEqual(updated);
+      expect(me.json<AuthSessionResponse>()).toEqual({ ...updated, adminReset: null });
 
       // Secrets are never echoed or logged.
       const logs = app.logs.combined.text;
@@ -178,7 +178,7 @@ describe("profile display name", () => {
       // None of the rejected attempts changed anything.
       const me = await setup.client.get("/api/auth/me");
       expect(me.status).toBe(200);
-      expect(me.json<AuthSessionResponse>()).toEqual(before);
+      expect(me.json<AuthSessionResponse>()).toEqual({ ...before, adminReset: null });
     });
   });
 
@@ -213,7 +213,7 @@ describe("profile display name", () => {
       }
 
       const me = await setup.client.get("/api/auth/me");
-      expect(me.json<AuthSessionResponse>()).toEqual(before);
+      expect(me.json<AuthSessionResponse>()).toEqual({ ...before, adminReset: null });
     });
   });
 
@@ -270,7 +270,7 @@ describe("profile display name", () => {
       // Nothing above changed the profile; the session is still valid.
       const me = await setup.client.get("/api/auth/me");
       expect(me.status).toBe(200);
-      expect(me.json<AuthSessionResponse>()).toEqual(before);
+      expect(me.json<AuthSessionResponse>()).toEqual({ ...before, adminReset: null });
     });
   });
 });
