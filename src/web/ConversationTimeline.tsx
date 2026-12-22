@@ -123,6 +123,8 @@ export function ConversationTimeline({
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const pinnedToBottomRef = useRef(targetMessageSequence === null);
+  /** The height of the list when it was last known to be in place. */
+  const settledHeightRef = useRef(0);
   const scrollToBottomOnLoadRef = useRef(false);
   const scrolledTargetKeyRef = useRef<string | null>(null);
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -328,6 +330,7 @@ export function ConversationTimeline({
     };
     let observed = false;
     const observer = new ResizeObserver(() => {
+      settledHeightRef.current = container.clientHeight;
       if (observed) {
         stayAtBottom();
       }
@@ -345,6 +348,11 @@ export function ConversationTimeline({
   const handleScroll = useCallback((): void => {
     const container = scrollRef.current;
     if (container === null) {
+      return;
+    }
+    // A resize reports earlier scrolling first, measured against the new height. An opening keyboard
+    // would then look like scrolling away from the newest Message; the observer above handles it.
+    if (container.clientHeight !== settledHeightRef.current) {
       return;
     }
     const distanceFromBottom =

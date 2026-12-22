@@ -20,6 +20,7 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   lists stay loaded and live while the Channel is open.
 - In the Home Screen app on an iPhone, the message box, tab bar, menus, and dialogs no longer run into
   the rounded corners at the bottom of the display.
+- Opening the on-screen keyboard right after the message list moved no longer hides the newest Messages.
 
 ## [0.4.0-beta.1] - 2026-12-22
 
