@@ -680,6 +680,8 @@ export interface OpenedConfab {
    * back (`/ws?opened=`), and learns whether anything changed in between.
    */
   mark: string;
+  /** False when the Member chose at sign-in that this device keeps no Device copy. */
+  keepsDeviceCopy: boolean;
   session: AuthSessionResponse;
   conversations: ConversationListResponse;
   /** Only for the address of a Channel that the Member is not in, which has to be looked up. */

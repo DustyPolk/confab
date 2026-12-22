@@ -999,4 +999,19 @@ describe("application migrations", () => {
     ]);
     db.close();
   });
+
+  it("lets the sessions from before keep a Device copy (Migration 31)", () => {
+    const db = openMigrated(30);
+    db.exec(`
+      INSERT INTO users (id, email, handle, display_name, password_hash, created_at, updated_at)
+      VALUES ('usr_a', 'ada@example.test', 'ada', 'Ada', 'hash', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+      INSERT INTO sessions (id, user_id, token_hash, created_at, last_used_at, expires_at)
+      VALUES ('ses_a', 'usr_a', 'h1', '2026-11-20T00:00:00.000Z', '2026-12-01T00:00:00.000Z', '2026-12-31T00:00:00.000Z');
+    `);
+    const migration = MIGRATIONS.find((entry) => entry.name === "session_device_copy_choice")!;
+    for (const statement of migration.statements) db.exec(statement);
+    expect({ ...db.prepare("SELECT keeps_device_copy FROM sessions").get() }).toEqual({ keeps_device_copy: 1 });
+    expect(() => db.exec("UPDATE sessions SET keeps_device_copy = 2")).toThrow();
+    db.close();
+  });
 });

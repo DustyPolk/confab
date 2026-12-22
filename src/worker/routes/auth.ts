@@ -210,6 +210,8 @@ export async function handleAuthLogin({
     previousSessionTokenHash:
       previousToken === null ? null : await hashSessionToken(previousToken),
     device: readSessionDevice(request),
+    // Anything but a clear yes, or no answer at all, keeps nothing on the device.
+    keepsDeviceCopy: body.value.keepsDeviceCopy === undefined || body.value.keepsDeviceCopy === true,
   });
   if (completion.status !== "created") {
     return invalidCredentialsResponse();

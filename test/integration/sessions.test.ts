@@ -114,6 +114,8 @@ describe("a Member's signed-in devices", () => {
           "created_at",
           "expires_at",
           "id",
+          // What the Member chose at sign-in, not something about the device.
+          "keeps_device_copy",
           "last_used_at",
           "revoked_at",
           "system",

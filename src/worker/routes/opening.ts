@@ -37,7 +37,12 @@ export async function handleOpening({ request, env, ctx }: ApiPublicContext): Pr
   const { session, adminReset, ...rest } = opened;
   const body: OpeningResponse = {
     ...status,
-    opened: { mark, session: { ...toAuthSessionResponse(session.identity, env), adminReset }, ...rest },
+    opened: {
+      mark,
+      keepsDeviceCopy: session.keepsDeviceCopy,
+      session: { ...toAuthSessionResponse(session.identity, env), adminReset },
+      ...rest,
+    },
   };
   return jsonResponse(body, {
     headers: {
