@@ -258,8 +258,8 @@ export function ConversationTimeline({
     [timeline.entries],
   );
 
-  // A Conversation opens with only the Messages that fit on screen. The ones above
-  // follow at once, when that frame no longer waits for them.
+  // A Conversation opens with only the Messages that fit on screen. The ones above, and
+  // the action buttons, follow at once, when that frame no longer waits for them.
   const openKey = timeline.loading ? null : resetKey;
   const newestOnly =
     useDeferredValue(openKey, null) !== openKey &&
@@ -560,6 +560,7 @@ export function ConversationTimeline({
                           }
                           canModeratePublicChannel={canModeratePublicChannel}
                           onOpenThread={conversationId !== null ? handleOpenThread : undefined}
+                          actionsFollow={newestOnly}
                           onRetry={handleRetry}
                           retryDisabled={entry.kind === "local" && timeline.sending}
                           onEditMessage={engine.editMessage}

@@ -97,6 +97,8 @@ export interface MessageItemProps {
   onAddReaction?: (messageId: string, emoji: string) => Promise<void>;
   /** Removes the acting Member's own Reaction; rejects with an API error on failure. */
   onRemoveReaction?: (messageId: string, emoji: string) => Promise<void>;
+  /** Leaves the action buttons out, for a first frame in which nobody can press them yet. */
+  actionsFollow?: boolean;
   /** Whether this Message is currently pinned in the Conversation. */
   isPinned?: boolean;
   /** Pins this Message in the Conversation; rejects with an API error on failure. */
@@ -129,6 +131,7 @@ export const MessageItem = memo(function MessageItem({
   onDeleteMessage,
   onAddReaction,
   onRemoveReaction,
+  actionsFollow = false,
   isPinned = false,
   onPinMessage,
   onUnpinMessage,
@@ -429,6 +432,8 @@ export const MessageItem = memo(function MessageItem({
       className={`message-item message-item--${view.state}${
         isCompactRow ? " message-item--compact" : ""
       }${isTombstone ? " message-item--tombstone" : ""}${
+        showHoverBar ? " message-item--actions" : ""
+      }${
         reactions.pickerOpen ? " message-item--picker-open" : ""
       }${highlighted ? " message-item--highlighted" : ""}`}
       data-message-state={view.state}
@@ -439,7 +444,7 @@ export const MessageItem = memo(function MessageItem({
       data-tombstone={isTombstone ? "true" : undefined}
       data-compact={isCompactRow ? "true" : undefined}
     >
-      {showHoverBar ? (
+      {showHoverBar && !actionsFollow ? (
         <div
           className="message-hover-bar"
           role="toolbar"
@@ -543,7 +548,7 @@ export const MessageItem = memo(function MessageItem({
           ) : null}
         </div>
       ) : null}
-      {showHoverBar ? (
+      {showHoverBar && !actionsFollow ? (
         <button
           type="button"
           className="message-more-btn"
