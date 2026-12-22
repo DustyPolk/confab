@@ -9,18 +9,25 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 
 ## [Unreleased]
 
+## [0.5.0-beta.1] - 2026-12-22
+
 ### Upgrade notes
 
+- **Take and check a backup first. You can't go back by starting the older version.** The database
+  migrates from schema 29 to 32 (Migration 30: browser and system names for each session, and the
+  90-day limit; Migration 31: whether a session may keep Messages on the device; Migration 32:
+  two-factor sign-in, off for everyone). An earlier image refuses the migrated data. A rollback
+  restores the snapshot from before the upgrade, without anything written since.
 - **With email on, Admins no longer see password reset links.** The link goes only to the Member's
   address. If a Member has lost their mailbox, the operator has to help them.
+- **With email off, an Admin still sees the reset links they make** and could use one to read a Member's
+  private Channels and DMs. To close that, turn email on. Two-factor sign-in also stops it for each
+  Member who turns it on.
 - A reset link that an Admin made before the upgrade keeps working for up to 7 days. The Member now sees
   a warning about it, and the Member or an Admin can cancel it.
 - **Everyone now signs in again at least every 90 days.** The upgrade ends every session that began more
   than 90 days ago, even one in use. Those Members have to sign in again, and their push notifications
   stop until they do. Tell them before you upgrade.
-- Take a backup first. The database migrates from schema 29 to 32 (Migration 30: browser and system
-  names for each session, and the 90-day limit; Migration 31: whether a session may keep Messages on
-  the device; Migration 32: two-factor sign-in, off for everyone). An earlier image refuses the migrated data.
 - **Copy Caddy's certificates once, before `docker compose up -d`.** Caddy no longer runs as root, so it
   keeps its certificates in a new volume, `confab_proxy-data`. The command is in
   `docs/deployment.md`, "Upgrade steps", step 2. If you skip it, Caddy gets new certificates by
@@ -36,7 +43,6 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 - Snapshots taken before this release still restore. They bring back their own `compose.yaml`, with
   Caddy as root and no limits, and the restore says so: put this release's `compose.yaml` back
   afterwards and run `docker compose up -d`.
-
 - **Browsers now keep recent Messages on the device**, private Channels and DMs included, so that Confab
   opens at once. Tell Members who share a computer to choose "Don't keep Messages on this device" when
   they sign in. Sessions from before the upgrade keep a copy; sign out and in again to choose.

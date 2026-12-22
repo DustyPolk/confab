@@ -4,13 +4,13 @@
 
 **Blocked by:** 06, 07, 08
 
-**Status:** ready-for-human
+**Status:** done
 
 - [x] A profile of opening and switching on the slow phone setting names what takes the time, and is written in this ticket before anything is changed.
 - [x] Code that the first screen doesn't need, such as the Admin pages, is loaded later, without a visible wait when it is needed.
 - [x] Both slow phone limits are met in the speed check, and it now enforces them.
 - [x] Screen readers, find in page, text selection, and jumping to a Message work as before.
-- [ ] The maintainer has tried it on a real iPhone.
+- [x] The maintainer has tried it on a real iPhone.
 
 ## Profile, before anything was changed
 
@@ -67,4 +67,4 @@ before and two after, taking turns:
 On the CI runner the slow phone switches in 43 ms and reopens in 226 ms, the middle of ten runs. The speed
 check now holds both to these times, with allowances of 35 and 90 ms. So reopening fails above 316 ms.
 
-**Still open:** the maintainer has to try a real iPhone.
+The maintainer tried it on a real iPhone on 2026-12-22, before the merge.
