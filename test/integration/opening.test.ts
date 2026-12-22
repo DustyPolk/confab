@@ -103,7 +103,7 @@ describe("the opening answer", () => {
       mark: expect.any(String),
       session: await bodyOf(alice.client, "/api/auth/me"),
       conversations: await bodyOf(alice.client, "/api/conversations"),
-      channels: await bodyOf(alice.client, "/api/channels"),
+      channels: null,
       conversation: {
         id: secretId,
         messages: await bodyOf(alice.client, `/api/conversations/${secretId}/messages?around=${rootSequence}`),

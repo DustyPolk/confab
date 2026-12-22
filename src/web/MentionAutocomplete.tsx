@@ -4,6 +4,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ChangeEvent,
   type KeyboardEvent,
   type RefObject,
@@ -17,8 +18,7 @@ import {
   findMentionQuery,
   type MentionQuery,
 } from "../shared/mentions";
-import { ApiRequestError, fetchMembers } from "./api";
-import { useRealtime } from "./realtime";
+import { useOpenedConversations } from "./opened-conversations-context";
 import { useUserIdentity } from "./user-identity";
 
 /** Where the composer's eligible Mention recipients come from. */
@@ -33,7 +33,6 @@ export interface UseMentionCandidatesParams {
   /** Recipient for a not-yet-created DM (`new_dm`); only recipient and self are eligible. */
   recipient?: MemberDirectoryEntry | null;
   session: AuthSessionResponse;
-  onUnauthorized: () => void;
 }
 
 const NO_MEMBERS: readonly MemberDirectoryEntry[] = [];
@@ -50,8 +49,8 @@ function selfEntry(session: AuthSessionResponse): MemberDirectoryEntry {
 /**
  * The active Members who have access to the active Conversation, for Handle
  * autocomplete: the open Channel's member list for Channels, the two active
- * participants for DMs (loaded here), and recipient plus self for a new DM. Non-members,
- * deactivated Members, and inactive neighbors are never candidates. A failed
+ * participants for DMs, and recipient plus self for a new DM. Non-members,
+ * Members deactivated when the list was loaded, and inactive neighbors are never candidates. A failed
  * directory request leaves autocomplete empty instead of interrupting the
  * composer; a 401 still signs the tab out. Reserved channel-wide words are
  * filtered out by `filterMentionCandidates`.
@@ -63,88 +62,50 @@ export function useMentionCandidates(params: UseMentionCandidatesParams): Member
     counterpart = null,
     recipient = null,
     session,
-    onUnauthorized,
   } = params;
-  const { reconnectCount } = useRealtime();
   const { resolveUser } = useUserIdentity();
-  const [candidates, setCandidates] = useState<MemberDirectoryEntry[]>([]);
-  const onUnauthorizedRef = useRef(onUnauthorized);
-  const prevKeyRef = useRef<string | null>(null);
-
+  const { directory } = useOpenedConversations();
+  const isDm = kind === "dm";
   useEffect(() => {
-    onUnauthorizedRef.current = onUnauthorized;
-  }, [onUnauthorized]);
+    if (isDm) {
+      directory.resume();
+      return () => directory.pause();
+    }
+    return undefined;
+  }, [directory, isDm]);
+  const { value: activeMembers } = useSyncExternalStore(
+    directory.subscribe,
+    directory.getSnapshot,
+  );
 
-  const key =
-    kind === "dm"
-      ? `dm:${session.user.id}:${counterpart?.id ?? ""}`
-      : kind === "new_dm"
-        ? `new_dm:${session.user.id}:${recipient?.id ?? ""}`
-        : kind;
-
+  // Someone who joined after the directory was loaded is not in it yet.
+  const counterpartId = isDm ? (counterpart?.id ?? null) : null;
   useEffect(() => {
-    if (kind === "none" || kind === "channel") {
-      setCandidates([]);
-      return;
+    const loaded = directory.getSnapshot().value;
+    if (
+      counterpartId !== null &&
+      loaded !== null &&
+      !loaded.some((member) => member.id === counterpartId)
+    ) {
+      directory.refresh();
     }
-    if (kind === "new_dm") {
-      const self = selfEntry(session);
-      const entries: MemberDirectoryEntry[] = [];
-      if (recipient !== null) {
-        entries.push(recipient);
-      }
-      if (self.id !== recipient?.id) {
-        entries.push(self);
-      }
-      setCandidates(entries);
-      return;
-    }
+  }, [directory, counterpartId]);
 
-    const controller = new AbortController();
-    let active = true;
-    const keyChanged = prevKeyRef.current !== key;
-    prevKeyRef.current = key;
-    // Never show the previous Conversation's Members while the new directory loads,
-    // but keep current candidates visible during silent reconnect refreshes.
-    if (keyChanged) {
-      setCandidates([]);
+  const self = session.user;
+  return useMemo(() => {
+    let eligible: readonly MemberDirectoryEntry[] = NO_MEMBERS;
+    if (kind === "channel") {
+      eligible = channelMembers ?? NO_MEMBERS;
+    } else if (kind === "dm") {
+      eligible = (activeMembers ?? NO_MEMBERS).filter(
+        ({ id }) => id === self.id || id === counterpartId,
+      );
+    } else if (kind === "new_dm") {
+      const others = recipient !== null && recipient.id !== self.id ? [recipient] : [];
+      eligible = [...others, selfEntry(session)];
     }
-    async function load(): Promise<void> {
-      try {
-        if (kind === "dm" && counterpart !== null) {
-          const result = await fetchMembers(controller.signal);
-          if (!active) {
-            return;
-          }
-          const allowed = new Set([session.user.id, counterpart.id]);
-          setCandidates(result.members.filter((member) => allowed.has(member.id)));
-          return;
-        }
-        setCandidates([]);
-      } catch (error) {
-        if (!active) {
-          return;
-        }
-        if (error instanceof ApiRequestError && error.status === 401) {
-          onUnauthorizedRef.current();
-          return;
-        }
-        if (keyChanged) {
-          setCandidates([]);
-        }
-      }
-    }
-    void load();
-    return () => {
-      active = false;
-      controller.abort();
-    };
-    // `key` encodes kind and the Conversation/participant identifiers the load depends on;
-    // `reconnectCount` reconciles candidates missed while offline.
-  }, [key, reconnectCount]);
-
-  const eligible = kind === "channel" ? (channelMembers ?? NO_MEMBERS) : candidates;
-  return useMemo(() => eligible.map(resolveUser), [eligible, resolveUser]);
+    return eligible.map(resolveUser);
+  }, [kind, channelMembers, activeMembers, counterpartId, recipient, self.id, session, resolveUser]);
 }
 
 export interface UseMentionAutocompleteParams {

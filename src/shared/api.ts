@@ -682,7 +682,7 @@ export interface OpenedConfab {
   mark: string;
   session: AuthSessionResponse;
   conversations: ConversationListResponse;
-  /** Null unless the address is a Channel's. */
+  /** Only for the address of a Channel that the Member is not in, which has to be looked up. */
   channels: ChannelDirectoryResponse | null;
   /** The addressed Conversation; null when there is none that the Member is in. */
   conversation: OpenedConversation | null;

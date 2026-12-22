@@ -18,6 +18,8 @@ import { AdminResetWarning } from "./AdminResetWarning";
 import { AdminWorkspacePage } from "./AdminWorkspacePage";
 import {
   ApiRequestError,
+  fetchConversationPins,
+  fetchMembers,
   leaveChannel,
   markConversationRead,
   signOut,
@@ -61,6 +63,9 @@ import {
 } from "./Icons";
 import { MentionsPage } from "./MentionsPage";
 import { LeaveChannelConfirm } from "./LeaveChannelConfirm";
+import { createOpenedConversations } from "./opened-conversations";
+import { OpenedConversationsProvider } from "./opened-conversations-context";
+import { dropOpeningAnswers } from "./opening-answers";
 import { NewDirectMessagePage } from "./NewDirectMessagePage";
 import { createDefaultPushBrowser, listenForNotificationOpen, pushApi } from "./push-dom";
 import { createPushStore } from "./push-store";
@@ -318,9 +323,44 @@ export function AppShell({
   );
 
   const refreshConversations = useCallback(
-    (): Promise<ConversationSummary[] | null> => sidebarStore.refresh(),
+    (): Promise<ConversationSummary[] | null> => {
+      // Often because access was lost, so nothing from the opening answer may be used after it.
+      dropOpeningAnswers();
+      return sidebarStore.refresh();
+    },
     [sidebarStore],
   );
+
+  const onSignedOutRef = useRef(onSignedOut);
+  onSignedOutRef.current = onSignedOut;
+  // A new one for each connection and Member: signing out and in never finds what was kept before.
+  const openedConversations = useMemo(
+    () =>
+      createOpenedConversations({
+        transport,
+        fetchPins: async (conversationId, signal) =>
+          (await fetchConversationPins(conversationId, signal)).pins,
+        fetchMembers: async (signal) => (await fetchMembers(signal)).members,
+        onSignedOut: () => onSignedOutRef.current(),
+        onAccessLost: async () => {
+          await refreshConversations();
+        },
+      }),
+    [transport, refreshConversations, session.user.id],
+  );
+  useEffect(() => {
+    // The list is right after a lost connection too, when the event that ended access was missed.
+    const unsubscribe = sidebarStore.subscribe(() => {
+      const listed = sidebarStore.getSnapshot().conversations;
+      if (listed !== null) {
+        openedConversations.keepOnly(new Set(listed.map((conversation) => conversation.id)));
+      }
+    });
+    return () => {
+      unsubscribe();
+      openedConversations.clear();
+    };
+  }, [openedConversations, sidebarStore]);
 
   const handleConversationReadState = useCallback(
     (state: ConversationReadState): void => {
@@ -1540,5 +1580,9 @@ export function AppShell({
     </div>
   );
 
-  return <AppMenuActionsProvider value={menuActions}>{shell}</AppMenuActionsProvider>;
+  return (
+    <OpenedConversationsProvider value={openedConversations}>
+      <AppMenuActionsProvider value={menuActions}>{shell}</AppMenuActionsProvider>
+    </OpenedConversationsProvider>
+  );
 }

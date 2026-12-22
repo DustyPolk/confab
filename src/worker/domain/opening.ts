@@ -101,10 +101,6 @@ export function openConfab(
     return opened;
   }
 
-  if (route.kind !== "dm") {
-    const directory = listPublicChannels(sql, { actingUserId });
-    opened.channels = directory.status === "ok" ? { channels: directory.channels } : null;
-  }
   const conversationId = conversations.find((entry) => {
     switch (route.kind) {
       case "dm":
@@ -116,6 +112,10 @@ export function openConfab(
     }
   })?.id;
   if (conversationId === undefined) {
+    if (route.kind !== "dm") {
+      const directory = listPublicChannels(sql, { actingUserId });
+      opened.channels = directory.status === "ok" ? { channels: directory.channels } : null;
+    }
     return opened;
   }
 

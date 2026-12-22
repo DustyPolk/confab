@@ -64,6 +64,14 @@ says why it exists.
 It may show before the server answers. So someone who was just removed can briefly see Messages
 already on their device, and keeps seeing them while it is offline, for at most 7 days.
 
+## What an open tab keeps in memory
+
+A tab keeps the 30 Conversations opened last, so that going back to one shows it at once. This is for
+display only, like the Device copy, and nothing of it is written to the device. A Conversation is
+dropped as soon as the tab learns that the Member lost access: from the realtime event, from the
+Conversation list after a lost connection, or from a refused request. Signing out drops everything.
+`test/unit/opened-conversations.test.ts` and `test/browser/opened-conversations.spec.ts` check this.
+
 ## Changing Confab
 
 1. Read the rules that your change touches. A new route touches at least S1, S2, S4, and S9.

@@ -5,5 +5,5 @@
     "jsx": "react-jsx",
     "types": ["vite/client"]
   },
-  "include": ["src/web/**/*.ts", "src/web/**/*.tsx"]
+  "include": ["src/web/**/*.ts", "src/web/**/*.tsx", "test/unit/web/**/*.ts"]
 }

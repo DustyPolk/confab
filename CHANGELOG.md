@@ -70,6 +70,9 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 
 - Opening Confab takes one request instead of a chain of four, so Messages show sooner after a reload or
   a sign-in, above all on a slow connection. Tabs from before the upgrade keep working.
+- Going back to a Conversation opened earlier in the same tab shows it at once, where you left it, with
+  what happened meanwhile already in it. It no longer waits for the server. The last 30 opened
+  Conversations are kept in the tab's memory until you sign out, reload, or lose access to them.
 - A session ends 90 days after sign-in, however often it is used. It still ends after 30 days without
   use.
 

@@ -29,10 +29,10 @@ A sent Message already shows in the very next frame, and the rest of the time is
 
 - Reopening waits for one answer, `GET /api/opening`. The times above are from before that, when it
   took four steps that waited for each other.
-- Switching forgets the Conversation you left. Coming back requests the Messages again, along with
-  every Channel, the member list, and the Pins.
-- On the slow phone about 100 ms of a 423 ms switch is the network. The rest appears to be rendering,
-  so keeping Messages in memory is not enough there.
+- Switching to a Conversation opened before waits for no request: the tab keeps the last 30 in memory
+  (`src/web/opened-conversations.ts`). On the development machine that took the laptop from 99 to
+  about 40 ms and the slow phone from 331 to 209 and 227 ms (one run before, two after, 2026-12-22).
+  What is left is rendering, so the slow phone does not meet its limit yet.
 
 ## Keeping them
 
@@ -53,7 +53,7 @@ limit is lowered with it.
 | Journey | Requests | Steps |
 | --- | --- | --- |
 | Reopen Confab until Messages show | 2 | 1 |
-| Switch to a Conversation opened before | 5 | 1 |
+| Switch to a Conversation opened before | 0 | 0 |
 
 Times vary from run to run and from machine to machine, so each has an allowance on top of its limit.
 The limit is the middle of the medians of the runs. The allowance is twice the distance from there to
