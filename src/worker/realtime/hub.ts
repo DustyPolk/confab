@@ -43,11 +43,8 @@ import {
   buildSessionRevokedEvent,
   buildThreadReadStateUpdatedEvent,
   buildUserUpdatedEvent,
+  type ChannelContentEvent,
   type PinUpdatedPayload,
-  type ProjectUpdatedEvent,
-  type TaskUpdatedEvent,
-  type NoteUpdatedEvent,
-  type WhiteboardUpdatedEvent,
   type RealtimeRevocationReason,
 } from "../../shared/realtime";
 import { buildSessionCookie, readSessionToken } from "../auth/session";
@@ -1046,12 +1043,12 @@ export function publishChannelMembersUpdated(state: DurableObjectState, channelI
 }
 
 /**
- * Publishes a Project, Task, or Whiteboard change to every authorized active
- * socket of its Channel (strictly enforcing ADR-0003).
+ * Publishes a Channel content change to every authorized active socket of its
+ * Channel (strictly enforcing ADR-0003).
  */
 export function publishChannelContentEvent(
   state: DurableObjectState,
-  event: ProjectUpdatedEvent | TaskUpdatedEvent | WhiteboardUpdatedEvent | NoteUpdatedEvent,
+  event: ChannelContentEvent,
 ): void {
   const { conversationId } = event.payload;
   const payload = JSON.stringify(event);
