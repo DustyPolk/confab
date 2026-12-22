@@ -18,9 +18,9 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 - **Everyone now signs in again at least every 90 days.** The upgrade ends every session that began more
   than 90 days ago, even one in use. Those Members have to sign in again, and their push notifications
   stop until they do. Tell them before you upgrade.
-- Take a backup first. The database migrates from schema 29 to 31 (Migration 30: browser and system
+- Take a backup first. The database migrates from schema 29 to 32 (Migration 30: browser and system
   names for each session, and the 90-day limit; Migration 31: whether a session may keep Messages on
-  the device). An earlier image refuses the migrated data.
+  the device; Migration 32: two-factor sign-in, off for everyone). An earlier image refuses the migrated data.
 - **Copy Caddy's certificates once, before `docker compose up -d`.** Caddy no longer runs as root, so it
   keeps its certificates in a new volume, `confab_proxy-data`. The command is in
   `docs/deployment.md`, "Upgrade steps", step 2. If you skip it, Caddy gets new certificates by
@@ -30,6 +30,9 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   root.
 - workerd may now use at most 2 GiB of memory and Caddy 1 GiB. That suits about 2,000 connected
   Members. For more, set `CONFAB_WORKERD_MEMORY` (and `CONFAB_CADDY_MEMORY`) in `env/production.env`.
+- **Backups now contain the authenticator keys** of Members who use two-factor sign-in. Someone with a
+  backup could make their codes, though not their passwords. Keep the server's clock right (NTP), or
+  codes are refused.
 - Snapshots taken before this release still restore. They bring back their own `compose.yaml`, with
   Caddy as root and no limits, and the restore says so: put this release's `compose.yaml` back
   afterwards and run `docker compose up -d`.
@@ -50,6 +53,14 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 
 ### Added
 
+- **Two-factor sign-in.** A Member can turn it on in their profile, on the **Password** tab. Signing in
+  then also needs a code from an authenticator app, or one of ten recovery codes. No password reset and
+  no Admin gets past it. Their other devices are told when it is turned on or off, and when a recovery
+  code is used. `TWO_FACTOR_CODE_RATE_LIMIT_MAX` (10) and `TWO_FACTOR_CODE_RATE_LIMIT_WINDOW_SECONDS`
+  (3600) limit wrong codes.
+- Whoever runs the server can turn it off for a Member who lost the app and the recovery codes: set
+  `TURN_OFF_TWO_FACTOR_FOR` to their Handle and restart (`docs/deployment.md`, "Turning off someone's
+  two-factor sign-in"). It works once.
 - **Confab opens at once.** It shows the sidebar and the newest Messages from a copy on the device, then
   updates them in place when the server answers. The copy holds at most 50 Messages of each of the 30
   Conversations opened last. Signing out wipes it, and `docs/security-model.md` has all the limits.

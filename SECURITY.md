@@ -47,6 +47,12 @@ operator runbook is in [docs/deployment.md](docs/deployment.md).
   can see where they are signed in and end any of those sessions (profile, **Devices**). For that list
   Confab stores the browser's and system's names, such as "Firefox on Windows", and no IP address.
   Changing a password revokes all other sessions and closes their WebSockets.
+- **Two-factor sign-in:** a Member can require a code from an authenticator app (TOTP) at sign-in, in
+  their profile under **Password**. No reset link and no Admin gets past it. Each code works once, and
+  wrong ones are limited to 10 an hour for each account. Recovery codes are stored only as hashes. The
+  authenticator key has to be stored readable, so the database and every backup contain it. Someone who
+  loses both the app and the recovery codes needs the operator, who turns it off with a server setting
+  and a restart ([ADR-0014](docs/adr/0014-two-factor-sign-in.md)).
 - **On the device:** the web app keeps the sidebar and recent Messages in the browser's storage, so that
   it opens at once. Signing out wipes them, also without a connection, and so do 7 days without an
   answer from the server. Someone who can use a Member's unlocked browser can read them. On a shared
@@ -208,7 +214,8 @@ Storage are documented by restic but were not run against those providers in thi
   that Member and can read their private Channels and DMs. Every device where the Member is signed in
   shows who made the link and when, at once and until it is used, cancelled, or expired, and the Member
   can cancel it there. A Member who isn't looking at Confab finds out only afterwards, because using the
-  link signs them out everywhere. Give the Admin role only to people you would trust with that, or turn
+  link signs them out everywhere. Two-factor sign-in stops this for each
+  Member who turns it on. Give the Admin role only to people you would trust with that, or turn
   email on: the link then goes only to the Member's address
   ([ADR-0013](docs/adr/0013-admins-do-not-see-reset-links-when-email-is-on.md)). A link made while email
   was off, or before the upgrade that added this, keeps working for up to 7 days after email is turned

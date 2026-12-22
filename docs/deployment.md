@@ -177,6 +177,9 @@ print the text to the terminal, so fix the value rather than ignore the warning.
 | `SIGN_IN_RATE_LIMIT_WINDOW_SECONDS` | no | `900` | Optional sign-in throttling window length in seconds (positive integer). |
 | `PASSWORD_CHANGE_RATE_LIMIT_MAX` | no | `10` | Optional per-User password-change throttling: attempts allowed per window (positive integer). A successful change clears that User's window. |
 | `PASSWORD_CHANGE_RATE_LIMIT_WINDOW_SECONDS` | no | `900` | Optional password-change throttling window length in seconds (positive integer). |
+| `TWO_FACTOR_CODE_RATE_LIMIT_MAX` | no | `10` | Optional throttling of wrong authenticator-app codes per User, from all IPs together: attempts allowed per window (positive integer). A right code clears that User's window. Recovery codes don't count. |
+| `TWO_FACTOR_CODE_RATE_LIMIT_WINDOW_SECONDS` | no | `3600` | Optional authenticator-app code throttling window length in seconds (positive integer). |
+| `TURN_OFF_TWO_FACTOR_FOR` | no | workerd app | The Handle of one Member whose two-factor sign-in the next start turns off, once. See [Turning off someone's two-factor sign-in](#turning-off-someones-two-factor-sign-in). |
 | `INVITE_INSPECT_RATE_LIMIT_MAX` | no | `10` | Optional invite inspection throttling per deployment: attempts allowed per window (positive integer). A valid pending invite inspection clears the window. |
 | `INVITE_INSPECT_RATE_LIMIT_WINDOW_SECONDS` | no | `900` | Optional invite inspection throttling window length in seconds (positive integer). |
 | `INVITE_ACCEPT_RATE_LIMIT_MAX` | no | `10` | Optional invite acceptance throttling per deployment: attempts allowed per window (positive integer). A successful acceptance clears the window. |
@@ -277,6 +280,41 @@ cookie, and only its SHA-256 hash is stored.
 
 `GET /api/health` does not require a session. All Workspace data, profile, and auth endpoints other
 than sign-in and the public setup/invite/reset inspection paths require an active session.
+
+### Two-factor sign-in in production
+
+A Member can turn on two-factor sign-in in their profile, on the **Password** tab. Signing in then also
+needs a code from an authenticator app, or one of ten recovery codes that Confab shows once. Nothing
+has to be set up on the server, but its clock must be right: a code that is more than about 30 seconds
+off is refused. Keep NTP on.
+
+A password reset does not turn it off, and an Admin can't. Each backup contains the authenticator
+keys, so protect backups like the live database
+([ADR-0014](adr/0014-two-factor-sign-in.md)).
+
+### Turning off someone's two-factor sign-in
+
+Only for a Member who lost both their authenticator app and their recovery codes.
+
+1. Make sure that it is really them, in person or on a call. An email or a message in Confab is not
+   enough: someone who stole the account would ask the same way.
+2. Set their Handle in `env/production.env`: `TURN_OFF_TWO_FACTOR_FOR=ada`. One Handle, with or without
+   the `@`. The Members screen shows it.
+3. Restart `workerd`: `docker compose up -d --force-recreate workerd`.
+4. Check the result: `docker compose logs workerd | grep TURN_OFF_TWO_FACTOR_FOR`.
+
+   | The log says | Meaning |
+   | --- | --- |
+   | `two-factor sign-in was turned off for the Member in ...` | Done. Every device where they are signed in is told. |
+   | `... matches no Member's Handle` | A typo. Nothing changed, and Confab runs normally. Correct it and restart. |
+   | `... names a Member whose two-factor sign-in is not on` | Nothing to turn off. Check that it is the right person. |
+   | `... was already used and does nothing now` | The setting was left in place. Remove it. |
+
+5. Remove the setting. The Member signs in with their password, and can turn two-factor sign-in on again.
+
+It works once. If you leave it in place, later restarts do nothing, even after the Member turned
+two-factor sign-in on again. To use it for the same Member a second time, start `workerd` once without
+the setting first.
 
 ### Invitations in production
 
@@ -559,7 +597,7 @@ triggers, so it adds no migration, env binding, or persistence; ticket 12 adds m
 10 (`conversation_read_positions` and `thread_participants`) for read state and Thread
 participation, ticket 16 adds migration 11 (`message_mentions`) for structured Mentions, and
 ticket 17 adds migration 12 (`message_mentions_user_created_idx` and the mention-created
-Thread-participant backfill), so the next migration number was 13 then (Migrations 13 to 31 are listed under [Schema migrations](#schema-migrations)). Replies claim 0–10 pending Attachments atomically with the Reply and
+Thread-participant backfill), so the next migration number was 13 then (Migrations 13 to 32 are listed under [Schema migrations](#schema-migrations)). Replies claim 0–10 pending Attachments atomically with the Reply and
 may be Attachment-only, with the same ownership, limit, idempotency, and Tombstone rules as root
 Messages, and each Reply resolves and carries its own structured `mentions` with the same
 active-Member/Conversation-access rules as roots (see
@@ -953,7 +991,7 @@ adds migration 8 for Attachments, ticket 14 adds migration 9 (`messages.reaction
 and `message_reactions`), ticket 15 adds migration 10 for read positions and Thread participation,
 and ticket 16 adds migration 11 (`message_mentions`), and ticket 17 adds migration 12
 (`message_mentions_user_created_idx` and mention-participant backfill); the next migration
-number was 13 then (see [Schema migrations](#schema-migrations) for 13 to 31).
+number was 13 then (see [Schema migrations](#schema-migrations) for 13 to 32).
 
 - **Creation and sending:** `POST /api/dm/:recipientUserId/messages` requires an active session, a
   same-origin `Origin`, and an active recipient. The body is `{ "body", "clientMessageId",
@@ -1798,7 +1836,7 @@ you need to distinguish container stdout from stderr.
   memberships, DM participants, and Thread authors) and migration 11 (`message_mentions`) run
   automatically on upgrade of an existing data directory and are idempotent, as does migration 12
   (`message_mentions_user_created_idx` plus mention-created Thread-participant backfill). Migrations
-  13 to 31 are listed under [Schema migrations](#schema-migrations).
+  13 to 32 are listed under [Schema migrations](#schema-migrations).
   Ticket 10's realtime sockets use
   the hibernatable WebSocket API owned by the existing Workspace DO and add no persistence,
   migration, or env binding. Ticket 11's Threads and Replies reuse migration 5's
@@ -3279,7 +3317,7 @@ returns `503` and WebSockets reconnect), and the application owns all schema mig
 | Build stage Node | `node:26.12.1-trixie-slim`, by digest | `docker/production.Dockerfile`, snapshot `image.pinned.nodeBuildImage` |
 | Application image | `ghcr.io/dustypolk/confab:<version>`; a published version is never replaced | snapshot `image.app.id` and `image.app.ref` |
 | Worker name / state layout | Worker `confab`; Durable Object `Workspace` (`storage: sqlite`) in `confab-Workspace/`; local R2 binding `FILES` in `r2/` | `wrangler.jsonc`, snapshot `worker` |
-| SQLite migrations | Application-owned, versioned, idempotent; run on Workspace DO startup. V1 ships migrations 1–12: tickets 01–13 use migrations 1–8 (migration 8 is `attachments`/`attachment_cleanup`); ticket 14 adds migration 9 (`messages.reactions_version`/`message_reactions`); ticket 15 adds migration 10 (`conversation_read_positions`/`thread_participants`, with backfill); ticket 16 adds migration 11 (`message_mentions`); ticket 17 adds migration 12 (`message_mentions_user_created_idx` plus mention-created Thread-participant backfill). Migrations 13 to 31 followed and are listed under [Schema migrations](#schema-migrations). The next free migration number is **32**; later changes append migrations 32+, listed in `src/worker/migrations.ts` at the commit being deployed. | `src/worker/migrations.ts`, this document |
+| SQLite migrations | Application-owned, versioned, idempotent; run on Workspace DO startup. V1 ships migrations 1–12: tickets 01–13 use migrations 1–8 (migration 8 is `attachments`/`attachment_cleanup`); ticket 14 adds migration 9 (`messages.reactions_version`/`message_reactions`); ticket 15 adds migration 10 (`conversation_read_positions`/`thread_participants`, with backfill); ticket 16 adds migration 11 (`message_mentions`); ticket 17 adds migration 12 (`message_mentions_user_created_idx` plus mention-created Thread-participant backfill). Migrations 13 to 32 followed and are listed under [Schema migrations](#schema-migrations). The next free migration number is **33**; later changes append migrations 33+, listed in `src/worker/migrations.ts` at the commit being deployed. | `src/worker/migrations.ts`, this document |
 
 Keep the Worker name, `Workspace` Durable Object class, SQLite storage layout, local R2 binding
 (`FILES`), and `/data` path stable across upgrades and restores. workerd does not migrate stored
@@ -3456,8 +3494,8 @@ it writes anything and points here.
   backfill for existing Channel memberships, DM participants, and Thread authors, and ticket 16
   adds migration 11 (`message_mentions`) for structured Message Mentions, and ticket 17 adds
   migration 12 (`message_mentions_user_created_idx` and the mention-created Thread-participant
-  backfill). V1 shipped migrations 1–12. Migrations 13 to 31 are in the table below, and the next
-  free migration number is **32**; later changes append migrations 32+. Confirm the new commit's
+  backfill). V1 shipped migrations 1–12. Migrations 13 to 32 are in the table below, and the next
+  free migration number is **33**; later changes append migrations 33+. Confirm the new commit's
   migration numbers and tests before deploying.
 
   | Migration | Name | What it does |
@@ -3481,6 +3519,7 @@ it writes anything and points here.
   | 29 | `notes` | Adds the empty `notes` and `note_updates` tables for Channel Notes. |
   | 30 | `session_devices_and_maximum_age` | Adds browser and system name columns to `sessions`, and ends each session 90 days after its sign-in. |
   | 31 | `session_device_copy_choice` | Adds a column to `sessions` that says whether the device may keep a copy of recent Messages; existing sessions may. |
+  | 32 | `two_factor_sign_in` | Adds the empty tables for [two-factor sign-in](#two-factor-sign-in-in-production) and a column on `sessions` for which of its notices a device has dismissed. It is off for everyone. |
 
 - Migration 23 (`backup_contract_and_r2_delete_grace`) prepares online backups. It adds two views
   that a backup reads from a copy of the database, `backup_contract` (the contract version, `1`,
