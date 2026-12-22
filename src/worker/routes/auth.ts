@@ -1,7 +1,7 @@
 /**
  * Authentication, signed-in profile, password, and User Avatar routes.
  */
-import type { LogoutResponse, PasswordChangeResponse } from "../../shared/api";
+import type { AuthSessionResponse, LogoutResponse, PasswordChangeResponse } from "../../shared/api";
 import {
   MAX_AVATAR_BYTES,
   detectAvatarImageContentType,
@@ -226,11 +226,15 @@ export async function handleAuthLogin({
 
 /**
  * GET /api/auth/me — returns the signed-in User, Membership, Workspace, the
- * joined `#general` Channel, and effective capabilities, and re-issues the
- * session cookie.
+ * joined `#general` Channel, effective capabilities, and the pending reset link
+ * an Admin made for them, and re-issues the session cookie.
  */
-export function handleAuthMeGet({ env, auth }: ApiAuthContext): Response {
-  return jsonResponse(toAuthSessionResponse(auth.identity, env), {
+export async function handleAuthMeGet({ env, auth, workspace }: ApiAuthContext): Promise<Response> {
+  const body: AuthSessionResponse = {
+    ...toAuthSessionResponse(auth.identity, env),
+    adminReset: await workspace.readAdminResetNotice(auth.identity.user.id),
+  };
+  return jsonResponse(body, {
     headers: {
       "set-cookie": buildSessionCookie(cookieSession(auth), {
         secure: resolveCookieSecure(env),

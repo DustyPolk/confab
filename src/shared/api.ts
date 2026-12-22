@@ -646,6 +646,11 @@ export interface AuthSessionResponse {
    * are never part of any response.
    */
   emailEnabled: boolean;
+  /**
+   * The pending reset link an Admin made for this Member. Only in GET
+   * /api/auth/me, so that opening Confab needs no request of its own for it.
+   */
+  adminReset?: AdminResetNotice | null;
 }
 
 export interface SetupStatusResponse {

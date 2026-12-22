@@ -835,7 +835,7 @@ export function AppShell({
         </div>
       ) : null}
 
-      <AdminResetWarning onSignedOut={onSignedOut} />
+      <AdminResetWarning session={session} onSignedOut={onSignedOut} />
 
       <div className="slack-frame">
         {isTabScreen ? null : (

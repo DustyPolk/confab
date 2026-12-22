@@ -205,6 +205,9 @@ describe("password reset links that an Admin starts", () => {
         }
         expect(await noticeOf(alice.client)).toEqual(notice);
         expect(await noticeOf(phone)).toEqual(notice);
+        // What a device shows after a reload.
+        expect((await phone.get("/api/auth/me")).json<AuthSessionResponse>().adminReset).toEqual(notice);
+        expect((await bob.client.get("/api/auth/me")).json<AuthSessionResponse>().adminReset).toBeNull();
         expect((await phone.get(NOTICE_PATH)).bodyText).not.toMatch(RAW_TOKEN);
 
         // A later event reaches everyone, so an earlier one meant for them would have too.

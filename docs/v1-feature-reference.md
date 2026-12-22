@@ -82,7 +82,7 @@ are ever sent.
 | `POST /api/setup` | Public while unconfigured | Requires a same-origin `Origin`; is throttled; accepts `setupToken`, `workspaceName`, `email`, `handle`, `displayName`, `password`; creates the Workspace, Admin, session, and `#general` atomically; returns `201` with the session state and `Set-Cookie`. |
 | `POST /api/auth/login` | Public | Requires a same-origin `Origin`; is throttled; accepts `email` and `password`; verifies the password for an active Membership and starts a fresh session; returns the session state with `Set-Cookie`. Wrong password, unknown email, and deactivated Membership all return the same generic `401 invalid_credentials` with no cookie. |
 | `POST /api/auth/logout` | Active session | Requires a same-origin `Origin`; revokes the current session, clears the session cookie (`Max-Age=0`, keeping `HttpOnly`, `SameSite=Lax`, and `Secure` where applicable), and returns `{ "loggedOut": true }`. Other sessions for the same User stay valid. |
-| `GET /api/auth/me` | Active session | Returns the signed-in User, Membership (role/status), Workspace, joined `#general` Channel summary, and effective capabilities; refreshes the rolling session cookie. |
+| `GET /api/auth/me` | Active session | Returns the signed-in User, Membership (role/status), Workspace, joined `#general` Channel summary, effective capabilities, and `adminReset`: `null` or the pending reset link an Admin made for the caller, as in `GET /api/auth/me/admin-reset`. Refreshes the rolling session cookie. |
 | `PATCH /api/auth/me` | Active session | Requires a same-origin `Origin`; updates `displayName` (1–80 characters); rejects `email`, `handle`, and `password` attempts with per-field `422` errors; broadcasts `user.updated`; returns the refreshed session state and re-issues the rolling cookie. |
 | `PUT /api/auth/me/avatar` | Active session | Requires a same-origin `Origin`; accepts raw PNG, JPEG, or WebP bytes up to 5 MiB (`400 empty_avatar`, `413 avatar_too_large`, `422 invalid_avatar_image` based on magic bytes rather than `Content-Type`). Atomically checks per-Member upload throttling (`AVATAR_UPLOAD_RATE_LIMIT_MAX`, default `60`, and `AVATAR_UPLOAD_RATE_LIMIT_WINDOW_SECONDS`, default `900`; `429 rate_limited` + `Retry-After`) and inserts a `pending_avatars` reservation (`AVATAR_PENDING_TTL_SECONDS`, default `900`) before writing to local R2 `FILES`. On commit, activates the new versioned Avatar, queues any superseded object key in `avatar_cleanup`, broadcasts `user.updated`, and returns `200` with the refreshed session state and rolling cookie. |
 | `DELETE /api/auth/me/avatar` | Active session | Requires a same-origin `Origin`; clears the signed-in User's uploaded Avatar back to the generated initials fallback, queues the removed R2 object key in `avatar_cleanup`, broadcasts `user.updated`, and returns `200` with the refreshed session state and rolling cookie. |
@@ -1981,7 +1981,8 @@ out of band. With email on, a Member can also request a link for themself from t
   exposes only reset metadata (never raw tokens, hashes, or URLs), with status derived from
   timestamps: `used` > `revoked` > `expired` > `pending`.
 - **Warning and cancelling:** while a link that an Admin made is pending, every signed-in device of the
-  Member shows who made it and when, from `GET /api/auth/me/admin-reset` and the
+  Member shows who made it and when, from `GET /api/auth/me` when Confab opens,
+  `GET /api/auth/me/admin-reset` after that, and the
   `admin-reset.updated` realtime event, which goes only to that Member's sockets. The Member can cancel
   the link there, and an Admin can on the Members screen.
 - **Inspecting a link:** `POST /api/password-resets/inspect` accepts `{ "token": "rst_…" }` only in
