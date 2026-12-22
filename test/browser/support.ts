@@ -12,14 +12,15 @@ export interface BrowserMonitor {
  * Records every failed request except the SPA's own cancellations.
  *
  * The SPA cancels its in-flight requests with AbortController when a view
- * changes, and Chromium reports that as ERR_ABORTED. Whether a request is still
+ * changes, and Chromium reports that as ERR_ABORTED (WebKit: "Load request
+ * cancelled"). Whether a request is still
  * in flight at that moment depends on machine speed, so it is not a failure.
  * Network and server failures use other codes.
  */
 export function recordFailedRequests(page: Page, failedRequests: string[]): void {
   page.on("requestfailed", (request) => {
     const errorText = request.failure()?.errorText ?? "failed";
-    if (errorText === "net::ERR_ABORTED") {
+    if (errorText === "net::ERR_ABORTED" || errorText === "Load request cancelled") {
       return;
     }
     failedRequests.push(`${request.method()} ${request.url()}: ${errorText}`);

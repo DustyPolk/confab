@@ -1,8 +1,8 @@
 import { defineConfig, devices } from "@playwright/test";
 
 const PHONE_TESTS = /phone\.spec\.ts$/;
-// Safari keeps storage and service workers by rules of its own.
-const BOTH_ENGINES = /device-copy\.spec\.ts$/;
+// Safari keeps storage and service workers by rules of its own, and codes are typed on a phone.
+const BOTH_ENGINES = /(device-copy|two-factor)\.spec\.ts$/;
 
 export default defineConfig({
   testDir: "./test/browser",
