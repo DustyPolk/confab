@@ -34,6 +34,8 @@ import { isThreadSummary } from "./threads";
 
 /** Same-origin WebSocket endpoint served by the Worker and proxied in dev/production. */
 export const REALTIME_PATH = "/ws";
+/** Query parameter with which a tab's first WebSocket hands back the opening answer's mark. */
+export const OPENED_QUERY_PARAM = "opened";
 
 /** Application close codes (4000-4999 range) used when the server revokes access. */
 export const REALTIME_CLOSE_CODES = {
@@ -314,6 +316,14 @@ export type AdminResetUpdatedEvent = RealtimeEventEnvelope<
 export type SessionRevokedEvent = RealtimeEventEnvelope<"session.revoked", SessionRevokedPayload>;
 
 /** Event types known to this build. */
+/**
+ * Sent once to a tab's first WebSocket when something may have changed since the
+ * answer that opened Confab. The tab then loads again what is on screen.
+ */
+export type OpeningOutdatedEvent = RealtimeEventEnvelope<
+  "opening.outdated",
+  Record<string, never>
+>;
 export type RealtimeEvent =
   | MessageCreatedEvent
   | MessageUpdatedEvent
@@ -329,6 +339,7 @@ export type RealtimeEvent =
   | ChannelContentEvent
   | NotificationPreferenceUpdatedEvent
   | AdminResetUpdatedEvent
+  | OpeningOutdatedEvent
   | SessionRevokedEvent;
 export type RealtimeEventType = RealtimeEvent["type"];
 
@@ -507,6 +518,10 @@ export function buildReadStateUpdatedEvent(
       threadReadState,
     },
   };
+}
+
+export function buildOpeningOutdatedEvent(): OpeningOutdatedEvent {
+  return { type: "opening.outdated", payload: {} };
 }
 
 /** Builds the pre-close `session.revoked` notice for one revoked connection. */
@@ -1146,6 +1161,10 @@ export function parseRealtimeEvent(raw: unknown): RealtimeEvent | null {
       (payload.reset === null || isAdminResetNotice(payload.reset))
       ? { type: "admin-reset.updated", payload: { reset: payload.reset } }
       : null;
+  }
+
+  if (raw.type === "opening.outdated") {
+    return hasExactKeys(payload, []) ? buildOpeningOutdatedEvent() : null;
   }
 
   if (raw.type === "session.revoked") {

@@ -1,0 +1,144 @@
+/**
+ * Everything the first screen needs, read in one transaction. It adds no access
+ * rule of its own: each part comes from the function behind the route it saves a
+ * request to, which checks the acting Member itself. The addressed Conversation
+ * is looked up in the Member's own list, so one they can't open is the same as
+ * one that does not exist.
+ */
+import type { AdminResetNotice, OpenedConfab, OpenedConversation } from "../../shared/api";
+import { MESSAGE_PAGE_DEFAULT_LIMIT } from "../../shared/messages";
+import { isConversationRoute, type AppRoute } from "../../shared/routes";
+import type { SessionDevice } from "../auth/device";
+import { authenticateSession, type AuthenticatedSession } from "./auth";
+import { listChannelMembers, listPublicChannels } from "./channels";
+import { listConversations } from "./conversations";
+import { listDirectoryMembers } from "./members";
+import { listMessages } from "./messages";
+import { readAdminResetNotice } from "./password-resets";
+import { listConversationPins } from "./pins";
+import type { DomainSqlStorage } from "./sql-storage";
+import { getThread } from "./threads";
+
+export interface OpenConfabInput {
+  /** Null when the visitor brought no session token. */
+  tokenHash: string | null;
+  device: SessionDevice;
+  /** The address being opened. */
+  route: AppRoute;
+}
+
+export interface OpenConfabResult extends Omit<OpenedConfab, "mark" | "session"> {
+  session: AuthenticatedSession;
+  adminReset: AdminResetNotice | null;
+}
+
+function readMessages(
+  sql: DomainSqlStorage,
+  actingUserId: string,
+  conversationId: string,
+  messageSequence: number | null,
+): OpenedConversation["messages"] {
+  const result = listMessages(sql, {
+    actingUserId,
+    conversationId,
+    cursor:
+      messageSequence === null
+        ? { kind: "latest" }
+        : { kind: "around", sequence: messageSequence },
+    limit: MESSAGE_PAGE_DEFAULT_LIMIT,
+  });
+  if (result.status !== "ok") {
+    return null;
+  }
+  const { status: _, ...messages } = result;
+  return messages;
+}
+
+function readThread(
+  sql: DomainSqlStorage,
+  actingUserId: string,
+  conversationId: string,
+  rootMessageId: string,
+): OpenedConversation["thread"] {
+  const result = getThread(sql, {
+    actingUserId,
+    conversationId,
+    rootMessageId,
+    beforeSequence: null,
+    limit: MESSAGE_PAGE_DEFAULT_LIMIT,
+  });
+  if (result.status !== "ok") {
+    return null;
+  }
+  const { status: _, ...thread } = result;
+  return thread;
+}
+
+/** Null without a usable session: unknown, expired, revoked, or of a deactivated Member. */
+export function openConfab(
+  sql: DomainSqlStorage,
+  { tokenHash, device, route }: OpenConfabInput,
+  nowMs: number,
+): OpenConfabResult | null {
+  const session = tokenHash === null ? null : authenticateSession(sql, tokenHash, nowMs, device);
+  if (session === null) {
+    return null;
+  }
+  const actingUserId = session.identity.user.id;
+  const listed = listConversations(sql, { actingUserId });
+  if (listed.status !== "ok") {
+    return null;
+  }
+  const { conversations } = listed;
+  const opened: OpenConfabResult = {
+    session,
+    adminReset: readAdminResetNotice(sql, actingUserId, nowMs),
+    conversations: { conversations },
+    channels: null,
+    conversation: null,
+  };
+  if (!isConversationRoute(route)) {
+    return opened;
+  }
+
+  if (route.kind !== "dm") {
+    const directory = listPublicChannels(sql, { actingUserId });
+    opened.channels = directory.status === "ok" ? { channels: directory.channels } : null;
+  }
+  const conversationId = conversations.find((entry) => {
+    switch (route.kind) {
+      case "dm":
+        return entry.kind === "dm" && entry.id === route.conversationId;
+      case "home":
+        return entry.channel?.isGeneral === true;
+      default:
+        return entry.channel?.slug === route.slug;
+    }
+  })?.id;
+  if (conversationId === undefined) {
+    return opened;
+  }
+
+  const pins = listConversationPins(sql, { actingUserId, conversationId });
+  const members =
+    route.kind === "dm"
+      ? listDirectoryMembers(sql, { actingUserId })
+      : listChannelMembers(sql, { actingUserId, channelId: conversationId });
+  if (pins.status !== "ok" || members.status !== "ok") {
+    return opened;
+  }
+  const showsMessages = "messageSequence" in route;
+  opened.conversation = {
+    id: conversationId,
+    messages: showsMessages
+      ? readMessages(sql, actingUserId, conversationId, route.messageSequence)
+      : null,
+    members: { members: members.members },
+    pins: { pins: pins.pins },
+    thread:
+      showsMessages && route.threadRootId !== null
+        ? readThread(sql, actingUserId, conversationId, route.threadRootId)
+        : null,
+  };
+  return opened;
+}

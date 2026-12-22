@@ -287,6 +287,11 @@ import {
   type SaveNoteResult,
 } from "./domain/notes";
 import {
+  openConfab as openConfabInTransaction,
+  type OpenConfabInput,
+  type OpenConfabResult,
+} from "./domain/opening";
+import {
   createWhiteboard as createWhiteboardInTransaction,
   deleteWhiteboard as deleteWhiteboardInTransaction,
   getWhiteboard as getWhiteboardInTransaction,
@@ -433,6 +438,7 @@ import {
   publishReadStateUpdated,
   publishReplyCreated,
   publishUserUpdated,
+  recentChangesOf,
 } from "./realtime/hub";
 import { generateVapidKeys, type VapidKeys } from "./push/crypto";
 import type { PushTarget } from "./push/send";
@@ -1053,6 +1059,24 @@ export class Workspace extends DurableObject<Env> {
       });
     }
     logSetupRequired({ setupUrl, setupToken });
+  }
+
+  /**
+   * Whether setup is still required, and for a Member with a usable session
+   * everything the first screen needs, with the mark that tells their first
+   * WebSocket whether anything changed since.
+   */
+  async openConfab(
+    input: OpenConfabInput,
+  ): Promise<SetupStatus & { mark: string; opened: OpenConfabResult | null }> {
+    return this.runner.run(
+      (sql, nowMs) => ({
+        ...readSetupStatus(sql),
+        mark: recentChangesOf(this.ctx).mark(),
+        opened: openConfabInTransaction(sql, input, nowMs),
+      }),
+      ({ opened }) => (opened?.session.rolled === true ? { maintenance: "ensure_alarm" } : undefined),
+    );
   }
 
   /** Reports whether first-run setup is still required. */
