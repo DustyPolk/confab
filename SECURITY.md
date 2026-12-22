@@ -27,6 +27,9 @@ publicly. Fixes are released through a GitHub security advisory.
 
 ## Security model
 
+The rules that every change must keep, and who Confab defends against, are in
+[docs/security-model.md](docs/security-model.md). This section describes how the code keeps them.
+
 Confab is a self-hosted, single-Workspace chat server for a small team. The operator controls
 the host, the `APP_URL`, and the deployment configuration. The points below summarize what the code
 enforces. The detailed list is in the "Security hardening" section of [README.md](README.md), and the
@@ -191,6 +194,12 @@ Storage are documented by restic but were not run against those providers in thi
 - Known, accepted limitation: Channel slugs are unique across public and private Channels, so a
   Member who tries to create a Channel with a guessed slug learns whether a private Channel with
   that slug exists.
+- **An Admin can take over a Member's account with a password reset link.** Confab shows the link to the
+  Admin who creates it. An Admin who uses it signs in as that Member and can read their private
+  Channels and DMs. The Member is signed out everywhere, which is the only sign. A fix is planned
+  ([ADR-0013](docs/adr/0013-admins-do-not-see-reset-links-when-email-is-on.md)). Until then, give the
+  Admin role only to people you would trust with that.
+- A session that stays in use never ends on its own. A limit of 90 days is planned.
 - Private Channels have no owner or moderator. Any member can add or remove any other member,
   including whoever created the Channel, and removals are not announced. Because Admins cannot
   reach private Channels, an Admin cannot undo a hostile removal; only a remaining member can add

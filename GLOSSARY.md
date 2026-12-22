@@ -50,6 +50,10 @@ _Avoid_: Invitation, signup link
 Replacing a pending Invite with a fresh one for the same email: the old link is revoked and a new link is created and, when outbound email is on, emailed.
 _Avoid_: Reissue, refresh
 
+**Operator**:
+Whoever runs the server that Confab is on. The Operator can read everything stored there. This is not a role inside the **Workspace**, and an **Admin** is not necessarily the Operator.
+_Avoid_: Owner, sysadmin, host
+
 **Password reset link**:
 A single-use link, bound to one Member, that lets them choose a new password. An Admin can issue one (valid 7 days), or, when Outbound email is on, the Member can request one for themself from the sign-in page (a **Self-service reset**, emailed and valid 1 hour). A Self-service reset link records the Member as its own creator and revokes no earlier link. Completing any reset revokes every other pending link and every session of that Member.
 _Avoid_: Reset token, recovery link
@@ -189,6 +193,10 @@ _Avoid_: Read receipt, cursor
 **Unread**:
 A Message after a Member's read position in a Conversation, or in a Thread the Member participates in, that the Member did not author.
 _Avoid_: New message
+
+**Device copy**:
+The recent Messages, sidebar, and names that a browser keeps so that Confab can show them before the server answers. It belongs to one **User** on one device.
+_Avoid_: Cache, offline mode, local database
 
 **Notification preference**:
 A Member's per-Conversation setting controlling whether new Messages trigger alerts (`all`, `mentions`, or `muted`).
