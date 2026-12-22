@@ -1,5 +1,5 @@
 /** Loads a Channel's Projects, or one Project with its Tasks, and keeps them live. */
-import { useCallback, useRef } from "react";
+import { useCallback, useMemo, useRef } from "react";
 
 import type { MessageAuthor } from "../shared/api";
 import type { CreateTaskInput, Project, UpdateTaskInput } from "../shared/projects";
@@ -27,8 +27,13 @@ import {
   updateChart,
   updateTask,
 } from "./projects-api";
-import type { AccessEndHandlers } from "./live-resource";
-import { useLiveResource } from "./use-live-resource";
+import type { AccessEndHandlers, LiveResourceStore } from "./live-resource";
+import {
+  useLiveResource,
+  useLiveResourceStore,
+  useLiveResourceValue,
+  useRetryAfterFailure,
+} from "./use-live-resource";
 
 export interface ProjectList {
   projects: readonly Project[] | null;
@@ -37,18 +42,33 @@ export interface ProjectList {
   create: (name: string) => Promise<Project>;
 }
 
-export function useProjectList(channelId: string, handlers: AccessEndHandlers): ProjectList {
-  const load = useCallback(
-    async (signal: AbortSignal): Promise<readonly Project[]> =>
-      (await fetchProjects(channelId, signal)).projects,
+/** A Channel's Projects, kept live by the Channel's page. Empty while `channelId` is null. */
+export function useProjectListStore(
+  channelId: string | null,
+  handlers: AccessEndHandlers,
+): LiveResourceStore<readonly Project[]> {
+  const load = useMemo(
+    () =>
+      channelId === null
+        ? null
+        : async (signal: AbortSignal): Promise<readonly Project[]> =>
+            (await fetchProjects(channelId, signal)).projects,
     [channelId],
   );
   const applyEvent = useCallback(
     (projects: readonly Project[], event: RealtimeEvent) =>
-      applyProjectListEvent(projects, channelId, event),
+      channelId === null ? projects : applyProjectListEvent(projects, channelId, event),
     [channelId],
   );
-  const { value, error, retry, change } = useLiveResource(load, applyEvent, handlers);
+  return useLiveResourceStore(load, applyEvent, handlers);
+}
+
+export function useProjectList(
+  channelId: string,
+  store: LiveResourceStore<readonly Project[]>,
+): ProjectList {
+  const { value, error, retry, change } = useLiveResourceValue(store);
+  useRetryAfterFailure(store);
   const create = useCallback(
     async (name: string): Promise<Project> => {
       const { project } = await createProject(channelId, name);

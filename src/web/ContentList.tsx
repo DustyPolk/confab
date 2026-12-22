@@ -102,7 +102,7 @@ export function ContentList<T>({
           </button>
         </div>
       ) : items === null ? (
-        <p className="muted" role="status">
+        <p className="muted projects-loading" role="status">
           Loading {noun}s…
         </p>
       ) : (

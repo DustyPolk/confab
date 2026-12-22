@@ -17,16 +17,17 @@ export type LiveResource<T> = LiveResourceSnapshot<T> &
 const loadNothing = (): Promise<never> => Promise.reject(new Error("Nothing to load."));
 
 /**
- * The live resource (`live-resource.ts`) behind `load`, or an empty one while
- * `load` is null. `load` and `applyEvent` must keep their identity between
+ * Keeps the live resource (`live-resource.ts`) behind `load` up to date for as
+ * long as the caller is on screen, without redrawing the caller. It stays empty
+ * while `load` is null. `load` and `applyEvent` must keep their identity between
  * renders: a new one starts over, without what was on screen.
  */
-export function useLiveResource<T>(
+export function useLiveResourceStore<T>(
   load: ((signal: AbortSignal) => Promise<T>) | null,
   applyEvent: (value: T, event: RealtimeEvent) => T | null,
   handlers: AccessEndHandlers,
   { keepContent = false }: Pick<LiveResourceOptions<T>, "keepContent"> = {},
-): LiveResource<T> {
+): LiveResourceStore<T> {
   const { realtime } = useWebTransport();
   const handlersRef = useRef(handlers);
   handlersRef.current = handlers;
@@ -49,7 +50,30 @@ export function useLiveResource<T>(
     }
     return () => store.dispose();
   }, [store, load]);
+  return store;
+}
 
+/** What a live resource holds now. Redraws the caller when that changes. */
+export function useLiveResourceValue<T>(store: LiveResourceStore<T>): LiveResource<T> {
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot);
   return { ...snapshot, retry: store.retry, refresh: store.refresh, change: store.change };
+}
+
+/** A live resource that is loaded and shown by the same screen. */
+export function useLiveResource<T>(
+  load: ((signal: AbortSignal) => Promise<T>) | null,
+  applyEvent: (value: T, event: RealtimeEvent) => T | null,
+  handlers: AccessEndHandlers,
+  options: Pick<LiveResourceOptions<T>, "keepContent"> = {},
+): LiveResource<T> {
+  return useLiveResourceValue(useLiveResourceStore(load, applyEvent, handlers, options));
+}
+
+/** Tries again when a screen opens on a resource that failed to load earlier. */
+export function useRetryAfterFailure<T>(store: LiveResourceStore<T>): void {
+  useEffect(() => {
+    if (store.getSnapshot().error !== null) {
+      store.retry();
+    }
+  }, [store]);
 }

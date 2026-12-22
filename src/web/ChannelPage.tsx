@@ -26,6 +26,9 @@ import { HashIcon, LockIcon, PencilIcon, PinIcon, UsersIcon } from "./Icons";
 import { NotificationPreferencePicker } from "./NotificationPreferencePicker";
 import { useChannelMembers } from "./use-channel-members";
 import { useConversationPins } from "./use-conversation-pins";
+import { useNoteListStore } from "./use-notes";
+import { useProjectListStore } from "./use-projects";
+import { useWhiteboardListStore } from "./use-whiteboards";
 import { useUserIdentity } from "./user-identity";
 import { UserAvatar } from "./UserAvatar";
 import {
@@ -188,6 +191,18 @@ export function ChannelPage({
     onSignedOut,
     onAccessLost: handleAccessLost,
   });
+
+  // Once one of these sections was opened, all three lists stay loaded and live, so
+  // that switching between them does not wait for the server.
+  const [contentOpened, setContentOpened] = useState(contentRoute !== null);
+  if (contentRoute !== null && !contentOpened) {
+    setContentOpened(true);
+  }
+  const contentChannelId = contentOpened ? joinedChannelId : null;
+  const contentHandlers = { onSignedOut, onAccessLost: handleAccessLost };
+  const noteList = useNoteListStore(contentChannelId, contentHandlers);
+  const projectList = useProjectListStore(contentChannelId, contentHandlers);
+  const whiteboardList = useWhiteboardListStore(contentChannelId, contentHandlers);
 
   const handleSelfRemoved = useCallback(async (): Promise<void> => {
     await onRefreshConversations();
@@ -479,6 +494,7 @@ export function ChannelPage({
 
         {contentRoute?.kind === "channel_projects" ? (
           <ChannelProjects
+            list={projectList}
             channel={joinedChannel}
             session={session}
             members={members}
@@ -489,6 +505,7 @@ export function ChannelPage({
           />
         ) : contentRoute?.kind === "channel_notes" ? (
           <ChannelNotes
+            list={noteList}
             channel={joinedChannel}
             session={session}
             members={members}
@@ -499,6 +516,7 @@ export function ChannelPage({
           />
         ) : contentRoute?.kind === "channel_whiteboards" ? (
           <ChannelWhiteboards
+            list={whiteboardList}
             channel={joinedChannel}
             session={session}
             members={members}

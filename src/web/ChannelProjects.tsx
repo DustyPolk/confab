@@ -6,7 +6,7 @@ import { ProjectIcon, StatusIcon, TableIcon, TitleIcon, UsersIcon } from "./Icon
 import { ProjectView } from "./ProjectView";
 import { channelProjectsPath, handleSpaLinkClick } from "./router";
 import { PersonLabel } from "./TaskFieldControls";
-import type { AccessEndHandlers } from "./live-resource";
+import type { AccessEndHandlers, LiveResourceStore } from "./live-resource";
 import { useProjectList } from "./use-projects";
 
 export interface ProjectsRoute {
@@ -15,6 +15,8 @@ export interface ProjectsRoute {
 }
 
 export interface ChannelProjectsProps extends AccessEndHandlers {
+  /** Kept by the Channel's page, so that coming back to this section shows it at once. */
+  list: LiveResourceStore<readonly Project[]>;
   channel: ChannelSummary;
   session: AuthSessionResponse;
   members: readonly MemberDirectoryEntry[] | null;
@@ -50,12 +52,12 @@ const LIST_COLUMNS: readonly ContentColumn[] = [
 ];
 
 function ProjectList({
+  list: store,
   channel,
   onNavigate,
   onSignedOut,
-  onAccessLost,
 }: ChannelProjectsProps): React.JSX.Element {
-  const list = useProjectList(channel.id, { onSignedOut, onAccessLost });
+  const list = useProjectList(channel.id, store);
   return (
     <ContentList
       noun="project"

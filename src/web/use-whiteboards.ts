@@ -1,10 +1,14 @@
 /** Loads a Channel's Whiteboards, or opens one of them. */
-import { useCallback } from "react";
+import { useCallback, useMemo } from "react";
 
 import type { RealtimeEvent } from "../shared/realtime";
 import type { Whiteboard, WhiteboardDetailResponse } from "../shared/whiteboards";
-import type { AccessEndHandlers } from "./live-resource";
-import { useLiveResource } from "./use-live-resource";
+import type { AccessEndHandlers, LiveResourceStore } from "./live-resource";
+import {
+  useLiveResourceStore,
+  useLiveResourceValue,
+  useRetryAfterFailure,
+} from "./use-live-resource";
 import { useOpenContent, type LoadedContent, type OpenContent } from "./use-open-content";
 import { applyWhiteboardListEvent, upsertWhiteboard } from "./whiteboard-state";
 import { createWhiteboard, fetchWhiteboard, fetchWhiteboards } from "./whiteboards-api";
@@ -16,21 +20,33 @@ export interface WhiteboardList {
   create: (name: string) => Promise<Whiteboard>;
 }
 
-export function useWhiteboardList(
-  channelId: string,
+/** A Channel's Whiteboards, kept live by the Channel's page. Empty while `channelId` is null. */
+export function useWhiteboardListStore(
+  channelId: string | null,
   handlers: AccessEndHandlers,
-): WhiteboardList {
-  const load = useCallback(
-    async (signal: AbortSignal): Promise<readonly Whiteboard[]> =>
-      (await fetchWhiteboards(channelId, signal)).whiteboards,
+): LiveResourceStore<readonly Whiteboard[]> {
+  const load = useMemo(
+    () =>
+      channelId === null
+        ? null
+        : async (signal: AbortSignal): Promise<readonly Whiteboard[]> =>
+            (await fetchWhiteboards(channelId, signal)).whiteboards,
     [channelId],
   );
   const applyEvent = useCallback(
     (whiteboards: readonly Whiteboard[], event: RealtimeEvent) =>
-      applyWhiteboardListEvent(whiteboards, channelId, event),
+      channelId === null ? whiteboards : applyWhiteboardListEvent(whiteboards, channelId, event),
     [channelId],
   );
-  const { value, error, retry, change } = useLiveResource(load, applyEvent, handlers);
+  return useLiveResourceStore(load, applyEvent, handlers);
+}
+
+export function useWhiteboardList(
+  channelId: string,
+  store: LiveResourceStore<readonly Whiteboard[]>,
+): WhiteboardList {
+  const { value, error, retry, change } = useLiveResourceValue(store);
+  useRetryAfterFailure(store);
   const create = useCallback(
     async (name: string): Promise<Whiteboard> => {
       const { whiteboard } = await createWhiteboard(channelId, name);

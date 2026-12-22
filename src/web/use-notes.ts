@@ -1,10 +1,14 @@
 /** Loads a Channel's Notes, or opens one of them. */
-import { useCallback } from "react";
+import { useCallback, useMemo } from "react";
 
 import type { RealtimeEvent } from "../shared/realtime";
 import type { Note, NoteDetailResponse } from "../shared/notes";
-import type { AccessEndHandlers } from "./live-resource";
-import { useLiveResource } from "./use-live-resource";
+import type { AccessEndHandlers, LiveResourceStore } from "./live-resource";
+import {
+  useLiveResourceStore,
+  useLiveResourceValue,
+  useRetryAfterFailure,
+} from "./use-live-resource";
 import { useOpenContent, type OpenContent } from "./use-open-content";
 import { applyNoteListEvent, upsertNote } from "./note-state";
 import { createNote, fetchNote, fetchNotes } from "./notes-api";
@@ -16,21 +20,33 @@ export interface NoteList {
   create: (name: string) => Promise<Note>;
 }
 
-export function useNoteList(
-  channelId: string,
+/** A Channel's Notes, kept live by the Channel's page. Empty while `channelId` is null. */
+export function useNoteListStore(
+  channelId: string | null,
   handlers: AccessEndHandlers,
-): NoteList {
-  const load = useCallback(
-    async (signal: AbortSignal): Promise<readonly Note[]> =>
-      (await fetchNotes(channelId, signal)).notes,
+): LiveResourceStore<readonly Note[]> {
+  const load = useMemo(
+    () =>
+      channelId === null
+        ? null
+        : async (signal: AbortSignal): Promise<readonly Note[]> =>
+            (await fetchNotes(channelId, signal)).notes,
     [channelId],
   );
   const applyEvent = useCallback(
     (notes: readonly Note[], event: RealtimeEvent) =>
-      applyNoteListEvent(notes, channelId, event),
+      channelId === null ? notes : applyNoteListEvent(notes, channelId, event),
     [channelId],
   );
-  const { value, error, retry, change } = useLiveResource(load, applyEvent, handlers);
+  return useLiveResourceStore(load, applyEvent, handlers);
+}
+
+export function useNoteList(
+  channelId: string,
+  store: LiveResourceStore<readonly Note[]>,
+): NoteList {
+  const { value, error, retry, change } = useLiveResourceValue(store);
+  useRetryAfterFailure(store);
   const create = useCallback(
     async (name: string): Promise<Note> => {
       const { note } = await createNote(channelId, name);

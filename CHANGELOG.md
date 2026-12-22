@@ -9,6 +9,11 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 
 ## [Unreleased]
 
+### Fixed
+
+- Switching between a Channel's Notes, Projects, and Whiteboards no longer flashes "Loading…". The
+  lists stay loaded and live while the Channel is open.
+
 ## [0.4.0-beta.1] - 2026-12-22
 
 ### Upgrade notes
