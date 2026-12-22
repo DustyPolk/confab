@@ -904,6 +904,7 @@ Presence, jump-to-message). Run them with `pnpm test` (Vitest) or `pnpm test:e2e
 | `avatars.test.ts` | User Avatars API |
 | `http-hardening.test.ts` | Request hardening, byte-capped JSON, opaque private-Conversation 404s |
 | `channel-content-access.test.ts` | Access, delete rule, limits, and write throttle for every kind of Channel content |
+| `route-rate-limits.test.ts` | Every route that changes something answers 429 over its limit, from the list in `test/harness/write-routes.ts` |
 | `stack-client-and-seed.test.ts` | `StackClient` and `scripts/seed-dev.mjs` against real workerd |
 
 ### Browser (`test/browser/`)
