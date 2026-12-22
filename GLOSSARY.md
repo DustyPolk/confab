@@ -132,6 +132,12 @@ _Avoid_: Bookmark, starred message
 The placeholder left in a Conversation when a Message is deleted, preserving ordering and any Thread.
 _Avoid_: Deleted message
 
+### Channel content
+
+**Channel content**:
+A Project, Whiteboard, or Note: something shared that belongs to one Channel, apart from its Messages.
+_Avoid_: Resource, document, artifact
+
 ### Projects
 
 **Project**:
