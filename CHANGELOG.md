@@ -88,6 +88,9 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 
 ### Fixed
 
+- Someone just added to a Channel was not offered for an `@mention` until a reload. The header, the
+  Members panel, mention suggestions, the Assignee picker, and the option to delete Channel content
+  now read one member list, so adding or removing a Member changes all of them at once.
 - Whiteboards could lose the last part of an edit, and a deleted shape could come back. A change made
   while a save was under way counted as saved without having been sent, so other Members kept the
   older shape, and the unsent copy could later win over a deletion. Shapes that two Members drew at

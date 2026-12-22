@@ -876,6 +876,9 @@ export function createBrowserWebTransport(realtime: WebRealtimePort): WebTranspo
   return {
     realtime,
     fetchConversations,
+    fetchChannelMembers,
+    addChannelMember,
+    removeChannelMember,
     fetchMessages,
     markConversationRead,
     sendMessage,

@@ -1,20 +1,16 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useMemo, useState, type ReactNode } from "react";
 
 import type {
   AuthSessionResponse,
   ChannelSummary,
   MemberDirectoryEntry,
 } from "../shared/api";
-import {
-  ApiRequestError,
-  addChannelMember,
-  fetchChannelMembers,
-  removeChannelMember,
-} from "./api";
+import { ApiRequestError } from "./api";
+import { sortMembers } from "./channel-members";
 import { CloseIcon } from "./Icons";
 import { MemberPicker } from "./MemberPicker";
 import { usePresence } from "./presence";
-import { useRealtime } from "./realtime";
+import type { OpenChannelMembers } from "./use-channel-members";
 import { useUserIdentity } from "./user-identity";
 import { useAppMenuActions } from "./context-menu/app-actions";
 import { copyToClipboard } from "./context-menu/menu-clipboard";
@@ -24,24 +20,13 @@ import { UserAvatar } from "./UserAvatar";
 
 interface ChannelMembersPanelProps {
   channel: ChannelSummary;
+  channelMembers: OpenChannelMembers;
   session: AuthSessionResponse;
   onSignedOut: () => void;
   onSelfRemoved: () => Promise<void>;
-  onAccessLost: () => Promise<void>;
   onClose: () => void;
-  /** Optional callback to keep the Channel header's member count/avatar stack in sync. */
-  onMembersChange?: (members: MemberDirectoryEntry[]) => void;
   /** The Channel controls that a narrow header has no room for; shown only there. */
   channelDetails: ReactNode;
-}
-
-function sortMembers(entries: readonly MemberDirectoryEntry[]): MemberDirectoryEntry[] {
-  return [...entries].sort((left, right) => {
-    const byName = left.displayName.localeCompare(right.displayName, undefined, {
-      sensitivity: "base",
-    });
-    return byName !== 0 ? byName : left.handle.localeCompare(right.handle);
-  });
 }
 
 /**
@@ -51,89 +36,21 @@ function sortMembers(entries: readonly MemberDirectoryEntry[]): MemberDirectoryE
  */
 export function ChannelMembersPanel({
   channel,
+  channelMembers,
   session,
   onSignedOut,
   onSelfRemoved,
-  onAccessLost,
   onClose,
-  onMembersChange,
   channelDetails,
 }: ChannelMembersPanelProps): React.JSX.Element {
-  const { reconnectCount } = useRealtime();
+  const { members, error: membersError, store } = channelMembers;
   const { resolveUser } = useUserIdentity();
   const presence = usePresence();
-  const seenReconnectCount = useRef(reconnectCount);
-  const [members, setMembers] = useState<MemberDirectoryEntry[] | null>(null);
-  const [membersError, setMembersError] = useState<string | null>(null);
-  const [membersAttempt, setMembersAttempt] = useState(0);
   const [selectedMember, setSelectedMember] = useState<MemberDirectoryEntry | null>(null);
   const [adding, setAdding] = useState(false);
   const [addError, setAddError] = useState<string | null>(null);
   const [removingId, setRemovingId] = useState<string | null>(null);
   const [removeError, setRemoveError] = useState<string | null>(null);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    setMembers(null);
-    setMembersError(null);
-    setAddError(null);
-    setRemoveError(null);
-    setSelectedMember(null);
-
-    async function load(): Promise<void> {
-      try {
-        const result = await fetchChannelMembers(channel.id, controller.signal);
-        if (controller.signal.aborted) {
-          return;
-        }
-        setMembers(result.members);
-        onMembersChange?.(result.members);
-      } catch (error) {
-        if (controller.signal.aborted) {
-          return;
-        }
-        if (error instanceof ApiRequestError) {
-          if (error.status === 401) {
-            onSignedOut();
-            return;
-          }
-          setMembersError(error.message);
-          if (error.status === 403 || error.status === 404) {
-            await onAccessLost();
-          }
-          return;
-        }
-        setMembersError("Could not load Members. Please try again.");
-      }
-    }
-
-    void load();
-    return () => {
-      controller.abort();
-    };
-  }, [channel.id, membersAttempt, onAccessLost, onMembersChange, onSignedOut]);
-
-  useEffect(() => {
-    if (reconnectCount === seenReconnectCount.current) {
-      return;
-    }
-    seenReconnectCount.current = reconnectCount;
-    const controller = new AbortController();
-    void fetchChannelMembers(channel.id, controller.signal)
-      .then((result) => {
-        if (!controller.signal.aborted) {
-          setMembers(result.members);
-          setMembersError(null);
-          onMembersChange?.(result.members);
-        }
-      })
-      .catch(() => {
-        // Silent reconnect refresh; Retry button handles hard failures.
-      });
-    return () => {
-      controller.abort();
-    };
-  }, [channel.id, onMembersChange, reconnectCount]);
 
   const resolvedMembers = useMemo(
     () => (members === null ? null : sortMembers(members.map(resolveUser))),
@@ -180,30 +97,14 @@ export function ChannelMembersPanel({
     setAddError(null);
     setRemoveError(null);
     try {
-      const result = await addChannelMember(channel.id, target.id);
-      setMembers((current) => {
-        const next =
-          current === null
-            ? [result.member]
-            : sortMembers([
-                ...current.filter((entry) => entry.id !== result.member.id),
-                result.member,
-              ]);
-        onMembersChange?.(next);
-        return next;
-      });
+      await store.add(target.id);
       setSelectedMember(null);
     } catch (error) {
       if (error instanceof ApiRequestError) {
         if (error.status === 401) {
-          onSignedOut();
           return;
         }
         setAddError(error.message);
-        if (error.status === 403 || error.status === 404) {
-          await onAccessLost();
-          return;
-        }
         if (error.status === 409) {
           setSelectedMember(null);
         }
@@ -224,28 +125,14 @@ export function ChannelMembersPanel({
     setRemoveError(null);
     setAddError(null);
     try {
-      await removeChannelMember(channel.id, member.id);
+      await store.remove(member.id);
       if (isSelf) {
         await onSelfRemoved();
-        return;
       }
-      setMembers((current) => {
-        if (current === null) {
-          return current;
-        }
-        const next = current.filter((entry) => entry.id !== member.id);
-        onMembersChange?.(next);
-        return next;
-      });
     } catch (error) {
       if (error instanceof ApiRequestError) {
-        if (error.status === 401) {
-          onSignedOut();
-          return;
-        }
-        setRemoveError(error.message);
-        if (error.status === 403 || error.status === 404) {
-          await onAccessLost();
+        if (error.status !== 401) {
+          setRemoveError(error.message);
         }
         return;
       }
@@ -312,7 +199,7 @@ export function ChannelMembersPanel({
               <button
                 className="button button--ghost"
                 type="button"
-                onClick={() => setMembersAttempt((attempt) => attempt + 1)}
+                onClick={store.refresh}
               >
                 Try again
               </button>

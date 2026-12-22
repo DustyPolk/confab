@@ -40,7 +40,7 @@ export type ConversationTimelineTarget = ConversationSyncTarget;
  * Conversation: the Channel's members, or the DM's two participants.
  */
 export type ConversationMentionScope =
-  | { kind: "channel"; channelId: string }
+  | { kind: "channel"; members: readonly MemberDirectoryEntry[] | null }
   | { kind: "dm"; counterpart: MemberDirectoryEntry };
 
 export interface ConversationTimelineProps {
@@ -151,7 +151,7 @@ export function ConversationTimeline({
           : mentionScope?.kind === "dm"
             ? "dm"
             : "none",
-    channelId: mentionScope?.kind === "channel" ? mentionScope.channelId : null,
+    channelMembers: mentionScope?.kind === "channel" ? mentionScope.members : null,
     counterpart: mentionScope?.kind === "dm" ? mentionScope.counterpart : null,
     recipient: target.kind === "new_dm" ? target.recipient : null,
     session,

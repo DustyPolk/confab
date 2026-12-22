@@ -17,7 +17,7 @@ import {
   findMentionQuery,
   type MentionQuery,
 } from "../shared/mentions";
-import { ApiRequestError, fetchChannelMembers, fetchMembers } from "./api";
+import { ApiRequestError, fetchMembers } from "./api";
 import { useRealtime } from "./realtime";
 import { useUserIdentity } from "./user-identity";
 
@@ -26,8 +26,8 @@ export type MentionCandidatesKind = "channel" | "dm" | "new_dm" | "none";
 
 export interface UseMentionCandidatesParams {
   kind: MentionCandidatesKind;
-  /** Channel Conversation ID for `channel`. */
-  channelId?: string | null;
+  /** The open Channel's member list for `channel`, or null while it is not known. */
+  channelMembers?: readonly MemberDirectoryEntry[] | null;
   /** DM counterpart for `dm`; only participants are eligible. */
   counterpart?: MemberDirectoryEntry | null;
   /** Recipient for a not-yet-created DM (`new_dm`); only recipient and self are eligible. */
@@ -35,6 +35,8 @@ export interface UseMentionCandidatesParams {
   session: AuthSessionResponse;
   onUnauthorized: () => void;
 }
+
+const NO_MEMBERS: readonly MemberDirectoryEntry[] = [];
 
 function selfEntry(session: AuthSessionResponse): MemberDirectoryEntry {
   return {
@@ -46,9 +48,9 @@ function selfEntry(session: AuthSessionResponse): MemberDirectoryEntry {
 }
 
 /**
- * Loads the active Members who have access to the active Conversation for
- * Handle autocomplete: Channel members for Channels, the two active
- * participants for DMs, and recipient plus self for a new DM. Non-members,
+ * The active Members who have access to the active Conversation, for Handle
+ * autocomplete: the open Channel's member list for Channels, the two active
+ * participants for DMs (loaded here), and recipient plus self for a new DM. Non-members,
  * deactivated Members, and inactive neighbors are never candidates. A failed
  * directory request leaves autocomplete empty instead of interrupting the
  * composer; a 401 still signs the tab out. Reserved channel-wide words are
@@ -57,7 +59,7 @@ function selfEntry(session: AuthSessionResponse): MemberDirectoryEntry {
 export function useMentionCandidates(params: UseMentionCandidatesParams): MemberDirectoryEntry[] {
   const {
     kind,
-    channelId = null,
+    channelMembers = null,
     counterpart = null,
     recipient = null,
     session,
@@ -74,16 +76,14 @@ export function useMentionCandidates(params: UseMentionCandidatesParams): Member
   }, [onUnauthorized]);
 
   const key =
-    kind === "channel"
-      ? `channel:${channelId ?? ""}`
-      : kind === "dm"
-        ? `dm:${session.user.id}:${counterpart?.id ?? ""}`
-        : kind === "new_dm"
-          ? `new_dm:${session.user.id}:${recipient?.id ?? ""}`
-          : "none";
+    kind === "dm"
+      ? `dm:${session.user.id}:${counterpart?.id ?? ""}`
+      : kind === "new_dm"
+        ? `new_dm:${session.user.id}:${recipient?.id ?? ""}`
+        : kind;
 
   useEffect(() => {
-    if (kind === "none") {
+    if (kind === "none" || kind === "channel") {
       setCandidates([]);
       return;
     }
@@ -111,14 +111,6 @@ export function useMentionCandidates(params: UseMentionCandidatesParams): Member
     }
     async function load(): Promise<void> {
       try {
-        if (kind === "channel" && channelId !== null) {
-          const result = await fetchChannelMembers(channelId, controller.signal);
-          if (!active) {
-            return;
-          }
-          setCandidates(result.members);
-          return;
-        }
         if (kind === "dm" && counterpart !== null) {
           const result = await fetchMembers(controller.signal);
           if (!active) {
@@ -151,7 +143,8 @@ export function useMentionCandidates(params: UseMentionCandidatesParams): Member
     // `reconnectCount` reconciles candidates missed while offline.
   }, [key, reconnectCount]);
 
-  return useMemo(() => candidates.map(resolveUser), [candidates, resolveUser]);
+  const eligible = kind === "channel" ? (channelMembers ?? NO_MEMBERS) : candidates;
+  return useMemo(() => eligible.map(resolveUser), [eligible, resolveUser]);
 }
 
 export interface UseMentionAutocompleteParams {

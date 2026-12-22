@@ -1,13 +1,9 @@
-import { useEffect, useState } from "react";
-
 import type { AuthSessionResponse, ChannelSummary, MemberDirectoryEntry } from "../shared/api";
 import { PROJECT_NAME_MAX_LENGTH, type Project } from "../shared/projects";
 import type { ProjectViewMode } from "../shared/routes";
-import { ApiRequestError, fetchChannelMembers } from "./api";
 import { ContentList, type ContentColumn } from "./ContentList";
 import { ProjectIcon, StatusIcon, TableIcon, TitleIcon, UsersIcon } from "./Icons";
 import { ProjectView } from "./ProjectView";
-import { useRealtime } from "./realtime";
 import { channelProjectsPath, handleSpaLinkClick } from "./router";
 import { PersonLabel } from "./TaskFieldControls";
 import type { ChannelContentHandlers } from "./use-live-resource";
@@ -21,6 +17,7 @@ export interface ProjectsRoute {
 export interface ChannelProjectsProps extends ChannelContentHandlers {
   channel: ChannelSummary;
   session: AuthSessionResponse;
+  members: readonly MemberDirectoryEntry[] | null;
   route: ProjectsRoute;
   onNavigate: (path: string, options?: { replace?: boolean }) => void;
 }
@@ -28,30 +25,6 @@ export interface ChannelProjectsProps extends ChannelContentHandlers {
 /** The Projects section of one joined Channel: the list, or one open Project. */
 export function ChannelProjects(props: ChannelProjectsProps): React.JSX.Element {
   const { channel, route, onSignedOut } = props;
-  const { reconnectCount } = useRealtime();
-  const [members, setMembers] = useState<MemberDirectoryEntry[]>([]);
-
-  // The people a Task can be assigned to. Refreshed on opening another Project.
-  useEffect(() => {
-    const controller = new AbortController();
-    fetchChannelMembers(channel.id, controller.signal)
-      .then((result) => {
-        if (!controller.signal.aborted) {
-          setMembers(result.members);
-        }
-      })
-      .catch((caught: unknown) => {
-        if (
-          !controller.signal.aborted &&
-          caught instanceof ApiRequestError &&
-          caught.status === 401
-        ) {
-          onSignedOut();
-        }
-      });
-    return () => controller.abort();
-  }, [channel.id, route.projectId, reconnectCount, onSignedOut]);
-
   return route.projectId === null ? (
     <ProjectList {...props} />
   ) : (
@@ -61,7 +34,7 @@ export function ChannelProjects(props: ChannelProjectsProps): React.JSX.Element 
       session={props.session}
       projectId={route.projectId}
       view={route.view}
-      members={members}
+      members={props.members}
       onNavigate={props.onNavigate}
       onSignedOut={onSignedOut}
       onAccessLost={props.onAccessLost}

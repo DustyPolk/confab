@@ -5,12 +5,10 @@ import type {
   ChannelSummary,
   ConversationReadState,
   ConversationSummary,
-  MemberDirectoryEntry,
   NotificationPreferenceLevel,
 } from "../shared/api";
 import {
   ApiRequestError,
-  fetchChannelMembers,
   fetchChannels,
   joinChannel,
   leaveChannel,
@@ -26,7 +24,7 @@ import { ConversationTimeline } from "./ConversationTimeline";
 import { LeaveChannelConfirm } from "./LeaveChannelConfirm";
 import { HashIcon, LockIcon, PencilIcon, PinIcon, UsersIcon } from "./Icons";
 import { NotificationPreferencePicker } from "./NotificationPreferencePicker";
-import { useRealtime } from "./realtime";
+import { useChannelMembers } from "./use-channel-members";
 import { useConversationPins } from "./use-conversation-pins";
 import { useUserIdentity } from "./user-identity";
 import { UserAvatar } from "./UserAvatar";
@@ -96,7 +94,6 @@ export function ChannelPage({
   onNavigate,
   onSignedOut,
 }: ChannelPageProps): React.JSX.Element {
-  const { reconnectCount } = useRealtime();
   const { resolveUser } = useUserIdentity();
   const [directory, setDirectory] = useState<ChannelSummary[] | null>(null);
   const [directoryError, setDirectoryError] = useState<string | null>(null);
@@ -108,7 +105,6 @@ export function ChannelPage({
   const [confirmingLeave, setConfirmingLeave] = useState(false);
   const [rightPaneMode, setRightPaneMode] = useState<"none" | "members" | "pins">("none");
   const [topicDialogOpen, setTopicDialogOpen] = useState(false);
-  const [memberPreview, setMemberPreview] = useState<MemberDirectoryEntry[] | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -151,7 +147,6 @@ export function ChannelPage({
     setLeaving(false);
     setRightPaneMode("none");
     setTopicDialogOpen(false);
-    setMemberPreview(null);
   }, [slug]);
 
   useEffect(() => {
@@ -179,29 +174,15 @@ export function ChannelPage({
     setConfirmingLeave(false);
   }, [joinedChannelId]);
 
-  // Lightweight preview load for the Channel header's overlapping avatar stack & count.
-  useEffect(() => {
-    if (joinedChannelId === null) {
-      return;
-    }
-    const controller = new AbortController();
-    void fetchChannelMembers(joinedChannelId, controller.signal)
-      .then((result) => {
-        if (!controller.signal.aborted) {
-          setMemberPreview(result.members);
-        }
-      })
-      .catch(() => {
-        // Silent; opening the Members panel handles and surfaces any errors.
-      });
-    return () => {
-      controller.abort();
-    };
-  }, [joinedChannelId, reconnectCount]);
-
   const handleAccessLost = useCallback(async (): Promise<void> => {
     await onRefreshConversations();
   }, [onRefreshConversations]);
+
+  const channelMembers = useChannelMembers(joinedChannelId, {
+    onSignedOut,
+    onAccessLost: handleAccessLost,
+  });
+  const members = channelMembers?.members ?? null;
 
   const pins = useConversationPins(joinedChannelId, {
     onSignedOut,
@@ -326,7 +307,7 @@ export function ChannelPage({
   }
 
   if (joinedChannel !== null) {
-    const previewAvatars = (memberPreview ?? []).slice(0, 3);
+    const previewAvatars = (members ?? []).slice(0, 3);
     const hasTopic = joinedChannel.topic !== null;
     const subtitle = joinedChannel.topic ?? channelSubtitle(joinedChannel, session.workspace.name);
     const canEditTopic = joinedChannel.isGeneral ? session.membership.role === "admin" : true;
@@ -438,8 +419,8 @@ export function ChannelPage({
                   data-testid="channel-members-toggle"
                   aria-expanded={membersOpen}
                   aria-label={
-                    memberPreview !== null
-                      ? `Members (${memberPreview.length})`
+                    members !== null
+                      ? `Members (${members.length})`
                       : "Members"
                   }
                   title="View Channel Members"
@@ -455,7 +436,7 @@ export function ChannelPage({
                   ) : (
                     <UsersIcon size={15} />
                   )}
-                  <span>{memberPreview !== null ? memberPreview.length : "Members"}</span>
+                  <span>{members !== null ? members.length : "Members"}</span>
                 </button>
               </>
             ) : null}
@@ -500,6 +481,7 @@ export function ChannelPage({
           <ChannelProjects
             channel={joinedChannel}
             session={session}
+            members={members}
             route={contentRoute}
             onNavigate={onNavigate}
             onSignedOut={onSignedOut}
@@ -509,6 +491,7 @@ export function ChannelPage({
           <ChannelNotes
             channel={joinedChannel}
             session={session}
+            members={members}
             noteId={contentRoute.noteId}
             onNavigate={onNavigate}
             onSignedOut={onSignedOut}
@@ -518,6 +501,7 @@ export function ChannelPage({
           <ChannelWhiteboards
             channel={joinedChannel}
             session={session}
+            members={members}
             whiteboardId={contentRoute.whiteboardId}
             onNavigate={onNavigate}
             onSignedOut={onSignedOut}
@@ -536,7 +520,7 @@ export function ChannelPage({
             onSignedOut={onSignedOut}
             onRefreshConversations={onRefreshConversations}
             onAccessLost={handleAccessLost}
-            mentionScope={{ kind: "channel", channelId: joinedChannel.id }}
+            mentionScope={{ kind: "channel", members }}
             onConversationReadState={onConversationReadState}
             initialThreadRootId={initialThreadRootId}
             targetMessageSequence={targetMessageSequence}
@@ -548,15 +532,14 @@ export function ChannelPage({
             onPinMessage={pins.pinMessage}
             onUnpinMessage={pins.unpinMessage}
             rightPane={
-              membersOpen ? (
+              membersOpen && channelMembers !== null ? (
                 <ChannelMembersPanel
                   channel={joinedChannel}
+                  channelMembers={channelMembers}
                   session={session}
                   onSignedOut={onSignedOut}
                   onSelfRemoved={handleSelfRemoved}
-                  onAccessLost={handleAccessLost}
                   onClose={() => setRightPaneMode("none")}
-                  onMembersChange={setMemberPreview}
                   channelDetails={
                     <>
                       <p className="channel-details-topic">{subtitle}</p>
