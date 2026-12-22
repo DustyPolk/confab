@@ -110,7 +110,7 @@ describe("Admin password-reset link creation", () => {
       expect(created.setCookies).toEqual([]);
 
       const body = created.json<CreatePasswordResetResponse>();
-      expect(Object.keys(body).sort()).toEqual(["reset", "resetUrl"]);
+      expect(Object.keys(body).sort()).toEqual(["delivery", "reset", "resetUrl"]);
       expect(Object.keys(body.reset).sort()).toEqual([
         "createdAt",
         "createdBy",
@@ -344,7 +344,7 @@ describe("Admin password-reset link creation", () => {
         expect(missing.status).toBe(404);
         expect(missing.json<ApiErrorBody>().error.code).toBe("member_not_found");
         for (const badPath of [
-          `/api/admin/members/${aliceId}/password-resets/extra`,
+          `/api/admin/members/${aliceId}/password-resets/pwr_1/extra`,
           "/api/admin/members//password-resets",
           "/api/admin/members/%2F/password-resets",
         ]) {
