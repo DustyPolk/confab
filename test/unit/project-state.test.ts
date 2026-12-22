@@ -30,6 +30,7 @@ const project: Project = {
   createdAt: "2026-12-01T00:00:00.000Z",
   taskCount: 3,
   doneTaskCount: 0,
+  charts: [],
   version: 5,
 };
 function task(id: string, position: number, over: Partial<Task> = {}): Task {

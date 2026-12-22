@@ -3299,6 +3299,8 @@ it writes anything and points here.
   | 23 | `backup_contract_and_r2_delete_grace` | Adds the `backup_contract` and `r2_object_references` views and the R2 delete grace (below). |
   | 24 | `projects_and_tasks` | Adds the empty `projects` and `tasks` tables for Channel Projects. |
   | 25 | `whiteboards` | Adds the empty `whiteboards` and `whiteboard_elements` tables for Channel Whiteboards. |
+  | 26 | `push_subscriptions` | Adds the empty `push_server_key` and `push_subscriptions` tables for push notifications. |
+  | 27 | `project_charts` | Adds a `charts` column to `projects`; every existing Project gets three charts. |
 
 - Migration 23 (`backup_contract_and_r2_delete_grace`) prepares online backups. It adds two views
   that a backup reads from a copy of the database, `backup_contract` (the contract version, `1`,

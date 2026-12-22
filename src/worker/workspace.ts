@@ -217,6 +217,7 @@ import {
   type UnpinMessageResult,
 } from "./domain/pins";
 import {
+  changeChart as changeChartInTransaction,
   createProject as createProjectInTransaction,
   createTask as createTaskInTransaction,
   deleteProject as deleteProjectInTransaction,
@@ -225,6 +226,8 @@ import {
   listProjects as listProjectsInTransaction,
   renameProject as renameProjectInTransaction,
   updateTask as updateTaskInTransaction,
+  type ChangeChartInput,
+  type ChangeChartResult,
   type CreateProjectInput,
   type CreateProjectResult,
   type CreateTaskDomainInput,
@@ -438,9 +441,9 @@ const SEARCH_INDEX_REBUILD = {
   progressLogMs: 10_000,
 } as const;
 
-/** Post-commit effects of a created or renamed Project. */
+/** Post-commit effects of a created or renamed Project, or of a change to its Charts. */
 function projectSavedEffects(
-  result: CreateProjectResult | RenameProjectResult,
+  result: CreateProjectResult | RenameProjectResult | ChangeChartResult,
 ): WorkspacePostCommitEffects {
   return {
     publishRealtime:
@@ -1646,6 +1649,13 @@ export class Workspace extends DurableObject<Env> {
   async renameProject(input: RenameProjectInput): Promise<RenameProjectResult> {
     return this.runner.run(
       (sql, nowMs) => renameProjectInTransaction(sql, input, this.projectWriteLimit(), nowMs),
+      projectSavedEffects,
+    );
+  }
+
+  async changeChart(input: ChangeChartInput): Promise<ChangeChartResult> {
+    return this.runner.run(
+      (sql, nowMs) => changeChartInTransaction(sql, input, this.projectWriteLimit(), nowMs),
       projectSavedEffects,
     );
   }
