@@ -273,6 +273,12 @@ export type WhiteboardUpdatedEvent = RealtimeEventEnvelope<
   WhiteboardUpdatedPayload
 >;
 export type NoteUpdatedEvent = RealtimeEventEnvelope<"note.updated", NoteUpdatedPayload>;
+/** A change to a Channel's Projects, Tasks, Whiteboards, or Notes, for its members. */
+export type ChannelContentEvent =
+  | ProjectUpdatedEvent
+  | TaskUpdatedEvent
+  | WhiteboardUpdatedEvent
+  | NoteUpdatedEvent;
 export type NotificationPreferenceUpdatedEvent = RealtimeEventEnvelope<
   "notification-preference.updated",
   NotificationPreferenceUpdatedPayload
@@ -291,10 +297,7 @@ export type RealtimeEvent =
   | PresenceSnapshotEvent
   | PresenceUpdatedEvent
   | PinUpdatedEvent
-  | ProjectUpdatedEvent
-  | TaskUpdatedEvent
-  | WhiteboardUpdatedEvent
-  | NoteUpdatedEvent
+  | ChannelContentEvent
   | NotificationPreferenceUpdatedEvent
   | SessionRevokedEvent;
 export type RealtimeEventType = RealtimeEvent["type"];

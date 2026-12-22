@@ -16,39 +16,18 @@ import {
   type WhiteboardResponse,
 } from "../../shared/whiteboards";
 import {
-  activeMembershipRequiredResponse,
-  channelMemberRequiredResponse,
-  conversationAccessErrorResponse,
   errorResponse,
   jsonResponse,
-  rateLimitedResponse,
   readJsonObject,
   validationErrorResponse,
   type ApiAuthContext,
 } from "../http";
 import { generateId } from "../security/tokens";
+import { channelRefusal, itemRefusal } from "./channel-content";
 
 type WhiteboardParams = ApiAuthContext<{ readonly whiteboardId: string }>;
 type ChannelParams = ApiAuthContext<{ readonly channelId: string }>;
 
-/**
- * Access failures for a Whiteboard ID. One in a private Channel the caller
- * cannot see answers exactly like one that does not exist.
- */
-function accessErrorResponse(status: "forbidden" | "not_found" | "member_required"): Response {
-  switch (status) {
-    case "forbidden":
-      return activeMembershipRequiredResponse();
-    case "member_required":
-      return channelMemberRequiredResponse();
-    case "not_found":
-      return errorResponse(404, "whiteboard_not_found", "Whiteboard not found.");
-  }
-}
-
-function throttledResponse(retryAfterSeconds: number): Response {
-  return rateLimitedResponse(retryAfterSeconds, "Too many Whiteboard changes. Try again shortly.");
-}
 
 function parseElements(documents: readonly string[]): WhiteboardElement[] {
   return documents.map((json) => JSON.parse(json) as WhiteboardElement);
@@ -65,7 +44,7 @@ export async function handleWhiteboardsList({
     conversationId: params.channelId,
   });
   if (result.status !== "ok") {
-    return conversationAccessErrorResponse(result.status);
+    return channelRefusal("Whiteboard", result);
   }
   const body: WhiteboardListResponse = { whiteboards: result.whiteboards };
   return jsonResponse(body);
@@ -103,10 +82,8 @@ export async function handleWhiteboardCreate({
         "whiteboard_limit_reached",
         `A Channel can have at most ${MAX_WHITEBOARDS_PER_CHANNEL} Whiteboards.`,
       );
-    case "rate_limited":
-      return throttledResponse(result.retryAfterSeconds);
     default:
-      return conversationAccessErrorResponse(result.status);
+      return channelRefusal("Whiteboard", result);
   }
 }
 
@@ -128,7 +105,7 @@ export async function handleWhiteboardGet({
     since,
   });
   if (result.status !== "ok") {
-    return accessErrorResponse(result.status);
+    return itemRefusal("Whiteboard", result);
   }
   const body: WhiteboardDetailResponse = {
     whiteboard: result.whiteboard,
@@ -162,10 +139,8 @@ export async function handleWhiteboardRename({
       const responseBody: WhiteboardResponse = { whiteboard: result.whiteboard };
       return jsonResponse(responseBody);
     }
-    case "rate_limited":
-      return throttledResponse(result.retryAfterSeconds);
     default:
-      return accessErrorResponse(result.status);
+      return itemRefusal("Whiteboard", result);
   }
 }
 
@@ -190,10 +165,8 @@ export async function handleWhiteboardDelete({
         "whiteboard_delete_forbidden",
         "Only the Member who created this Whiteboard, or an Admin in a public Channel, can delete it.",
       );
-    case "rate_limited":
-      return throttledResponse(result.retryAfterSeconds);
     default:
-      return accessErrorResponse(result.status);
+      return itemRefusal("Whiteboard", result);
   }
 }
 
@@ -243,9 +216,7 @@ export async function handleWhiteboardSave({
       );
     case "too_large":
       return errorResponse(422, "whiteboard_full", "This Whiteboard has reached its size limit.");
-    case "rate_limited":
-      return throttledResponse(result.retryAfterSeconds);
     default:
-      return accessErrorResponse(result.status);
+      return itemRefusal("Whiteboard", result);
   }
 }

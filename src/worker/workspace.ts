@@ -416,7 +416,7 @@ import { generateVapidKeys, type VapidKeys } from "./push/crypto";
 import type { PushTarget } from "./push/send";
 import { generateSetupToken, hashSetupToken } from "./security/tokens";
 import { attachmentMaintenanceAt } from "../shared/attachments";
-import { REALTIME_CLOSE_REASONS } from "../shared/realtime";
+import { REALTIME_CLOSE_REASONS, type ChannelContentEvent } from "../shared/realtime";
 
 export interface WorkspaceHealth {
   /** The Workspace DO answered an RPC call. */
@@ -471,90 +471,78 @@ const SEARCH_INDEX_REBUILD = {
   progressLogMs: 10_000,
 } as const;
 
+/** Post-commit effects of a write to Channel content, with an event for each thing it changed. */
+function channelContentEffects(...events: ChannelContentEvent[]): WorkspacePostCommitEffects {
+  return {
+    publishRealtime: events.map((event) => ({ kind: "channel-content.updated", event })),
+    maintenance: "ensure_alarm",
+  };
+}
+
 /** Post-commit effects of a created or renamed Project, or of a change to its Charts. */
 function projectSavedEffects(
   result: CreateProjectResult | RenameProjectResult | ChangeChartResult,
 ): WorkspacePostCommitEffects {
-  return {
-    publishRealtime:
-      result.status === "ok"
-        ? [
-            {
-              kind: "project.updated",
-              payload: {
-                conversationId: result.project.conversationId,
-                projectId: result.project.id,
-                project: result.project,
-              },
-            },
-          ]
-        : undefined,
-    maintenance: "ensure_alarm",
-  };
+  if (result.status !== "ok") {
+    return channelContentEffects();
+  }
+  const { project } = result;
+  return channelContentEffects({
+    type: "project.updated",
+    payload: { conversationId: project.conversationId, projectId: project.id, project },
+  });
 }
 
 /** Post-commit effects of a created, renamed, or written in Note. */
 function noteSavedEffects(
   result: CreateNoteResult | RenameNoteResult | SaveNoteResult,
 ): WorkspacePostCommitEffects {
-  return {
-    publishRealtime:
-      result.status === "ok"
-        ? [
-            {
-              kind: "note.updated",
-              payload: {
-                conversationId: result.note.conversationId,
-                noteId: result.note.id,
-                note: result.note,
-              },
-            },
-          ]
-        : undefined,
-    maintenance: "ensure_alarm",
-  };
+  if (result.status !== "ok") {
+    return channelContentEffects();
+  }
+  const { item: note } = result;
+  return channelContentEffects({
+    type: "note.updated",
+    payload: { conversationId: note.conversationId, noteId: note.id, note },
+  });
 }
 
 /** Post-commit effects of a created, renamed, or drawn on Whiteboard. */
 function whiteboardSavedEffects(
   result: CreateWhiteboardResult | RenameWhiteboardResult | SaveElementsResult,
 ): WorkspacePostCommitEffects {
-  const unchanged = result.status !== "ok" || ("changed" in result && !result.changed);
-  return {
-    publishRealtime: unchanged
-      ? undefined
-      : [
-          {
-            kind: "whiteboard.updated",
-            payload: {
-              conversationId: result.whiteboard.conversationId,
-              whiteboardId: result.whiteboard.id,
-              whiteboard: result.whiteboard,
-            },
-          },
-        ],
-    maintenance: "ensure_alarm",
-  };
+  if (result.status !== "ok" || ("changed" in result && !result.changed)) {
+    return channelContentEffects();
+  }
+  const { whiteboard } = result;
+  return channelContentEffects({
+    type: "whiteboard.updated",
+    payload: {
+      conversationId: whiteboard.conversationId,
+      whiteboardId: whiteboard.id,
+      whiteboard,
+    },
+  });
 }
 
 /** Post-commit effects of a created or changed Task, with any renumbered neighbors first. */
 function taskSavedEffects(result: TaskWriteResult): WorkspacePostCommitEffects {
-  return {
-    publishRealtime:
-      result.status === "ok"
-        ? [...result.renumbered, result.task].map((task) => ({
-            kind: "task.updated" as const,
-            payload: {
-              conversationId: result.project.conversationId,
-              projectId: result.project.id,
-              taskId: task.id,
-              task,
-              project: result.project,
-            },
-          }))
-        : undefined,
-    maintenance: "ensure_alarm",
-  };
+  if (result.status !== "ok") {
+    return channelContentEffects();
+  }
+  const { project } = result;
+  return channelContentEffects(
+    ...[...result.renumbered, result.task].map((task) => ({
+      type: "task.updated" as const,
+      payload: {
+        conversationId: project.conversationId,
+        projectId: project.id,
+        taskId: task.id,
+        task,
+        project,
+      },
+    })),
+  );
 }
 
 /**
@@ -657,20 +645,8 @@ export class Workspace extends DurableObject<Env> {
       case "pin.updated":
         publishPinUpdated(this.ctx, effect.payload);
         return;
-      case "project.updated":
-        publishChannelContentEvent(this.ctx, { type: "project.updated", payload: effect.payload });
-        return;
-      case "task.updated":
-        publishChannelContentEvent(this.ctx, { type: "task.updated", payload: effect.payload });
-        return;
-      case "whiteboard.updated":
-        publishChannelContentEvent(this.ctx, {
-          type: "whiteboard.updated",
-          payload: effect.payload,
-        });
-        return;
-      case "note.updated":
-        publishChannelContentEvent(this.ctx, { type: "note.updated", payload: effect.payload });
+      case "channel-content.updated":
+        publishChannelContentEvent(this.ctx, effect.event);
         return;
       case "notification-preference.updated":
         publishNotificationPreferenceUpdated(
@@ -1739,22 +1715,17 @@ export class Workspace extends DurableObject<Env> {
   async deleteProject(input: ProjectRefInput): Promise<DeleteProjectResult> {
     return this.runner.run(
       (sql, nowMs) => deleteProjectInTransaction(sql, input, this.projectWriteLimit(), nowMs),
-      (result) => ({
-        publishRealtime:
-          result.status === "ok"
-            ? [
-                {
-                  kind: "project.updated",
-                  payload: {
-                    conversationId: result.conversationId,
-                    projectId: result.projectId,
-                    project: null,
-                  },
-                },
-              ]
-            : undefined,
-        maintenance: "ensure_alarm",
-      }),
+      (result) =>
+        result.status === "ok"
+          ? channelContentEffects({
+              type: "project.updated",
+              payload: {
+                conversationId: result.conversationId,
+                projectId: result.projectId,
+                project: null,
+              },
+            })
+          : channelContentEffects(),
     );
   }
 
@@ -1775,24 +1746,19 @@ export class Workspace extends DurableObject<Env> {
   async deleteTask(input: TaskRefInput): Promise<DeleteTaskResult> {
     return this.runner.run(
       (sql, nowMs) => deleteTaskInTransaction(sql, input, this.projectWriteLimit(), nowMs),
-      (result) => ({
-        publishRealtime:
-          result.status === "ok"
-            ? [
-                {
-                  kind: "task.updated",
-                  payload: {
-                    conversationId: result.project.conversationId,
-                    projectId: result.project.id,
-                    taskId: result.taskId,
-                    task: null,
-                    project: result.project,
-                  },
-                },
-              ]
-            : undefined,
-        maintenance: "ensure_alarm",
-      }),
+      (result) =>
+        result.status === "ok"
+          ? channelContentEffects({
+              type: "task.updated",
+              payload: {
+                conversationId: result.project.conversationId,
+                projectId: result.project.id,
+                taskId: result.taskId,
+                task: null,
+                project: result.project,
+              },
+            })
+          : channelContentEffects(),
     );
   }
 
@@ -1838,22 +1804,17 @@ export class Workspace extends DurableObject<Env> {
     return this.runner.run(
       (sql, nowMs) =>
         deleteWhiteboardInTransaction(sql, input, this.whiteboardWriteLimit(), nowMs),
-      (result) => ({
-        publishRealtime:
-          result.status === "ok"
-            ? [
-                {
-                  kind: "whiteboard.updated",
-                  payload: {
-                    conversationId: result.conversationId,
-                    whiteboardId: result.whiteboardId,
-                    whiteboard: null,
-                  },
-                },
-              ]
-            : undefined,
-        maintenance: "ensure_alarm",
-      }),
+      (result) =>
+        result.status === "ok"
+          ? channelContentEffects({
+              type: "whiteboard.updated",
+              payload: {
+                conversationId: result.conversationId,
+                whiteboardId: result.whiteboardId,
+                whiteboard: null,
+              },
+            })
+          : channelContentEffects(),
     );
   }
 
@@ -1896,22 +1857,17 @@ export class Workspace extends DurableObject<Env> {
   async deleteNote(input: NoteRefInput): Promise<DeleteNoteResult> {
     return this.runner.run(
       (sql, nowMs) => deleteNoteInTransaction(sql, input, this.noteWriteLimit(), nowMs),
-      (result) => ({
-        publishRealtime:
-          result.status === "ok"
-            ? [
-                {
-                  kind: "note.updated",
-                  payload: {
-                    conversationId: result.conversationId,
-                    noteId: result.noteId,
-                    note: null,
-                  },
-                },
-              ]
-            : undefined,
-        maintenance: "ensure_alarm",
-      }),
+      (result) =>
+        result.status === "ok"
+          ? channelContentEffects({
+              type: "note.updated",
+              payload: {
+                conversationId: result.item.conversationId,
+                noteId: result.item.id,
+                note: null,
+              },
+            })
+          : channelContentEffects(),
     );
   }
 
