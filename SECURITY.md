@@ -47,7 +47,8 @@ operator runbook is in [docs/deployment.md](docs/deployment.md).
   configured `APP_URL` origin. The Worker and Caddy set `Strict-Transport-Security` (on HTTPS),
   `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and a
   strict `Content-Security-Policy`. Attachment and Avatar downloads are served with
-  `Content-Security-Policy: default-src 'none'; sandbox`.
+  `Content-Security-Policy: default-src 'none'; sandbox`, and an Attachment is never served to a
+  browser that asks for it as a script, stylesheet, or worker.
 - **Access control:** private Channels and direct messages are hidden from non-members, including
   Admins. Inaccessible messages return the same `404` as nonexistent ones, and search filters by
   current membership. Deactivating a Member removes them from every private Channel, and

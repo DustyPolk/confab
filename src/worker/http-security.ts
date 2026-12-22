@@ -42,6 +42,23 @@ export function withStrictTransportSecurity(response: Response, env: ConfigEnv):
 /** Strict sandbox CSP for Attachment/Avatar downloads and direct static SVG navigation. */
 export const SANDBOX_CONTENT_SECURITY_POLICY = "default-src 'none'; sandbox";
 
+/**
+ * What a page may use a Member's uploaded file for: show it, download it, or
+ * open it in a tab. `fetch()` sends "empty".
+ */
+const UPLOAD_FETCH_DESTINATIONS: ReadonlySet<string> = new Set(["document", "empty", "image"]);
+
+/**
+ * Whether the browser wants an uploaded file as code, such as a script, a
+ * stylesheet, or a worker. Uploads share the app's origin, so without this
+ * check `script-src 'self'` would accept a script that a Member uploaded.
+ * Clients that send no `Sec-Fetch-Dest` run no scripts from here.
+ */
+export function wantsUploadAsCode(request: Request): boolean {
+  const destination = request.headers.get("sec-fetch-dest");
+  return destination !== null && !UPLOAD_FETCH_DESTINATIONS.has(destination);
+}
+
 /** Restrictive sandbox CSP applied to static SVG assets served by the Worker. */
 export const SVG_SANDBOX_CONTENT_SECURITY_POLICY = SANDBOX_CONTENT_SECURITY_POLICY;
 

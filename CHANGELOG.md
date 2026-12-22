@@ -26,6 +26,13 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   keyboard, Enter starts a new line and Send sends. Up to 1060 px wide, "Set topic" and "Leave
   Channel" move from the Channel header to the Members pane.
 
+### Security
+
+- An uploaded file can no longer be loaded as a script. Attachments share the app's origin, so the
+  Content-Security-Policy alone would have let one run if a page ever had an HTML injection. No such
+  injection is known.
+- Newer `nanoid` and `lodash-es` under Excalidraw, which pins versions with published advisories.
+
 ## [0.3.0-beta.1] - 2026-12-21
 
 ### Added

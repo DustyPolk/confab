@@ -274,3 +274,37 @@ test.describe("browser-facing XSS and upload rendering", () => {
     });
   });
 });
+
+test("an uploaded script cannot run in the app", async ({ page }) => {
+  await withApp(async (app) => {
+    const setup = await completeFirstRunSetup(app, {
+      workspaceName: "Upload Scripts",
+      email: ADMIN_EMAIL,
+      handle: "xss-admin",
+      displayName: "XSS Admin",
+      password: ADMIN_PASSWORD,
+    });
+    const me = await setup.client.get("/api/auth/me");
+    const channelId = me.json<AuthSessionResponse>().generalChannel.id;
+    const { attachment } = await uploadPendingAttachment(setup.client, {
+      filename: "payload.js",
+      contentType: "text/javascript",
+      bytes: new TextEncoder().encode("window.__xss = 'attachment'"),
+    });
+    await sendMessage(setup.client, channelId, { body: "", attachmentIds: [attachment.id] });
+    await signInThroughUi(page, app, ADMIN_EMAIL, ADMIN_PASSWORD);
+
+    const result = await page.evaluate(async (src) => {
+      const fetched = (await fetch(src)).status;
+      const script = document.createElement("script");
+      script.src = src;
+      const event = await new Promise<string>((resolve) => {
+        script.onload = () => resolve("load");
+        script.onerror = () => resolve("error");
+        document.head.append(script);
+      });
+      return { fetched, event, ran: (window as unknown as { __xss?: string }).__xss };
+    }, `/api/attachments/${attachment.id}`);
+    expect(result).toEqual({ fetched: 200, event: "error", ran: undefined });
+  });
+});

@@ -34,6 +34,7 @@ import {
   validationErrorResponse,
   type ApiAuthContext,
 } from "../http";
+import { wantsUploadAsCode } from "../http-security";
 import { generateId } from "../security/tokens";
 import {
   getAttachmentDownload,
@@ -220,11 +221,15 @@ export async function handleAttachmentUpload({
 
 /** GET /api/attachments/:attachmentId — streams one attached Attachment. */
 export async function handleAttachmentDownload({
+  request,
   env,
   auth,
   workspace,
   params,
 }: ApiAuthContext<{ readonly attachmentId: string }>): Promise<Response> {
+  if (wantsUploadAsCode(request)) {
+    return attachmentNotFoundResponse();
+  }
   const resolved = await workspace.resolveAttachmentDownload({
     actingUserId: auth.identity.user.id,
     attachmentId: params.attachmentId,
