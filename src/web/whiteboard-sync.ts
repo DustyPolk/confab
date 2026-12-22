@@ -135,7 +135,7 @@ export class WhiteboardSync {
     }
   }
 
-  private remember(elements: readonly WhiteboardElement[]): void {
+  private remember(elements: readonly (Revision & Pick<WhiteboardElement, "id">)[]): void {
     for (const { id, version, versionNonce } of elements) {
       this.stored.set(id, { version, versionNonce });
     }
@@ -208,11 +208,14 @@ export class WhiteboardSync {
       this.options.onStatus({ kind: "saving" });
     }
     for (const batch of batches) {
+      // The editor changes elements in place, also while this request is out, so
+      // note what was sent. Otherwise a newer edit would count as saved.
+      const sent = batch.map(({ id, version, versionNonce }) => ({ id, version, versionNonce }));
       const { whiteboard, newer } = await this.options.save(batch);
       if (this.stopped) {
         return;
       }
-      this.remember(batch);
+      this.remember(sent);
       this.remember(newer);
       if (newer.length > 0) {
         this.options.mergeIntoScene(newer, null);

@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 
+import type { AuthSessionResponse } from "../../src/shared/api";
 import { completeFirstRunSetup, joinViaInvite, uniquePassword } from "../harness";
 import { monitorPage, signInThroughUi, waitForRealtimeConnected, withApp } from "./support";
 
@@ -86,6 +87,11 @@ test("two members draw on one whiteboard together", async ({ browser }) => {
       await admin.keyboard.press("v");
       const box = (await admin.locator("canvas.interactive").boundingBox())!;
       await admin.mouse.dblclick(box.x + box.width / 2 + 155, box.y + box.height / 2 - 20);
+      const labelReachedAlice = member.waitForResponse(
+        async (response) =>
+          response.url().includes(`/api/whiteboards/${id}?since=`) &&
+          (await response.text()).includes('"Ship it"'),
+      );
       await admin.keyboard.type("Ship it");
       await admin.keyboard.press("Escape");
       await expect.poll(types).toEqual(["ellipse", "rectangle", "text"]);
@@ -96,7 +102,9 @@ test("two members draw on one whiteboard together", async ({ browser }) => {
       await shot(admin, "whiteboard");
       await shot(member, "whiteboard-member");
 
-      // Alice erases everything; Admin's copy follows, so nothing comes back.
+      // Alice erases everything, the label included, so it must be on her screen.
+      // Admin's copy follows, so nothing comes back.
+      await labelReachedAlice;
       await member.keyboard.press("Escape");
       await member.keyboard.press("ControlOrMeta+a");
       await member.keyboard.press("Delete");
@@ -126,6 +134,81 @@ test("two members draw on one whiteboard together", async ({ browser }) => {
         (text) => !text.includes("unload is not allowed"),
       );
       expect(monitor).toEqual({ externalRequests: [], failedRequests: [], consoleErrors: [] });
+    }
+  });
+});
+
+test("shapes that share a place in the drawing order are not saved again by every editor", async ({
+  browser,
+}) => {
+  await withApp(async (app) => {
+    const password = uniquePassword("whiteboards-order");
+    const setup = await completeFirstRunSetup(app, {
+      workspaceName: "Whiteboards Order",
+      email: "whiteboards-order@example.test",
+      handle: "dana",
+      displayName: "Dana Admin",
+      password,
+    });
+    const generalId = setup.response.json<AuthSessionResponse>().generalChannel.id;
+    const created = await setup.client.post(`/api/channels/${generalId}/whiteboards`, {
+      json: { name: "Launch plan" },
+    });
+    const { id } = created.json<{ whiteboard: { id: string } }>().whiteboard;
+
+    // What the server holds after two Members each drew their first shape at once.
+    const shape = (shapeId: string, x: number) => ({
+      id: shapeId,
+      type: "rectangle",
+      x,
+      y: 0,
+      width: 80,
+      height: 60,
+      index: "a0",
+      version: 3,
+      versionNonce: 1_000,
+      isDeleted: false,
+    });
+    const saved = await setup.client.post(`/api/whiteboards/${id}/elements`, {
+      json: { elements: [shape("first", 0), shape("second", 200)] },
+    });
+    expect(saved.status).toBe(200);
+    const versions = async () => {
+      const response = await setup.client.get(`/api/whiteboards/${id}`);
+      return response
+        .json<{ elements: Array<{ id: string; type: string; version: number }> }>()
+        .elements.map((element) =>
+          element.type === "freedraw" ? "stroke" : `${element.id} ${element.version}`,
+        )
+        .sort();
+    };
+
+    const context = await browser.newContext();
+    try {
+      const page = await context.newPage();
+      await signInThroughUi(page, app, "whiteboards-order@example.test", password);
+      await waitForRealtimeConnected(page);
+      await page.getByRole("link", { name: "Whiteboards", exact: true }).click();
+      await page.getByRole("link", { name: "Launch plan" }).click();
+      await expect(page.locator("canvas.interactive")).toBeVisible();
+
+      // Only the stroke is new, so only the stroke is saved.
+      await page.keyboard.press("p");
+      await drag(page, [-100, 120], [100, 160]);
+      await expect.poll(versions).toEqual(["first 3", "second 3", "stroke"]);
+      await expect(page.getByTestId("whiteboard-status")).toHaveText("Saved");
+
+      // The same holds for a shape that arrives while the Whiteboard is open.
+      await setup.client.post(`/api/whiteboards/${id}/elements`, {
+        json: { elements: [shape("third", 400)] },
+      });
+      await page.keyboard.press("p");
+      await drag(page, [-100, 180], [100, 200]);
+      await expect
+        .poll(versions)
+        .toEqual(["first 3", "second 3", "stroke", "stroke", "third 3"]);
+    } finally {
+      await context.close();
     }
   });
 });
