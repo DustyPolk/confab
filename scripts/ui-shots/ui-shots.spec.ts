@@ -12,7 +12,7 @@ import {
   sendReply,
   uniquePassword,
 } from "../../test/harness";
-import { ensureMobileNavOpen, openProfileDialog, withApp } from "../../test/browser/support";
+import { openPhoneHome, openProfileDialog, withApp } from "../../test/browser/support";
 
 const OUT = fileURLToPath(new URL("../../test-results/ui-polish", import.meta.url));
 const THEMES = ["light", "dark"] as const;
@@ -64,7 +64,7 @@ for (const theme of THEMES) {
         await page.getByRole("button", { name: "Sign in" }).click();
         await expect(page).toHaveURL(`${app.baseUrl}/`);
 
-        await ensureMobileNavOpen(page);
+        await openPhoneHome(page);
         await page.getByRole("navigation", { name: "Channels" }).getByRole("link", { name: "#launch-plan" }).click();
         await expect(page.getByText("Kickoff notes are up.")).toBeVisible();
         await page.waitForTimeout(300);
@@ -85,7 +85,7 @@ for (const theme of THEMES) {
         await page.waitForTimeout(250);
         await shot(page, theme, vp.name, "07-context-menu-message");
         await page.keyboard.press("Escape");
-        await ensureMobileNavOpen(page);
+        await openPhoneHome(page);
         const channelRow = page
           .getByRole("navigation", { name: "Channels" })
           .getByRole("link", { name: "#launch-plan" });

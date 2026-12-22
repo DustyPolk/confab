@@ -204,19 +204,27 @@ function MenuSurface({
         onClose();
       }
     }
+    // Opening the menu takes focus from the composer, which closes a phone's keyboard and changes
+    // only the height.
+    const { innerWidth } = window;
+    function onResize(): void {
+      if (window.innerWidth !== innerWidth) {
+        onClose();
+      }
+    }
     document.addEventListener("pointerdown", onPointerDown, true);
     document.addEventListener("wheel", onScrollIntent, { capture: true, passive: true });
     document.addEventListener("touchmove", onScrollIntent, { capture: true, passive: true });
     document.addEventListener("keydown", onScrollKey, true);
     window.addEventListener("blur", onClose);
-    window.addEventListener("resize", onClose);
+    window.addEventListener("resize", onResize);
     return () => {
       document.removeEventListener("pointerdown", onPointerDown, true);
       document.removeEventListener("wheel", onScrollIntent, true);
       document.removeEventListener("touchmove", onScrollIntent, true);
       document.removeEventListener("keydown", onScrollKey, true);
       window.removeEventListener("blur", onClose);
-      window.removeEventListener("resize", onClose);
+      window.removeEventListener("resize", onResize);
     };
   }, [onClose]);
 

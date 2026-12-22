@@ -1488,6 +1488,11 @@
 
 /* Docked composer */
 
+.composer-tool-btn.composer-format-toggle,
+.channel-details-notifications {
+  display: none;
+}
+
 .composer-dock {
   flex: 0 0 auto;
   padding: 0 20px 14px;

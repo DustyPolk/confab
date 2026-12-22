@@ -62,11 +62,15 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   `push_server_key` and `push_subscriptions` tables. See ADR 0011.
 - Phone, foldable, and tablet support. The web app is laid out for every page size from 360 px wide,
   including iPhone Duo closed, open, and on its side, and iPad. Phones get one header bar instead of
-  two and a one-row composer that stays above the keyboard; Threads, Pins, Members, and Tasks fill
-  the screen. Touch screens get larger targets, a Message actions button in place of the hover bar
-  (press and hold still works), and board cards that move after a short press. With an on-screen
-  keyboard, Enter starts a new line and Send sends. Up to 1060 px wide, "Set topic" and "Leave
-  Channel" move from the Channel header to the Members pane.
+  two and a one-row composer that stays above the keyboard. The Channels and direct messages are a
+  Home screen of their own, with Home, Mentions, Search, and You in a bar at the bottom and a back
+  arrow on everything opened from there. Menus open as sheets at the bottom, and Projects and
+  Whiteboards are lists that fit the width. New Projects, Whiteboards, and Tasks have an Add or
+  Create button, because the Done button of a phone's keyboard does not submit. Threads, Pins,
+  Members, and Tasks fill the screen. Touch screens get larger targets, a Message actions button in
+  place of the hover bar (press and hold still works), and board cards that move after a short
+  press. With an on-screen keyboard, Enter starts a new line and Send sends. Up to 1060 px wide,
+  "Set topic" and "Leave Channel" move from the Channel header to the Members pane.
 
 ### Security
 

@@ -37,6 +37,7 @@ import {
   AtSignIcon,
   BellOffIcon,
   ChevronDownIcon,
+  ChevronLeftIcon,
   ChevronRightIcon,
   CompassIcon,
   ComposeIcon,
@@ -45,7 +46,6 @@ import {
   LockIcon,
   LogOutIcon,
   MailIcon,
-  MenuIcon,
   MessageSquareIcon,
   MonitorIcon,
   MoonIcon,
@@ -66,6 +66,7 @@ import { ProfileDialog } from "./ProfileDialog";
 import { SearchPage } from "./SearchPage";
 import { UserAvatar } from "./UserAvatar";
 import { QuickSwitcher } from "./QuickSwitcher";
+import { usePhoneLayout } from "./phone-layout";
 import { usePresence } from "./presence";
 import { useRealtime, useWebTransport } from "./realtime";
 import { createSidebarSyncStore } from "./sidebar-sync";
@@ -75,6 +76,7 @@ import {
   ADMIN_MEMBERS_PATH,
   ADMIN_WORKSPACE_PATH,
   CHANNEL_DIRECTORY_PATH,
+  CONVERSATION_LIST_PATH,
   DIRECT_MESSAGE_NEW_PATH,
   DM_RECIPIENT_QUERY_PARAM,
   HOME_PATH,
@@ -85,6 +87,7 @@ import {
   dmConversationPath,
   handleSpaLinkClick,
   parseAppRoute,
+  previousPathname,
 } from "./router";
 import { AppMenuActionsProvider, type AppMenuActions } from "./context-menu/app-actions";
 import { copyToClipboard } from "./context-menu/menu-clipboard";
@@ -162,16 +165,21 @@ function ThemeIcon({ preference, size = 16 }: { preference: ThemePreference; siz
   }
 }
 
-/**
- * Two-column authenticated shell:
- * - Workspace sidebar: Workspace `<h1>`, Quick Switcher trigger, Message search, Mentions,
- *   Channels, Direct messages, Admin links, and the Account and Theme footer. It slides over
- *   as a drawer on mobile viewports (`<= 760px`), where a slim top bar opens it.
- * - Main Conversation / view canvas (`<main className="shell-main">`).
- */
+/** The screens that the phone tab bar leads to. */
+const TAB_PATHS: ReadonlySet<string> = new Set([CONVERSATION_LIST_PATH, MENTIONS_PATH, SEARCH_PATH]);
+
 /** How long a sidebar menu action error stays on screen before it clears itself. */
 const MENU_ERROR_VISIBLE_MS = 5000;
 
+/**
+ * Two-column authenticated shell:
+ * - Workspace sidebar: Workspace `<h1>`, Quick Switcher trigger, Message search, Mentions,
+ *   Channels, Direct messages, Admin links, and the Account and Theme footer.
+ * - Main Conversation / view canvas (`<main className="shell-main">`).
+ *
+ * A phone (`<= 760px`) shows one of them at a time. The sidebar is the `/home` screen, with a tab
+ * bar for the screens around it; everything else opens over it with a way back.
+ */
 export function AppShell({
   session,
   pathname,
@@ -192,6 +200,8 @@ export function AppShell({
   const isMembersView = route.kind === "admin_members" && session.capabilities.manageMembers;
   const isInvitesView = route.kind === "admin_invites" && session.capabilities.manageInvites;
   const isWorkspaceView = route.kind === "admin_workspace" && session.capabilities.manageWorkspace;
+  const phoneLayout = usePhoneLayout();
+  const isListView = route.kind === "conversation_list";
   const isMentionsView = route.kind === "mentions";
   const isSearchView = route.kind === "search";
   const searchQuery = route.kind === "search" ? route.query : "";
@@ -263,12 +273,12 @@ export function AppShell({
   const [profileOpen, setProfileOpen] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [quickSwitcherOpen, setQuickSwitcherOpen] = useState(false);
-  const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [channelsExpanded, setChannelsExpanded] = useState(true);
   const [dmsExpanded, setDmsExpanded] = useState(true);
   const [adminExpanded, setAdminExpanded] = useState(true);
 
   const accountButtonRef = useRef<HTMLButtonElement>(null);
+  const youTabRef = useRef<HTMLButtonElement>(null);
   const accountMenuRef = useRef<HTMLDivElement>(null);
 
   const sidebarStore = useMemo(
@@ -553,7 +563,6 @@ export function AppShell({
         event.preventDefault();
         setAccountMenuOpen(false);
         setQuickSwitcherOpen(false);
-        setMobileNavOpen(false);
         if (pathname === SEARCH_PATH) {
           const input = document.querySelector<HTMLInputElement>('[data-testid="search-query-input"]');
           input?.focus();
@@ -567,8 +576,6 @@ export function AppShell({
         if (accountMenuOpen) {
           setAccountMenuOpen(false);
           accountButtonRef.current?.focus();
-        } else if (mobileNavOpen) {
-          setMobileNavOpen(false);
         }
       }
     }
@@ -576,7 +583,7 @@ export function AppShell({
     return () => {
       document.removeEventListener("keydown", handleGlobalKeyDown);
     };
-  }, [accountMenuOpen, mobileNavOpen, onNavigate, pathname]);
+  }, [accountMenuOpen, onNavigate, pathname]);
 
   // Close the Account popover when clicking outside.
   useEffect(() => {
@@ -588,8 +595,7 @@ export function AppShell({
       if (
         accountMenuRef.current !== null &&
         !accountMenuRef.current.contains(target) &&
-        accountButtonRef.current !== null &&
-        !accountButtonRef.current.contains(target)
+        !(target instanceof Element && target.closest("[data-account-trigger]") !== null)
       ) {
         setAccountMenuOpen(false);
       }
@@ -600,10 +606,12 @@ export function AppShell({
     };
   }, [accountMenuOpen]);
 
-  // Close mobile drawer automatically on route change.
+  // The list of Conversations is the sidebar on wide screens, so there it needs something beside it.
   useEffect(() => {
-    setMobileNavOpen(false);
-  }, [pathname]);
+    if (isListView && !phoneLayout) {
+      onNavigate(HOME_PATH, { replace: true });
+    }
+  }, [isListView, phoneLayout, onNavigate]);
 
   useEffect(() => {
     let title = `${workspace.name} · Confab`;
@@ -686,7 +694,7 @@ export function AppShell({
 
   const closeProfile = useCallback((): void => {
     setProfileOpen(false);
-    accountButtonRef.current?.focus();
+    (accountButtonRef.current?.offsetParent == null ? youTabRef : accountButtonRef).current?.focus();
   }, []);
 
   const adminLinks: AdminNavLink[] = [];
@@ -750,7 +758,6 @@ export function AppShell({
   );
 
   function navigateAndClose(path: string): void {
-    setMobileNavOpen(false);
     setQuickSwitcherOpen(false);
     setAccountMenuOpen(false);
     onNavigate(path);
@@ -775,30 +782,59 @@ export function AppShell({
     }
   }
 
+  function tabLink(
+    path: string,
+    label: string,
+    icon: React.JSX.Element,
+    current: boolean,
+    unread = 0,
+  ): React.JSX.Element {
+    return (
+      <a
+        className="tab-bar-item"
+        href={path}
+        aria-current={current ? "page" : undefined}
+        // Tabs switch places; only opening something from them adds a step to go back.
+        onClick={(event) => handleSpaLinkClick(event, path, (to) => onNavigate(to, { replace: true }))}
+      >
+        {icon}
+        <span>{label}</span>
+        {unread > 0 ? (
+          <span className="mention-badge tab-bar-badge" aria-label={formatUnreadMentionCount(unread)}>
+            {formatUnreadBadgeCount(unread)}
+          </span>
+        ) : null}
+      </a>
+    );
+  }
+
+  const isTabScreen = isListView || isMentionsView || isSearchView;
+
   const shell = (
-    <div className="shell" data-realtime-status={realtime.status}>
-      <header className="slack-topbar" role="banner">
-        <button
-          type="button"
-          className="slack-mobile-menu-btn"
-          data-testid="mobile-nav-toggle"
-          aria-label={mobileNavOpen ? "Close navigation" : "Open navigation"}
-          aria-expanded={mobileNavOpen}
-          onClick={() => setMobileNavOpen((open) => !open)}
-        >
-          <MenuIcon size={20} />
-        </button>
-        <span className="slack-topbar-workspace-mini">{workspace.name}</span>
+    <div
+      className={`shell${isListView ? " shell--list" : ""}`}
+      data-realtime-status={realtime.status}
+    >
+      {isTabScreen ? null : (
         <a
-          className="slack-mobile-menu-btn"
-          href={SEARCH_PATH}
-          aria-label="Search messages"
-          aria-current={isSearchView ? "page" : undefined}
-          onClick={(event) => handleNavClick(event, SEARCH_PATH)}
+          className="phone-back"
+          data-testid="phone-back"
+          href={CONVERSATION_LIST_PATH}
+          aria-label="Back"
+          onClick={(event) =>
+            handleSpaLinkClick(event, CONVERSATION_LIST_PATH, (path) => {
+              const from = previousPathname();
+              if (from !== null && TAB_PATHS.has(from)) {
+                window.history.back();
+              } else {
+                onNavigate(path);
+              }
+            })
+          }
         >
-          <SearchIcon size={18} />
+          <ChevronLeftIcon size={22} />
         </a>
-      </header>
+      )}
 
       {realtime.status === "reconnecting" ? (
         <span className="realtime-status" role="status" data-testid="realtime-status">
@@ -813,19 +849,7 @@ export function AppShell({
       ) : null}
 
       <div className="slack-frame">
-        {mobileNavOpen ? (
-          <div
-            className="slack-drawer-backdrop"
-            data-testid="mobile-nav-backdrop"
-            aria-hidden="true"
-            onClick={() => setMobileNavOpen(false)}
-          />
-        ) : null}
-
-        <div
-          className={`slack-nav-cluster${mobileNavOpen ? " slack-nav-cluster--open" : ""}`}
-          data-testid="slack-nav-cluster"
-        >
+        <div className="slack-nav-cluster" data-testid="slack-nav-cluster">
           <aside className="slack-sidebar" aria-label="Workspace sidebar" {...sidebarMenuTargets}>
             <div className="slack-sidebar-header">
               <h1 className="slack-workspace-title" title={workspace.name}>
@@ -860,7 +884,6 @@ export function AppShell({
                   aria-label={`Jump to a Channel, DM, or page in ${workspace.name}`}
                   onClick={() => {
                     setAccountMenuOpen(false);
-                    setMobileNavOpen(false);
                     setQuickSwitcherOpen(true);
                   }}
                 >
@@ -930,6 +953,14 @@ export function AppShell({
                       <span>Channels</span>
                     </button>
                   </h2>
+                  <a
+                    className="sidebar-section-add"
+                    href={CHANNEL_DIRECTORY_PATH}
+                    aria-label="Browse channels"
+                    onClick={(event) => handleNavClick(event, CHANNEL_DIRECTORY_PATH)}
+                  >
+                    <PlusIcon size={18} />
+                  </a>
                 </div>
 
                 {channelsExpanded ? (
@@ -1081,6 +1112,14 @@ export function AppShell({
                       <span>Direct messages</span>
                     </button>
                   </h2>
+                  <a
+                    className="sidebar-section-add"
+                    href={DIRECT_MESSAGE_NEW_PATH}
+                    aria-label="New message"
+                    onClick={(event) => handleNavClick(event, DIRECT_MESSAGE_NEW_PATH)}
+                  >
+                    <PlusIcon size={18} />
+                  </a>
                 </div>
 
                 {dmsExpanded ? (
@@ -1227,6 +1266,7 @@ export function AppShell({
                 type="button"
                 className="slack-account-trigger"
                 data-testid="account-menu-trigger"
+                data-account-trigger=""
                 aria-haspopup="menu"
                 aria-expanded={accountMenuOpen}
                 aria-label={`Account menu for ${user.displayName} (@${user.handle})`}
@@ -1252,7 +1292,7 @@ export function AppShell({
         </div>
 
         <main className="shell-main">
-          {isMembersView ? (
+          {isListView ? null : isMembersView ? (
             <AdminMembersPage
               session={session}
               onSessionChange={onSessionChange}
@@ -1337,6 +1377,33 @@ export function AppShell({
         </main>
       </div>
 
+      {isTabScreen ? (
+        <nav className="tab-bar" aria-label="Main">
+          {tabLink(CONVERSATION_LIST_PATH, "Home", <HomeIcon size={22} />, isListView)}
+          {tabLink(
+            MENTIONS_PATH,
+            "Mentions",
+            <AtSignIcon size={22} />,
+            isMentionsView,
+            totalUnreadMentions,
+          )}
+          {tabLink(SEARCH_PATH, "Search", <SearchIcon size={22} />, isSearchView)}
+          <button
+            ref={youTabRef}
+            type="button"
+            className="tab-bar-item"
+            data-testid="you-tab"
+            data-account-trigger=""
+            aria-haspopup="menu"
+            aria-expanded={accountMenuOpen}
+            onClick={() => setAccountMenuOpen((open) => !open)}
+          >
+            <UserAvatar avatar={user.avatar} size="xs" />
+            <span>You</span>
+          </button>
+        </nav>
+      ) : null}
+
       {accountMenuOpen ? (
         <div
           ref={accountMenuRef}
@@ -1390,6 +1457,22 @@ export function AppShell({
             <UserIcon size={15} />
             <span>Profile &amp; password</span>
           </button>
+
+          {/* Wide screens list these in the sidebar */}
+          {phoneLayout
+            ? adminLinks.map((link) => (
+                <a
+                  key={link.path}
+                  role="menuitem"
+                  className="slack-account-menu-btn"
+                  href={link.path}
+                  onClick={(event) => handleNavClick(event, link.path)}
+                >
+                  {renderAdminIcon(link.icon)}
+                  <span>{link.path === ADMIN_WORKSPACE_PATH ? "Workspace settings" : link.label}</span>
+                </a>
+              ))
+            : null}
 
           <button
             type="button"

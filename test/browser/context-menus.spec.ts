@@ -11,7 +11,7 @@ import {
   type RunningApp,
 } from "../harness";
 import {
-  ensureMobileNavOpen,
+  openPhoneHome,
   horizontalOverflow,
   monitorPage,
   signInThroughUi,
@@ -653,12 +653,12 @@ test("keeps menus inside a 390px viewport, opens on long press, and respects red
     try {
       await signInThroughUi(page, app, workspace.admin.email, workspace.admin.password);
       await waitForRealtimeConnected(page);
-      await ensureMobileNavOpen(page);
+      await openPhoneHome(page);
       const roomLink = page
         .getByRole("navigation", { name: "Channels" })
         .getByRole("link", { name: "#menus-room", exact: true });
 
-      // Sidebar menu inside the drawer stays on screen even when opened at the far edge.
+      // The Channel's menu on the Home screen stays on screen even when opened at the far edge.
       const roomBox = (await roomLink.boundingBox())!;
       await roomLink.click({
         button: "right",
@@ -672,12 +672,11 @@ test("keeps menus inside a 390px viewport, opens on long press, and respects red
       const sideSubmenuBox = (await page.getByTestId("context-submenu").boundingBox())!;
       expect(sideSubmenuBox.x).toBeGreaterThanOrEqual(0);
       expect(sideSubmenuBox.x + sideSubmenuBox.width).toBeLessThanOrEqual(390);
-      // With no room beside the parent, the submenu stacks so the parent item stays visible.
-      const parentItemBox = (await menuItem(page, "Notifications").boundingBox())!;
-      expect(
-        sideSubmenuBox.y >= parentItemBox.y + parentItemBox.height - 1 ||
-          sideSubmenuBox.y + sideSubmenuBox.height <= parentItemBox.y + 1,
-      ).toBe(true);
+      // On a phone both are sheets on the bottom edge.
+      for (const sheet of [sidebarBox, sideSubmenuBox]) {
+        expect(sheet.width).toBe(390);
+        expect(sheet.y + sheet.height).toBe(844);
+      }
       await page.keyboard.press("Escape");
       await page.keyboard.press("Escape");
       await expect(menu(page)).toHaveCount(0);

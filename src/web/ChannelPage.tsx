@@ -333,6 +333,11 @@ export function ChannelPage({
     const pinsOpen = rightPaneMode === "pins";
     const baseChannelPath = joinedChannel.isGeneral ? HOME_PATH : channelPath(joinedChannel.slug);
 
+    // An open Project or Whiteboard has its own name and way back, which is all a phone shows.
+    const contentIsOpen =
+      (contentRoute?.kind === "channel_projects" && contentRoute.projectId !== null) ||
+      (contentRoute?.kind === "channel_whiteboards" && contentRoute.whiteboardId !== null);
+
     const leaveButton = (inPane: boolean) => joinedChannel.isGeneral ? null : (
       <button
         className="button button--ghost channel-leave-btn"
@@ -355,8 +360,8 @@ export function ChannelPage({
     );
 
     return (
-      <div className="channel-view">
-        <header className="conversation-header">
+      <div className={`channel-view${contentIsOpen ? " channel-view--content" : ""}`}>
+        <header className="conversation-header channel-header">
           <div className="conversation-header-main">
             <span className="conversation-header-icon" aria-hidden="true">
               {joinedChannel.visibility === "private" ? (
@@ -542,6 +547,14 @@ export function ChannelPage({
                   channelDetails={
                     <>
                       <p className="channel-details-topic">{subtitle}</p>
+                      <div className="channel-details-notifications">
+                        <NotificationPreferencePicker
+                          conversationId={joinedChannel.id}
+                          level={notificationPreference}
+                          onPreferenceChange={onNotificationPreferenceChange}
+                          onSignedOut={onSignedOut}
+                        />
+                      </div>
                       <div className="form-actions">
                         {canEditTopic ? (
                           <button

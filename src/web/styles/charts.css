@@ -494,9 +494,7 @@
 }
 
 /* A phone on its side scrolls the whole page, not only the charts */
-@media (max-height: 500px) {
-  .projects--open .charts {
-    flex: 1 0 auto;
-    overflow: visible;
-  }
+.short-screen .projects--open .charts {
+  flex: 1 0 auto;
+  overflow: visible;
 }

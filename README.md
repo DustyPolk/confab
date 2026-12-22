@@ -407,7 +407,7 @@ the pinned `workerd` binary: never mocks of SQLite or HTTP:
 
 ```sh
 pnpm install
-pnpm exec playwright install chromium   # one-time Chromium install for browser tests
+pnpm exec playwright install chromium webkit   # one-time install for browser tests
 
 pnpm build                 # dist/web (SPA) + dist/worker/index.js (prebundled Worker)
 pnpm typecheck             # worker, web, node/test, and browser tsconfigs

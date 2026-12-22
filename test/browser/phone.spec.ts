@@ -1,0 +1,195 @@
+import { expect, test, type Locator, type Page } from "@playwright/test";
+
+import type { AuthSessionResponse } from "../../src/shared/api";
+import { completeFirstRunSetup, joinViaInvite, sendMessage, uniquePassword } from "../harness";
+import { horizontalOverflow, signInThroughUi, waitForRealtimeConnected, withApp } from "./support";
+
+/**
+ * What a person does on a phone, by touch, in Safari's engine. Runs in the
+ * `phone` project only (see playwright.config.ts).
+ *
+ * An on-screen keyboard cannot be opened here. Safari 27.3 and later shrink the
+ * page for it (`interactive-widget` in index.html), so a shorter page stands in.
+ */
+
+/** Taps where a finger would, so anything covering the target takes the tap instead. */
+async function tap(page: Page, target: Locator): Promise<void> {
+  await expect(target).toBeInViewport();
+  const box = (await target.boundingBox())!;
+  await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+}
+
+async function expectFullWidth(page: Page): Promise<void> {
+  expect(await horizontalOverflow(page)).toBe(0);
+}
+
+test("uses the whole app by touch on a phone", async ({ page }) => {
+  test.setTimeout(90_000);
+  await withApp(async (app) => {
+    const password = uniquePassword("phone-admin");
+    const setup = await completeFirstRunSetup(app, {
+      workspaceName: "Phone",
+      email: "phone-admin@example.test",
+      handle: "dana",
+      displayName: "Dana Admin",
+      password,
+    });
+    const alice = await joinViaInvite(app, setup.client, {
+      email: "phone-alice@example.test",
+      handle: "alice",
+      displayName: "Alice Member",
+    });
+    const general = setup.response.json<AuthSessionResponse>().generalChannel;
+    for (let index = 1; index <= 20; index += 1) {
+      await sendMessage(alice.client, general.id, { body: `Update ${index}` });
+    }
+    await signInThroughUi(page, app, "phone-admin@example.test", password);
+    await waitForRealtimeConnected(page);
+    const tabs = page.getByRole("navigation", { name: "Main" });
+    const back = page.getByRole("link", { name: "Back" });
+    const full = page.viewportSize()!;
+
+    // Opening the keyboard moves one thing: the bottom edge.
+    const composer = page.getByLabel("Message text");
+    const last = page.getByRole("listitem").filter({ hasText: "Update 20" });
+    const header = page.locator(".conversation-header");
+    await expect(last).toBeInViewport({ ratio: 1 });
+    const composerBox = page.locator(".slack-composer-box");
+    const composerHeight = (await composerBox.boundingBox())!.height;
+    const headerBox = await header.boundingBox();
+    await tap(page, composer);
+    await expect(composer).toBeFocused();
+    await page.setViewportSize({ width: full.width, height: full.height - 300 });
+    await expect(last).toBeInViewport({ ratio: 1 });
+    expect(await header.boundingBox()).toEqual(headerBox);
+    const typing = (await composerBox.boundingBox())!;
+    expect(typing.height).toBe(composerHeight);
+    expect(typing.y + typing.height).toBeLessThanOrEqual(full.height - 300);
+    expect(await page.evaluate(() => window.scrollY)).toBe(0);
+    await composer.fill("From a phone");
+    await tap(page, page.getByRole("button", { name: "Send" }));
+    await expect(page.getByRole("listitem").filter({ hasText: "From a phone" })).toBeVisible();
+    // The keyboard closes when a menu takes the focus, and the menu must stay.
+    await tap(page, last.getByRole("button", { name: "Message actions" }));
+    await page.setViewportSize(full);
+    await expect(page.getByRole("menuitem", { name: "Reply in thread" })).toBeVisible();
+    await tap(page, page.getByRole("menuitem", { name: "Reply in thread" }));
+    await tap(page, page.getByTestId("thread-panel").getByRole("button", { name: /Close/ }));
+
+    // Home, the tabs, and the way back.
+    await tap(page, back);
+    await expect(page).toHaveURL(`${app.baseUrl}/home`);
+    await tap(page, tabs.getByRole("link", { name: "Mentions" }));
+    await expect(page.getByRole("heading", { name: "Mentions" })).toBeVisible();
+    await tap(page, tabs.getByRole("link", { name: "Search" }));
+    await expect(page.getByTestId("search-query-input")).toBeVisible();
+    await tap(page, tabs.getByRole("button", { name: "You" }));
+    await tap(page, page.getByRole("menuitem", { name: "Members" }));
+    await expect(page.getByRole("heading", { name: "Members", exact: true })).toBeVisible();
+    await tap(page, back);
+    await expect(page).toHaveURL(`${app.baseUrl}/search`);
+    await tap(page, tabs.getByRole("link", { name: "Home" }));
+    await tap(page, page.getByRole("link", { name: "#general" }));
+    await expect(last).toBeVisible();
+
+    // A Project, from the tab to a changed Task.
+    await tap(page, page.getByRole("link", { name: "Projects", exact: true }));
+    await tap(page, page.getByRole("button", { name: "New project" }));
+    await expect(page.getByRole("textbox", { name: "New project name" })).toBeFocused();
+    await page.getByRole("textbox", { name: "New project name" }).fill("Relaunch");
+    await tap(page, page.getByRole("button", { name: "Create" }));
+    const project = page.getByTestId("project-view");
+    await expect(project.getByRole("heading", { name: "Relaunch" })).toBeVisible();
+    const newTask = page.getByRole("textbox", { name: "Add a task to To do" });
+    for (const title of ["Write copy", "Pick a font"]) {
+      await newTask.fill(title);
+      await tap(page, page.getByRole("button", { name: "Add", exact: true }));
+      await expect(page.getByTestId("task-row").filter({ hasText: title })).toBeVisible();
+    }
+    await expectFullWidth(page);
+    for (const row of await page.getByTestId("task-row").all()) {
+      const box = (await row.boundingBox())!;
+      expect(box.x + box.width).toBeLessThanOrEqual(full.width);
+    }
+    await tap(page, page.getByRole("button", { name: "Status of Write copy: To do" }));
+    const popup = page.locator(".property-popup");
+    // It slides up from the bottom edge.
+    await expect
+      .poll(async () => {
+        const { x, y, width, height } = (await popup.boundingBox())!;
+        return [x, width, Math.round(y + height)];
+      })
+      .toEqual([0, full.width, full.height]);
+    await tap(page, page.getByRole("option", { name: "Blocked" }));
+    await expect(page.getByRole("button", { name: "Status of Write copy: Blocked" })).toBeVisible();
+
+    await tap(page, page.getByRole("button", { name: "Pick a font", exact: true }));
+    const task = page.getByRole("dialog", { name: "Pick a font" });
+    await tap(page, task.getByRole("button", { name: "Due: None" }));
+    await tap(page, page.locator(".calendar-day[data-today]"));
+    await expect(task.getByRole("button", { name: /^Due: (?!None)/ })).toBeVisible();
+    await tap(page, task.getByRole("button", { name: "Close" }));
+
+    // Playwright can only tap in WebKit, so these touches go straight to the page.
+    await tap(page, page.getByRole("button", { name: "Board" }));
+    const card = page.getByTestId("task-card").filter({ hasText: "Pick a font" });
+    const from = (await card.boundingBox())!;
+    const touch = (type: string, x: number, y: number): Promise<void> =>
+      card.evaluate(
+        (element, at) => {
+          const point = { identifier: 1, target: element, clientX: at.x, clientY: at.y };
+          const touches = at.type === "touchend" ? [] : [point];
+          element.dispatchEvent(
+            Object.assign(new Event(at.type, { bubbles: true, cancelable: true }), {
+              touches,
+              targetTouches: touches,
+              changedTouches: [point],
+            }),
+          );
+        },
+        { type, x, y },
+      );
+    await touch("touchstart", from.x + 40, from.y + 15);
+    await expect(page.locator(".task-card--held")).toBeVisible();
+    const inProgress = page.getByRole("region", { name: "In progress" });
+    await touch("touchmove", full.width - 5, from.y + 15);
+    await expect
+      .poll(async () => (await inProgress.boundingBox())!.x, { intervals: [20] })
+      .toBeLessThan(150);
+    await touch("touchmove", full.width / 2, from.y + 15);
+    await touch("touchend", full.width / 2, from.y + 15);
+    await expect(inProgress.getByTestId("task-card")).toHaveText([/Pick a font/]);
+
+    await tap(page, page.getByRole("button", { name: "Charts" }));
+    await tap(page, page.getByRole("button", { name: "New chart" }));
+    await expect(popup).toBeInViewport({ ratio: 1 });
+    await expectFullWidth(page);
+    await page.keyboard.press("Escape");
+
+    // A whiteboard, from the tab to a saved shape and back in.
+    await tap(page, page.getByRole("link", { name: "All projects" }));
+    await tap(page, page.getByRole("link", { name: "Whiteboards", exact: true }));
+    await page.getByRole("textbox", { name: "New whiteboard name" }).fill("Sketch");
+    await tap(page, page.getByRole("button", { name: "Create" }));
+    const canvas = page.locator("canvas.interactive");
+    await expect(canvas).toBeVisible();
+    await tap(page, page.locator("label:has([data-testid='toolbar-rectangle'])"));
+    const drawing = (await canvas.boundingBox())!;
+    const at = { x: drawing.x + 120, y: drawing.y + 200 };
+    await page.mouse.move(at.x, at.y);
+    await page.mouse.down();
+    await page.mouse.move(at.x + 90, at.y + 60, { steps: 5 });
+    await page.mouse.up();
+    const whiteboardId = new URL(page.url()).pathname.split("/").at(-1)!;
+    await expect
+      .poll(async () => {
+        const saved = await setup.client.get(`/api/whiteboards/${whiteboardId}`);
+        return saved.json<{ elements: { type: string }[] }>().elements.map(({ type }) => type);
+      })
+      .toEqual(["rectangle"]);
+    await expectFullWidth(page);
+    await tap(page, page.getByRole("link", { name: "All whiteboards" }));
+    await tap(page, page.getByRole("link", { name: "Sketch" }));
+    await expect(canvas).toBeVisible();
+  });
+});

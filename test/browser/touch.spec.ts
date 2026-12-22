@@ -26,12 +26,15 @@ const SIZES = [
 ];
 
 async function expectInside(page: Page, testId: string): Promise<void> {
-  const box = (await page.getByTestId(testId).boundingBox())!;
   const viewport = page.viewportSize()!;
-  expect(box.x).toBeGreaterThanOrEqual(0);
-  expect(box.y).toBeGreaterThanOrEqual(0);
-  expect(box.x + box.width).toBeLessThanOrEqual(viewport.width);
-  expect(box.y + box.height).toBeLessThanOrEqual(viewport.height);
+  // A sheet slides in from below on a phone.
+  await expect(async () => {
+    const box = (await page.getByTestId(testId).boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.y).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(viewport.width);
+    expect(box.y + box.height).toBeLessThanOrEqual(viewport.height);
+  }).toPass({ timeout: 2_000 });
 }
 
 test("chats and runs a board by touch on phones, a foldable, and a tablet", async ({ browser }) => {
@@ -81,9 +84,12 @@ test("chats and runs a board by touch on phones, a foldable, and a tablet", asyn
         await page.setViewportSize(size);
         await expect(last).toBeInViewport({ ratio: 1 });
         expect(await horizontalOverflow(page)).toBe(0);
-        await page.getByTestId("notification-preference-trigger").tap();
-        await expectInside(page, "notification-preference-menu");
-        await page.getByTestId("notification-preference-trigger").tap();
+        // A phone keeps this in the Members pane.
+        if (size.width > 760) {
+          await page.getByTestId("notification-preference-trigger").tap();
+          await expectInside(page, "notification-preference-menu");
+          await page.getByTestId("notification-preference-trigger").tap();
+        }
 
         // Hover controls would cover every Message here, so one button opens the menu instead.
         await expect(last.getByTestId("message-hover-bar")).toBeHidden();

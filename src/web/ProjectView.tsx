@@ -286,6 +286,12 @@ function AddTask({
   return (
     <form
       className="task-add"
+      // The plus sign and the empty space beside the field look tappable too.
+      onClick={(event) => {
+        if (!(event.target instanceof HTMLButtonElement)) {
+          event.currentTarget.querySelector("input")?.focus();
+        }
+      }}
       onSubmit={(event) => {
         event.preventDefault();
         const submitted = title;
@@ -312,6 +318,17 @@ function AddTask({
         enterKeyHint="done"
         onChange={(event) => setTitle(event.target.value)}
       />
+      {title.trim() === "" ? null : (
+        <button
+          type="submit"
+          className="task-add-submit"
+          disabled={busy}
+          // Keeps the field focused, so the keyboard stays open for the next one.
+          onMouseDown={(event) => event.preventDefault()}
+        >
+          Add
+        </button>
+      )}
     </form>
   );
 }

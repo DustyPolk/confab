@@ -5,6 +5,7 @@ export {
   ADMIN_MEMBERS_PATH,
   ADMIN_WORKSPACE_PATH,
   CHANNEL_DIRECTORY_PATH,
+  CONVERSATION_LIST_PATH,
   DIRECT_MESSAGE_NEW_PATH,
   DM_RECIPIENT_QUERY_PARAM,
   FORGOT_PASSWORD_PATH,
@@ -70,6 +71,14 @@ export interface AppRouter {
   navigate: (path: string, options?: { replace?: boolean }) => void;
 }
 
+/** The screen that led to the current one, kept in its history entry; null when opened by a link. */
+export function previousPathname(): string | null {
+  const state: unknown = window.history.state;
+  return typeof state === "object" && state !== null && "from" in state && typeof state.from === "string"
+    ? state.from
+    : null;
+}
+
 interface RouterLocation {
   pathname: string;
   search: string;
@@ -112,9 +121,9 @@ export function useAppRouter(): AppRouter {
     const current = readLocation();
     if (current.pathname !== target.pathname || current.search !== target.search) {
       if (options?.replace === true) {
-        window.history.replaceState(null, "", path);
+        window.history.replaceState(window.history.state, "", path);
       } else {
-        window.history.pushState(null, "", path);
+        window.history.pushState({ from: current.pathname }, "", path);
       }
     }
     setLocation(target);

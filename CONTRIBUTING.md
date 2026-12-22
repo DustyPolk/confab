@@ -18,7 +18,7 @@ public issue or pull request. Follow [SECURITY.md](SECURITY.md) instead.
 
 ```sh
 pnpm install
-pnpm exec playwright install chromium   # one-time, for pnpm test:e2e
+pnpm exec playwright install chromium webkit   # one-time, for pnpm test:e2e
 ```
 
 ## Run the app

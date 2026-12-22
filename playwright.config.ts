@@ -1,5 +1,7 @@
 import { defineConfig, devices } from "@playwright/test";
 
+const PHONE_TESTS = /phone\.spec\.ts$/;
+
 export default defineConfig({
   testDir: "./test/browser",
   fullyParallel: false,
@@ -19,7 +21,14 @@ export default defineConfig({
   projects: [
     {
       name: "chromium",
+      testIgnore: PHONE_TESTS,
       use: { ...devices["Desktop Chrome"] },
+    },
+    {
+      // Safari's engine. Chromium's phone emulation has passed screens that failed on an iPhone.
+      name: "phone",
+      testMatch: PHONE_TESTS,
+      use: { ...devices["iPhone 15 Pro"], browserName: "webkit" },
     },
   ],
 });

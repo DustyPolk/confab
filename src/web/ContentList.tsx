@@ -127,6 +127,12 @@ export function ContentList<T>({
                 <td colSpan={columns.length}>
                   <form
                     className="task-add"
+                    // The plus sign and the empty space beside the field look tappable too.
+                    onClick={(event) => {
+                      if (!(event.target instanceof HTMLButtonElement)) {
+                        nameField.current?.focus();
+                      }
+                    }}
                     onSubmit={(event) => {
                       event.preventDefault();
                       void handleCreate();
@@ -149,6 +155,11 @@ export function ContentList<T>({
                         setCreateError(null);
                       }}
                     />
+                    {name.trim() === "" ? null : (
+                      <button type="submit" className="task-add-submit" disabled={creating}>
+                        Create
+                      </button>
+                    )}
                   </form>
                 </td>
               </tr>
@@ -162,9 +173,14 @@ export function ContentList<T>({
           {items.length === 0 ? (
             <div className="projects-state">
               <p className="empty-title">{emptyTitle}</p>
-              <p className="muted">
-                Name one above and press Enter. Everyone in this channel can see and edit it.
-              </p>
+              <p className="muted">Everyone in this channel can see and edit it.</p>
+              <button
+                type="button"
+                className="button button--primary"
+                onClick={() => nameField.current?.focus()}
+              >
+                New {noun}
+              </button>
             </div>
           ) : null}
         </div>

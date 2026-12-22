@@ -8,7 +8,7 @@ import {
   uniquePassword,
 } from "../harness";
 import {
-  ensureMobileNavOpen,
+  openPhoneHome,
   horizontalOverflow,
   monitorPage,
   openAccountMenu,
@@ -17,7 +17,7 @@ import {
   withApp,
 } from "./support";
 
-test("delivers Slack UX: Quick Switcher, persisted theme switcher, formatting toolbar, grouping, quick-reacts, mutually exclusive right panes, and mobile drawer", async ({
+test("delivers Slack UX: Quick Switcher, persisted theme switcher, formatting toolbar, grouping, quick-reacts, mutually exclusive right panes, and phone layout", async ({
   page,
 }) => {
   await withApp(async (app) => {
@@ -126,16 +126,17 @@ test("delivers Slack UX: Quick Switcher, persisted theme switcher, formatting to
       page.getByRole("navigation", { name: "Channels" }).getByRole("link", { name: "#design" }),
     ).toBeVisible();
 
-    // 8. Mobile slide-over drawer opens, navigates cleanly, and has zero overflow.
+    // 8. The phone layout goes Home and back into a Channel, with zero overflow.
     await page.setViewportSize({ width: 375, height: 812 });
     expect(await horizontalOverflow(page)).toBeLessThanOrEqual(0);
-    await ensureMobileNavOpen(page);
+    await openPhoneHome(page);
     await page
       .getByRole("navigation", { name: "Channels" })
       .getByRole("link", { name: `#${design.channel.slug}` })
       .click();
     await expect(page).toHaveURL(`${app.baseUrl}/channels/design`);
-    await expect(page.getByTestId("mobile-nav-toggle")).toHaveAttribute("aria-expanded", "false");
+    await expect(page.getByTestId("phone-back")).toBeVisible();
+    await expect(page.getByRole("navigation", { name: "Main" })).toBeHidden();
     expect(await horizontalOverflow(page)).toBeLessThanOrEqual(0);
 
     expect(monitor.externalRequests).toEqual([]);

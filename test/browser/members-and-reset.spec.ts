@@ -9,7 +9,7 @@ import {
   uniquePassword,
 } from "../harness";
 import {
-  ensureMobileNavOpen,
+  openAccountMenu,
   expectSignedInIdentity,
   horizontalOverflow,
   monitorPage,
@@ -298,7 +298,6 @@ test("Admin deactivates and reactivates a Member, promotes and demotes with imme
 
     const monitor = monitorPage(page, app, [401]);
     await signInThroughUi(page, app, adminEmail, adminPassword);
-    await ensureMobileNavOpen(page);
     const adminNav = page.getByRole("navigation", { name: "Administration" });
     await adminNav.getByRole("link", { name: "Members" }).click();
     await expect(page.getByRole("heading", { level: 2, name: "Members" })).toBeVisible();
@@ -491,7 +490,6 @@ test("Admin renames the Workspace and Members see the new name; non-Admins are d
     const adminNav = page.getByRole("navigation", { name: "Administration" });
     await expect(adminNav.getByRole("link")).toHaveText(["Members", "Invites", "Workspace"]);
 
-    await ensureMobileNavOpen(page);
     await adminNav.getByRole("link", { name: "Workspace" }).click();
     await expect(page).toHaveURL(`${app.baseUrl}/admin/workspace`);
     await expect(page.getByRole("heading", { level: 2, name: "Workspace settings" })).toBeVisible();
@@ -678,9 +676,7 @@ test("renders Admin Members, MemberPicker, Workspace settings, and reset pages w
     });
     const monitor = monitorPage(page, app, [401]);
     await signInThroughUi(page, app, adminEmail, adminPassword);
-    await ensureMobileNavOpen(page);
-    const adminNav = page.getByRole("navigation", { name: "Administration" });
-    await adminNav.getByRole("link", { name: "Members" }).click();
+    await (await openAccountMenu(page)).getByRole("menuitem", { name: "Members" }).click();
     await expect(page.getByRole("heading", { level: 2, name: "Members" })).toBeVisible();
     await expect(page.getByRole("listitem").filter({ hasText: aliceEmail })).toBeVisible();
     expect(await horizontalOverflow(page)).toBeLessThanOrEqual(0);
@@ -699,8 +695,7 @@ test("renders Admin Members, MemberPicker, Workspace settings, and reset pages w
     const resetLink = await page.getByRole("textbox", { name: "Password reset link" }).inputValue();
     expect(await horizontalOverflow(page)).toBeLessThanOrEqual(0);
 
-    await ensureMobileNavOpen(page);
-    await adminNav.getByRole("link", { name: "Workspace" }).click();
+    await (await openAccountMenu(page)).getByRole("menuitem", { name: "Workspace settings" }).click();
     await expect(page.getByRole("heading", { level: 2, name: "Workspace settings" })).toBeVisible();
     expect(await horizontalOverflow(page)).toBeLessThanOrEqual(0);
 
