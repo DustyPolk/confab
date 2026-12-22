@@ -568,9 +568,8 @@ test("runs the newest build whenever the server can be reached", async ({ page }
     const scripts = () =>
       page.evaluate(() => document.querySelector('script[type="module"]')!.getAttribute("src"));
     const old = (await scripts())!;
-    const renamed = "/assets/index-newbuild.js";
-    gateway.aliases.set(renamed, old);
-    gateway.changePage = (html) => html.replaceAll(old, renamed);
+    const renamed = old.replace(".js", ".newbuild.js");
+    gateway.newBuild = true;
     await page.goto(gateway.app.url("/"));
     expect(await scripts()).toBe(renamed);
     await expect(page.getByText("hello everyone")).toBeVisible();
@@ -584,7 +583,7 @@ test("runs the newest build whenever the server can be reached", async ({ page }
     await waitForRealtimeConnected(page);
     await expectStored(page, "hello everyone");
     await page.goto("about:blank");
-    gateway.changePage = null;
+    gateway.newBuild = false;
     gateway.state = "down";
     gateway.disconnect();
     await page.goto(gateway.app.url("/"));

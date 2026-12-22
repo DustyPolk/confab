@@ -155,21 +155,38 @@ test("the Messages above follow the first frame, and nothing on screen moves", a
     await sidebarLink(page, "general").click();
     await expect(row(page, "room message 40.")).toHaveCount(0);
 
+    // Slower, so that there is a moment between the two.
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Emulation.setCPUThrottlingRate", { rate: 4 });
     // The same Messages stay in the same place in every frame, also when scrolled meanwhile.
     for (const scrollBy of [0, -60, -200]) {
       const frames = await page.evaluate(async (by) => {
         document.querySelector<HTMLAnchorElement>('.slack-sidebar a[href="/channels/room"]')!.click();
         const seen: { top: number; count: number }[] = [];
-        for (let i = 0; i < 40; i += 1) {
-          await new Promise((resolve) => requestAnimationFrame(resolve));
-          if (i === 0) {
-            const list = document.querySelector(".timeline-scroll")!;
-            list.scrollTop += by;
-            // The browser sends this in the next frame, which may be too late here.
-            list.dispatchEvent(new Event("scroll"));
-          }
+        const look = (): void => {
           const rows = [...document.querySelectorAll("li.message-item")];
           seen.push({ top: Math.round(rows.at(-1)!.getBoundingClientRect().top), count: rows.length });
+        };
+        const frame = (): Promise<unknown> => new Promise((resolve) => requestAnimationFrame(resolve));
+        await frame();
+        look();
+        if (by !== 0) {
+          // Just after the first frame is painted, which is the first moment to scroll.
+          await new Promise((resolve) => {
+            const channel = new MessageChannel();
+            channel.port1.onmessage = resolve;
+            channel.port2.postMessage(0);
+          });
+          const list = document.querySelector(".timeline-scroll")!;
+          list.scrollTop += by;
+          // The browser sends this in the next frame, which may be too late here.
+          list.dispatchEvent(new Event("scroll"));
+          seen.length = 0;
+          look();
+        }
+        for (let i = 0; i < 40; i += 1) {
+          await frame();
+          look();
         }
         return seen;
       }, scrollBy);
