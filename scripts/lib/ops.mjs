@@ -1829,13 +1829,11 @@ function parseImageTag(ref) {
   if (typeof ref !== "string") {
     return null;
   }
-  if (ref.includes("@")) {
-    return null;
-  }
-  const slash = ref.lastIndexOf("/");
-  const colon = ref.lastIndexOf(":");
+  const [name] = ref.split("@");
+  const slash = name.lastIndexOf("/");
+  const colon = name.lastIndexOf(":");
   if (colon > slash) {
-    return ref.slice(colon + 1);
+    return name.slice(colon + 1);
   }
   return null;
 }

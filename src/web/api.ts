@@ -12,7 +12,11 @@ import type {
   ConversationReadResponse,
   CreateInviteResponse,
   CreateChannelResponse,
+  CancelAdminResetResponse,
+  CancelPasswordResetResponse,
+  AdminResetNoticeResponse,
   CreatePasswordResetResponse,
+  EndSessionResponse,
   InviteInspectResponse,
   InviteListResponse,
   JoinChannelResponse,
@@ -39,7 +43,7 @@ import type {
   SendDirectMessageResponse,
   SendReplyResponse,
   SendTestEmailResponse,
-  SetupStatusResponse,
+  SignedInDevicesResponse,
   ThreadResponse,
   ThreadReadResponse,
   UnpinMessageResponse,
@@ -48,6 +52,14 @@ import type {
   UpdateWorkspaceResponse,
   UploadAttachmentResponse,
 } from "../shared/api";
+import type {
+  ConfirmTwoFactorResponse,
+  DismissTwoFactorNoticesResponse,
+  SecondStepCode,
+  StartTwoFactorResponse,
+  TurnOffTwoFactorResponse,
+  TwoFactorState,
+} from "../shared/two-factor";
 import {
   ATTACHMENT_FILENAME_HEADER,
   ATTACHMENT_UPLOAD_PATH,
@@ -63,6 +75,9 @@ import type {
   SignInFormValues,
 } from "../shared/validation";
 
+import { deviceCopy } from "./device-copy";
+import { takeOpeningAnswer } from "./opening-answers";
+import { waitForHold } from "./request-hold";
 import {
   ApiRequestError,
   type FetchMessagesTransportOptions,
@@ -96,8 +111,24 @@ function errorFromResponseText(status: number, text: string): ApiRequestError {
   return new ApiRequestError(status, code, message, fields);
 }
 
-/** Same-origin JSON request. Throws `ApiRequestError` for every failure. */
+/**
+ * Same-origin JSON request, once the server has said who is signed in. Throws
+ * `ApiRequestError` for every failure.
+ */
 export async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const held = waitForHold(init.method ?? "GET", init.signal);
+  if (held !== null) {
+    await held;
+  }
+  const answer = init.method === "GET" ? takeOpeningAnswer(path) : undefined;
+  if (answer !== undefined) {
+    return answer as T;
+  }
+  return requestJsonNow<T>(path, init);
+}
+
+/** For what has to be asked before anyone is known to be signed in. */
+export async function requestJsonNow<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
   headers.set("Accept", "application/json");
   if (init.body !== undefined && !headers.has("content-type")) {
@@ -136,12 +167,8 @@ export async function requestJson<T>(path: string, init: RequestInit = {}): Prom
       "The server returned an unexpected response.",
     );
   }
+  deviceCopy.serverAnswered();
   return payload as T;
-}
-
-/** GET /api/setup — whether first-run setup is still required. */
-export function fetchSetupStatus(signal?: AbortSignal): Promise<SetupStatusResponse> {
-  return requestJson<SetupStatusResponse>("/api/setup", { method: "GET", signal });
 }
 
 /** POST /api/setup — completes first-run setup and signs the first Admin in. */
@@ -153,11 +180,48 @@ export function submitSetup(values: SetupFormValues): Promise<AuthSessionRespons
 }
 
 /** POST /api/auth/login — signs in with email and password and starts a fresh session. */
-export function signIn(values: SignInFormValues): Promise<AuthSessionResponse> {
+export function signIn(
+  values: SignInFormValues & { code: SecondStepCode | null },
+  options: { keepsDeviceCopy: boolean },
+): Promise<AuthSessionResponse> {
   return requestJson<AuthSessionResponse>("/api/auth/login", {
     method: "POST",
-    body: JSON.stringify(values),
+    body: JSON.stringify({ ...values, code: values.code?.code, ...options }),
   });
+}
+
+/** Also where the opening answer leaves the state it brings along. */
+export const TWO_FACTOR_PATH = "/api/auth/me/two-factor";
+
+/** GET — whether two-factor sign-in is on, and what this device should tell the Member. */
+export function fetchTwoFactorState(signal?: AbortSignal): Promise<TwoFactorState> {
+  return requestJson<TwoFactorState>(TWO_FACTOR_PATH, { method: "GET", signal });
+}
+
+function postTwoFactor<T>(step: string, body: unknown): Promise<T> {
+  return requestJson<T>(`${TWO_FACTOR_PATH}${step}`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+/** Checks the password and gets a new key for the authenticator app. Turns nothing on yet. */
+export function startTwoFactor(password: string): Promise<StartTwoFactorResponse> {
+  return postTwoFactor("", { password });
+}
+
+/** Turns two-factor sign-in on. The recovery codes in the answer can't be asked for again. */
+export function confirmTwoFactor(code: string): Promise<ConfirmTwoFactorResponse> {
+  return postTwoFactor("/confirm", { code });
+}
+
+export function turnOffTwoFactor(password: string, code: string): Promise<TurnOffTwoFactorResponse> {
+  return postTwoFactor("/off", { password, code });
+}
+
+/** This device has shown the notices up to `lastSeenId`. */
+export function dismissTwoFactorNotices(lastSeenId: number): Promise<DismissTwoFactorNoticesResponse> {
+  return postTwoFactor("/notices", { lastSeenId });
 }
 
 /**
@@ -174,7 +238,19 @@ export async function requestPasswordReset(email: string): Promise<void> {
 
 /** POST /api/auth/logout — revokes the current session and clears the cookie. */
 export function signOut(): Promise<LogoutResponse> {
-  return requestJson<LogoutResponse>("/api/auth/logout", { method: "POST" });
+  return requestJsonNow<LogoutResponse>("/api/auth/logout", { method: "POST" });
+}
+
+/** GET /api/auth/sessions — where the signed-in Member is signed in. */
+export function fetchSignedInDevices(signal?: AbortSignal): Promise<SignedInDevicesResponse> {
+  return requestJson<SignedInDevicesResponse>("/api/auth/sessions", { method: "GET", signal });
+}
+
+/** DELETE /api/auth/sessions/:sessionId — ends one of the Member's own sessions. */
+export function endSession(sessionId: string): Promise<EndSessionResponse> {
+  return requestJson<EndSessionResponse>(`/api/auth/sessions/${encodeURIComponent(sessionId)}`, {
+    method: "DELETE",
+  });
 }
 
 /** PATCH /api/auth/me — updates the signed-in User's display name. */
@@ -190,6 +266,7 @@ export async function uploadAvatar(
   image: Blob,
   contentType: string,
 ): Promise<AuthSessionResponse> {
+  await waitForHold("PUT");
   const response = await fetch("/api/auth/me/avatar", {
     method: "PUT",
     credentials: "same-origin",
@@ -745,6 +822,30 @@ export function createPasswordReset(userId: string): Promise<CreatePasswordReset
   );
 }
 
+/** DELETE /api/admin/members/:userId/password-resets/:resetId — cancels a pending reset link. */
+export function cancelPasswordReset(
+  userId: string,
+  resetId: string,
+): Promise<CancelPasswordResetResponse> {
+  return requestJson<CancelPasswordResetResponse>(
+    `/api/admin/members/${encodeURIComponent(userId)}/password-resets/${encodeURIComponent(resetId)}`,
+    { method: "DELETE" },
+  );
+}
+
+/** GET /api/auth/me/admin-reset — the pending reset link an Admin made for the signed-in Member. */
+export function fetchAdminResetNotice(signal?: AbortSignal): Promise<AdminResetNoticeResponse> {
+  return requestJson<AdminResetNoticeResponse>("/api/auth/me/admin-reset", { method: "GET", signal });
+}
+
+/** DELETE /api/auth/me/admin-reset/:resetId — the Member cancels that link. */
+export function cancelAdminReset(resetId: string): Promise<CancelAdminResetResponse> {
+  return requestJson<CancelAdminResetResponse>(
+    `/api/auth/me/admin-reset/${encodeURIComponent(resetId)}`,
+    { method: "DELETE" },
+  );
+}
+
 /** POST /api/password-resets/inspect — checks a reset token submitted only in the body. */
 export function inspectPasswordReset(
   token: string,
@@ -782,8 +883,11 @@ export interface UploadAttachmentOptions {
  * bytes are the request body, `Content-Type` is the file media type, and
  * `X-Confab-Filename` carries the percent-encoded original filename.
  */
-export function uploadAttachment(options: UploadAttachmentOptions): Promise<UploadAttachmentResponse> {
+export async function uploadAttachment(
+  options: UploadAttachmentOptions,
+): Promise<UploadAttachmentResponse> {
   const { file, onProgress, signal } = options;
+  await waitForHold("POST", signal);
   return new Promise((resolve, reject) => {
     if (signal?.aborted === true) {
       reject(new ApiRequestError(0, "upload_aborted", "Upload cancelled."));

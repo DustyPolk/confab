@@ -14,19 +14,21 @@ import { useWebTransport } from "./realtime";
 export type LiveResource<T> = LiveResourceSnapshot<T> &
   Pick<LiveResourceStore<T>, "retry" | "refresh" | "change">;
 
+type LiveResourceHookOptions<T> = Pick<LiveResourceOptions<T>, "keepContent" | "needsRefresh">;
+
 const loadNothing = (): Promise<never> => Promise.reject(new Error("Nothing to load."));
 
 /**
  * Keeps the live resource (`live-resource.ts`) behind `load` up to date for as
  * long as the caller is on screen, without redrawing the caller. It stays empty
- * while `load` is null. `load` and `applyEvent` must keep their identity between
+ * while `load` is null. `load`, `applyEvent`, and `needsRefresh` must keep their identity between
  * renders: a new one starts over, without what was on screen.
  */
 export function useLiveResourceStore<T>(
   load: ((signal: AbortSignal) => Promise<T>) | null,
   applyEvent: (value: T, event: RealtimeEvent) => T | null,
   handlers: AccessEndHandlers,
-  { keepContent = false }: Pick<LiveResourceOptions<T>, "keepContent"> = {},
+  { keepContent = false, needsRefresh }: LiveResourceHookOptions<T> = {},
 ): LiveResourceStore<T> {
   const { realtime } = useWebTransport();
   const handlersRef = useRef(handlers);
@@ -39,10 +41,11 @@ export function useLiveResourceStore<T>(
         load: load ?? loadNothing,
         applyEvent,
         onSignedOut: () => handlersRef.current.onSignedOut(),
-        onAccessLost: () => handlersRef.current.onAccessLost(),
+        onAccessLost: (caught) => handlersRef.current.onAccessLost(caught),
         keepContent,
+        needsRefresh,
       }),
-    [realtime, load, applyEvent, keepContent],
+    [realtime, load, applyEvent, keepContent, needsRefresh],
   );
   useEffect(() => {
     if (load !== null) {
@@ -64,7 +67,7 @@ export function useLiveResource<T>(
   load: ((signal: AbortSignal) => Promise<T>) | null,
   applyEvent: (value: T, event: RealtimeEvent) => T | null,
   handlers: AccessEndHandlers,
-  options: Pick<LiveResourceOptions<T>, "keepContent"> = {},
+  options: LiveResourceHookOptions<T> = {},
 ): LiveResource<T> {
   return useLiveResourceValue(useLiveResourceStore(load, applyEvent, handlers, options));
 }

@@ -29,6 +29,8 @@ import {
   buildMessageDeletedEvent,
   buildMessageUpdatedEvent,
   buildChannelMembersUpdatedEvent,
+  buildAdminResetUpdatedEvent,
+  buildTwoFactorUpdatedEvent,
   buildNotificationPreferenceUpdatedEvent,
   buildPresenceSnapshotEvent,
   buildPresenceUpdatedEvent,
@@ -1300,6 +1302,40 @@ describe("user.updated events", () => {
         parseRealtimeEvent({ type: "channel-members.updated", payload }),
         JSON.stringify(payload),
       ).toBeNull();
+    }
+  });
+
+  it("parses two-factor.updated events, which say nothing more", () => {
+    const event = buildTwoFactorUpdatedEvent();
+    expect(parseRealtimeEvent(JSON.parse(JSON.stringify(event)))).toEqual({
+      type: "two-factor.updated",
+      payload: {},
+    });
+    expect(parseRealtimeEvent({ type: "two-factor.updated", payload: { on: true } })).toBeNull();
+  });
+
+  it("builds and parses admin-reset.updated events and rejects malformed payloads", () => {
+    const reset = {
+      id: "pwr_1",
+      createdBy: { id: "usr_1", handle: "ada", displayName: "Ada" },
+      createdAt: "2026-12-22T10:00:00.000Z",
+      expiresAt: "2026-12-29T10:00:00.000Z",
+    };
+    for (const value of [reset, null]) {
+      const event = buildAdminResetUpdatedEvent(value);
+      expect(parseRealtimeEvent(JSON.parse(JSON.stringify(event)))).toEqual({
+        type: "admin-reset.updated",
+        payload: { reset: value },
+      });
+    }
+    for (const payload of [
+      {},
+      { reset: "pwr_1" },
+      { reset: { ...reset, resetUrl: "https://chat.example/reset#rst_x" } },
+      { reset: { ...reset, createdBy: { id: "usr_1" } } },
+      { reset, userId: "usr_2" },
+    ]) {
+      expect(parseRealtimeEvent({ type: "admin-reset.updated", payload }), JSON.stringify(payload)).toBeNull();
     }
   });
 

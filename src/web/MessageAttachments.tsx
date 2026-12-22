@@ -19,6 +19,7 @@ import {
   isInlinePreviewContentType,
   mediaTypeOf,
 } from "../shared/attachments";
+import { useConnection } from "./connection";
 import { ExpandIcon } from "./Icons";
 import { onMessageCommand } from "./context-menu/message-commands";
 import { ImageLightbox } from "./ImageLightbox";
@@ -66,6 +67,8 @@ function AttachmentImage({
 }): React.JSX.Element {
   const [previewState, setPreviewState] = useState<"loading" | "loaded" | "error">("loading");
   const triggerRef = useRef<HTMLButtonElement>(null);
+  // The browser asks for an image at once, so it waits here until the server said who is signed in.
+  const { opened, serverReached } = useConnection();
   const href = attachmentDownloadPath(attachment.id);
   const isInteractive = previewState === "loaded" && onOpenLightbox !== undefined;
   const caption = (
@@ -104,13 +107,13 @@ function AttachmentImage({
     >
       {previewState === "loading" ? (
         <p className="muted attachment-preview-loading" role="status">
-          Loading preview…
+          {serverReached ? "Loading preview…" : "The preview needs a connection."}
         </p>
       ) : null}
       <div className="attachment-image-media">
         <img
           className={`attachment-image-element${isInteractive ? " attachment-image-element--interactive" : ""}`}
-          src={href}
+          src={opened ? href : undefined}
           alt={`Preview of ${attachment.filename}`}
           loading="lazy"
           onClick={
@@ -172,6 +175,7 @@ export function MessageAttachments({
     [attachments, optimisticStatus],
   );
 
+  const { serverReached } = useConnection();
   const containerRef = useRef<HTMLDivElement>(null);
   const inlineImagesRef = useRef(inlineImages);
   inlineImagesRef.current = inlineImages;
@@ -209,6 +213,7 @@ export function MessageAttachments({
       role="group"
       aria-label="Attachments"
       data-testid="message-attachments"
+      inert={!serverReached}
     >
       {attachments.map((attachment) => {
         const inlineIndex =

@@ -9,6 +9,7 @@
  */
 import {
   isNotificationPreferenceLevel,
+  type AdminResetNotice,
   type ConversationReadState,
   type ConversationSummary,
   type MemberDirectoryEntry,
@@ -33,6 +34,8 @@ import { isThreadSummary } from "./threads";
 
 /** Same-origin WebSocket endpoint served by the Worker and proxied in dev/production. */
 export const REALTIME_PATH = "/ws";
+/** Query parameter with which a tab's first WebSocket hands back the opening answer's mark. */
+export const OPENED_QUERY_PARAM = "opened";
 
 /** Application close codes (4000-4999 range) used when the server revokes access. */
 export const REALTIME_CLOSE_CODES = {
@@ -251,6 +254,15 @@ export interface NotificationPreferenceUpdatedPayload {
   level: NotificationPreferenceLevel;
 }
 
+/**
+ * `admin-reset.updated` tells one Member about the pending password reset link
+ * an Admin made for them, or with null that there is none any more. Delivered
+ * only to that Member's own open sockets, and never carries the link.
+ */
+export interface AdminResetUpdatedPayload {
+  reset: AdminResetNotice | null;
+}
+
 export type MessageCreatedEvent = RealtimeEventEnvelope<"message.created", MessageCreatedPayload>;
 export type MessageUpdatedEvent = RealtimeEventEnvelope<"message.updated", MessageUpdatedPayload>;
 export type MessageDeletedEvent = RealtimeEventEnvelope<"message.deleted", MessageDeletedPayload>;
@@ -297,7 +309,30 @@ export type NotificationPreferenceUpdatedEvent = RealtimeEventEnvelope<
   "notification-preference.updated",
   NotificationPreferenceUpdatedPayload
 >;
+export type AdminResetUpdatedEvent = RealtimeEventEnvelope<
+  "admin-reset.updated",
+  AdminResetUpdatedPayload
+>;
 export type SessionRevokedEvent = RealtimeEventEnvelope<"session.revoked", SessionRevokedPayload>;
+
+/**
+ * `two-factor.updated` tells one Member's open sockets that something about their
+ * two-factor sign-in changed. What it means differs for each session, so each
+ * asks for its own state.
+ */
+export type TwoFactorUpdatedEvent = RealtimeEventEnvelope<
+  "two-factor.updated",
+  Record<string, never>
+>;
+
+/**
+ * Sent once to a tab's first WebSocket when something may have changed since the
+ * answer that opened Confab. The tab then loads again what is on screen.
+ */
+export type OpeningOutdatedEvent = RealtimeEventEnvelope<
+  "opening.outdated",
+  Record<string, never>
+>;
 
 /** Event types known to this build. */
 export type RealtimeEvent =
@@ -314,6 +349,9 @@ export type RealtimeEvent =
   | ChannelMembersUpdatedEvent
   | ChannelContentEvent
   | NotificationPreferenceUpdatedEvent
+  | AdminResetUpdatedEvent
+  | OpeningOutdatedEvent
+  | TwoFactorUpdatedEvent
   | SessionRevokedEvent;
 export type RealtimeEventType = RealtimeEvent["type"];
 
@@ -494,6 +532,14 @@ export function buildReadStateUpdatedEvent(
   };
 }
 
+export function buildTwoFactorUpdatedEvent(): TwoFactorUpdatedEvent {
+  return { type: "two-factor.updated", payload: {} };
+}
+
+export function buildOpeningOutdatedEvent(): OpeningOutdatedEvent {
+  return { type: "opening.outdated", payload: {} };
+}
+
 /** Builds the pre-close `session.revoked` notice for one revoked connection. */
 export function buildSessionRevokedEvent(reason: RealtimeRevocationReason): SessionRevokedEvent {
   return {
@@ -582,6 +628,11 @@ export function buildNotificationPreferenceUpdatedEvent(
   };
 }
 
+/** Builds the `admin-reset.updated` envelope for the Member the link is for. */
+export function buildAdminResetUpdatedEvent(reset: AdminResetNotice | null): AdminResetUpdatedEvent {
+  return { type: "admin-reset.updated", payload: { reset } };
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -655,6 +706,21 @@ const PRESENCE_UPDATED_PAYLOAD_KEYS = ["status", "userId"] as const;
 const PIN_UPDATED_PAYLOAD_KEYS = ["action", "conversationId", "messageId", "pinCount"] as const;
 const CHANNEL_MEMBERS_UPDATED_PAYLOAD_KEYS = ["conversationId"] as const;
 const NOTIFICATION_PREFERENCE_UPDATED_PAYLOAD_KEYS = ["conversationId", "level"] as const;
+
+function isAdminResetNotice(value: unknown): value is AdminResetNotice {
+  return (
+    isRecord(value) &&
+    hasExactKeys(value, ["id", "createdBy", "createdAt", "expiresAt"]) &&
+    typeof value.id === "string" &&
+    typeof value.createdAt === "string" &&
+    typeof value.expiresAt === "string" &&
+    isRecord(value.createdBy) &&
+    hasExactKeys(value.createdBy, ["id", "handle", "displayName"]) &&
+    typeof value.createdBy.id === "string" &&
+    typeof value.createdBy.handle === "string" &&
+    typeof value.createdBy.displayName === "string"
+  );
+}
 
 function isUniqueNonEmptyStringList(value: unknown): value is string[] {
   if (!Array.isArray(value)) {
@@ -1104,6 +1170,21 @@ export function parseRealtimeEvent(raw: unknown): RealtimeEvent | null {
       type: "notification-preference.updated",
       payload: { conversationId: payload.conversationId, level: payload.level },
     };
+  }
+
+  if (raw.type === "admin-reset.updated") {
+    return hasExactKeys(payload, ["reset"]) &&
+      (payload.reset === null || isAdminResetNotice(payload.reset))
+      ? { type: "admin-reset.updated", payload: { reset: payload.reset } }
+      : null;
+  }
+
+  if (raw.type === "two-factor.updated") {
+    return hasExactKeys(payload, []) ? buildTwoFactorUpdatedEvent() : null;
+  }
+
+  if (raw.type === "opening.outdated") {
+    return hasExactKeys(payload, []) ? buildOpeningOutdatedEvent() : null;
   }
 
   if (raw.type === "session.revoked") {

@@ -6,11 +6,13 @@ import type {
   ConversationSummary,
   NotificationPreferenceLevel,
 } from "../shared/api";
+import { LoadingNote, useConnection } from "./connection";
 import { ConversationPinsPanel } from "./ConversationPinsPanel";
 import { ConversationTimeline } from "./ConversationTimeline";
 import { PinIcon } from "./Icons";
 import { NotificationPreferencePicker } from "./NotificationPreferencePicker";
 import { usePresence } from "./presence";
+import { useOpenedConversations } from "./opened-conversations-context";
 import { useConversationPins } from "./use-conversation-pins";
 import { useUserIdentity } from "./user-identity";
 import { UserAvatar } from "./UserAvatar";
@@ -69,6 +71,7 @@ export function DirectMessagePage({
   onNavigate,
   onSignedOut,
 }: DirectMessagePageProps): React.JSX.Element {
+  const { serverReached } = useConnection();
   const { resolveUser } = useUserIdentity();
   const presence = usePresence();
   const [pinsOpen, setPinsOpen] = useState(false);
@@ -89,9 +92,14 @@ export function DirectMessagePage({
     }
   }, [initialThreadRootId]);
 
-  const handleAccessLost = useCallback(async (): Promise<void> => {
-    await onRefreshConversations();
-  }, [onRefreshConversations]);
+  const openedConversations = useOpenedConversations();
+  const handleAccessLost = useCallback(
+    async (caught?: unknown): Promise<void> => {
+      openedConversations.refused(conversationId, caught);
+      await onRefreshConversations();
+    },
+    [conversationId, onRefreshConversations, openedConversations],
+  );
 
   const pins = useConversationPins(conversation !== null ? conversationId : null, {
     onSignedOut,
@@ -137,7 +145,7 @@ export function DirectMessagePage({
               </p>
             </div>
           </div>
-          <div className="conversation-header-actions">
+          <div className="conversation-header-actions" inert={!serverReached}>
             <NotificationPreferencePicker
               conversationId={conversationId}
               level={conversation.notificationPreference}
@@ -210,9 +218,7 @@ export function DirectMessagePage({
       return (
         <div className="channel-view dm-view">
           <div className="conversation-empty">
-            <p className="muted" role="status">
-              Loading direct message…
-            </p>
+            <LoadingNote>Loading direct message…</LoadingNote>
           </div>
         </div>
       );

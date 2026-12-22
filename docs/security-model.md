@@ -31,24 +31,29 @@ rule, and new code must keep it.
 | Rule | What must be true | Checked by | Gap |
 | --- | --- | --- | --- |
 | S1 | Every API route declares who may call it: anyone, a Member, or an Admin. | `test/unit/router.test.ts` | |
-| S2 | The server decides access from current membership, in the same transaction as the read or write. What the web app hides is never the protection. | `test/integration/security-authz-audit.test.ts`, `test/integration/channel-content-access.test.ts` | |
-| S3 | An Admin has no way into a private Channel or DM they are not in, directly or by taking over an account. | `test/integration/security-authz-audit.test.ts` | `.scratch/speed-and-security/issues/02-admin-resets-go-to-the-member.md` |
-| S4 | Something a person can't access answers exactly like something that doesn't exist. The one known exception is a taken Channel name (SECURITY.md, "Known limits"). | `test/integration/http-hardening.test.ts`, `test/integration/channel-content-access.test.ts` | |
+| S2 | The server decides access from current membership, in the same transaction as the read or write. What the web app hides is never the protection. | `test/integration/security-authz-audit.test.ts`, `test/integration/channel-content-access.test.ts`, `test/integration/opening.test.ts` | |
+| S3 | An Admin has no way into a private Channel or DM they are not in, directly or by taking over an account. The one known exception is a password reset link while email is off, for a Member without two-factor sign-in (SECURITY.md, "Known limits"). | `test/integration/security-authz-audit.test.ts`, `test/integration/admin-reset-links.test.ts`, `test/integration/opening.test.ts` | |
+| S4 | Something a person can't access answers exactly like something that doesn't exist. The one known exception is a taken Channel name (SECURITY.md, "Known limits"). | `test/integration/http-hardening.test.ts`, `test/integration/channel-content-access.test.ts`, `test/integration/opening.test.ts` | |
 | S5 | Realtime events, push notifications, search, and Mentions follow the same access rule as opening the Conversation. | `test/unit/security-fanout-audience.test.ts`, `test/unit/search-access-parity.test.ts`, `test/integration/push.test.ts` | |
-| S6 | Passwords are stored only as slow, salted hashes. Session, Invite, reset, and setup tokens are 256 random bits, stored only as hashes, and never put in a path or query string. | `test/unit/password.test.ts`, `test/unit/tokens.test.ts`, `test/integration/password-resets.test.ts` | |
-| S7 | A session lives on the server, ends the moment it is revoked, and lasts at most 90 days. A Member can see and end their own sessions. | `test/unit/session.test.ts`, `test/integration/auth.test.ts` | `.scratch/speed-and-security/issues/03-sessions-end-after-90-days.md` |
+| S6 | Passwords are stored only as slow, salted hashes. Session, Invite, reset, and setup tokens are 256 random bits, stored only as hashes, and never put in a path or query string. So are two-factor recovery codes (80 bits). The one secret stored readable is a Member's authenticator key, which the server needs to check codes; every backup contains it. | `test/unit/password.test.ts`, `test/unit/tokens.test.ts`, `test/integration/password-resets.test.ts`, `test/integration/two-factor.test.ts` | |
+| S7 | A session lives on the server, ends the moment it is revoked, and lasts at most 90 days from sign-in; changing the password does not start them again. A Member can see and end their own sessions. | `test/unit/session.test.ts`, `test/integration/auth.test.ts`, `test/integration/sessions.test.ts` | |
 | S8 | The session cookie can't be read by scripts or sent over plain HTTP in production. Every request that changes something must come from exactly `APP_URL`. | `test/integration/browser-surface-security.test.ts` | |
-| S9 | Every request body has a size limit. Every route that writes, sends, or searches has a rate limit. | `test/unit/http-body.test.ts`, `test/unit/rate-limit.test.ts` | `.scratch/speed-and-security/issues/04-every-write-has-a-rate-limit.md` |
+| S9 | Every request body has a size limit. Every route that writes, sends, or searches has a rate limit, except signing out. Confirming two-factor set-up counts as trying a sign-in code only while a set-up is waiting, which takes the password. | `test/unit/worker/route-rate-limits.test.ts`, `test/integration/route-rate-limits.test.ts`, `test/unit/http-body.test.ts`, `test/unit/rate-limit.test.ts` | |
 | S10 | Nothing a person writes or uploads runs as code. No raw HTML, no inline scripts, and uploads are served in a sandbox. | `test/browser/security-xss.spec.ts`, `test/integration/browser-surface-security.test.ts` | |
 | S11 | The browser loads nothing from other hosts. The server contacts only the operator's mail host and known push services, and only when turned on. | `test/browser/smoke.spec.ts`, `test/integration/push.test.ts`, `test/unit/mail-config.test.ts` | |
 | S12 | Logs hold a fixed set of fields: never Message text, passwords, cookies, or tokens. The one exception is the first-run setup token, while setup is open. | `test/unit/logging.test.ts`, `test/integration/logging.test.ts` | |
-| S13 | A device keeps only what the [Device copy](#the-device-copy) section allows, and wipes it when that section says. | | `.scratch/speed-and-security/issues/07-open-from-the-device-copy.md` |
-| S14 | Production containers run without root, with no spare privileges, with memory and process limits, from images pinned by digest. | | `.scratch/speed-and-security/issues/05-tighten-the-production-containers.md` |
+| S13 | A device keeps only what the [Device copy](#the-device-copy) section allows, and wipes it when that section says. | `test/browser/device-copy.spec.ts`, `test/integration/opening.test.ts`, `test/unit/opened-conversations.test.ts` | |
+| S14 | Production containers run without root, with no spare privileges, with memory and process limits, from images pinned by digest. The one exception is Confab's own image, which is named by version (ADR-0010). | `test/unit/container-hardening.test.ts` | |
+| S15 | A Member who turned on two-factor sign-in gets no new session without a code that was never used before. No reset link and no Admin action turns it off or gets past it: only the Member can, or the operator on the server itself. The sign-in answer mentions it only to someone with the right password. The Member's other devices are told when it is turned on or off, or a recovery code is used. | `test/integration/two-factor.test.ts`, `test/unit/two-factor.test.ts`, `test/browser/two-factor.spec.ts` | |
+
+A new way to get a session must also ask for the second step of rule S15.
+[ADR-0014](adr/0014-two-factor-sign-in.md) lists the ways there are, and says how it is stored.
 
 ## The Device copy
 
-Not built yet. When it is, these limits are part of rule S13. [ADR-0012](adr/0012-recent-messages-kept-on-the-device.md)
-says why it exists.
+Confab shows it at once on opening, while it asks the server. These limits are part of rule S13, and
+`src/web/device-copy.ts` is the only code that reads, writes, or wipes it.
+[ADR-0012](adr/0012-recent-messages-kept-on-the-device.md) says why it exists.
 
 - **Kept:** the sidebar, people's names, and the newest 50 Messages of each of the 30 most recently
   opened Conversations, private Channels and DMs included.
@@ -58,11 +63,29 @@ says why it exists.
   the server last answered.
 - **One Conversation is wiped** when the Member loses access to it, or 7 days after the server last
   refreshed it. That also bounds how long a deleted Message can stay on a device that missed the deletion.
-- **Nothing is kept** when the Member chose "Don't keep Messages on this device" at sign-in.
+- **Nothing is kept** when the Member chose "Don't keep Messages on this device" at sign-in. The
+  server remembers that choice with the session, also when changing the password renews it.
 - **It is only for display.** The server still checks every request. Nothing in the copy grants access.
+- **Several tabs share one copy.** Wiping it changes its key, and a tab can write only under the key it
+  read before it asked the server who is signed in. So no tab writes back what another one wiped.
+- **Nothing is sent for the wrong Member.** Until the server says who is signed in, every other request
+  waits. If someone else is, those requests are never sent.
+- **A sign-out without a connection** also has to end the session on the server. The device remembers
+  that, shows only the sign-in page until then, and tells the server as soon as it can be reached.
+
+Separately, the service worker keeps the files of the web app itself, which hold nothing about anyone.
+It uses them only when the server can't be reached.
 
 It may show before the server answers. So someone who was just removed can briefly see Messages
 already on their device, and keeps seeing them while it is offline, for at most 7 days.
+
+## What an open tab keeps in memory
+
+A tab keeps the 30 Conversations opened last, so that going back to one shows it at once. This is for
+display only. The newest Messages of each go into the Device copy, within its limits. A Conversation is
+dropped as soon as the tab learns that the Member lost access: from the realtime event, from the
+Conversation list after a lost connection, or from a refused request. Signing out drops everything.
+`test/unit/opened-conversations.test.ts` and `test/browser/opened-conversations.spec.ts` check this.
 
 ## Changing Confab
 

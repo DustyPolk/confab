@@ -110,7 +110,7 @@ describe("Admin password-reset link creation", () => {
       expect(created.setCookies).toEqual([]);
 
       const body = created.json<CreatePasswordResetResponse>();
-      expect(Object.keys(body).sort()).toEqual(["reset", "resetUrl"]);
+      expect(Object.keys(body).sort()).toEqual(["delivery", "reset", "resetUrl"]);
       expect(Object.keys(body.reset).sort()).toEqual([
         "createdAt",
         "createdBy",
@@ -138,12 +138,13 @@ describe("Admin password-reset link creation", () => {
       expect(Date.parse(body.reset.expiresAt) - Date.parse(body.reset.createdAt)).toBe(SEVEN_DAYS_MS);
 
       // The raw token appears once, in the URL fragment only.
-      expect(body.resetUrl.startsWith(`${app.baseUrl}/reset#`)).toBe(true);
-      const link = new URL(body.resetUrl);
+      const resetUrl = body.resetUrl ?? "";
+      expect(resetUrl.startsWith(`${app.baseUrl}/reset#`)).toBe(true);
+      const link = new URL(resetUrl);
       expect(link.origin).toBe(app.baseUrl);
       expect(link.pathname).toBe("/reset");
       expect(link.search).toBe("");
-      const token = extractResetToken(body.resetUrl);
+      const token = extractResetToken(resetUrl);
       expect(token).toMatch(RESET_TOKEN_PATTERN);
       expect(link.hash).toBe(`#${token}`);
       const tokenHash = sha256Hex(token);
@@ -343,7 +344,7 @@ describe("Admin password-reset link creation", () => {
         expect(missing.status).toBe(404);
         expect(missing.json<ApiErrorBody>().error.code).toBe("member_not_found");
         for (const badPath of [
-          `/api/admin/members/${aliceId}/password-resets/extra`,
+          `/api/admin/members/${aliceId}/password-resets/pwr_1/extra`,
           "/api/admin/members//password-resets",
           "/api/admin/members/%2F/password-resets",
         ]) {

@@ -13,8 +13,8 @@ import {
   isOneTimeTokenPending,
   type OneTimeTokenTiming,
 } from "../auth/one-time-token";
-import { computeSessionExpiry } from "../auth/session";
-import { isActiveAdmin, readUserIdentity, type SessionIdentity } from "./auth";
+import type { SessionDevice } from "../auth/device";
+import { insertSession, isActiveAdmin, readUserIdentity, type SessionIdentity } from "./auth";
 import { ensureConversationReadPosition } from "./read-state";
 import {
   adminInviteRateLimitBucket,
@@ -532,6 +532,8 @@ export interface CompleteInviteAcceptInput {
   sessionTokenHash: string;
   /** Hash of any session cookie presented on the accepting request, rotated out on success. */
   previousSessionTokenHash: string | null;
+  /** Browser and system names for the Member's list of signed-in devices. */
+  device: SessionDevice;
 }
 
 export type CompleteInviteAcceptResult =
@@ -608,15 +610,16 @@ export function completeInviteAccept(
   // A newly invited Member auto-joins #general at its newest sequence so prior
   // Channel history is visible but not Unread.
   ensureConversationReadPosition(sql, general.id, input.userId, nowMs);
-  sql.exec(
-    `INSERT INTO sessions (id, user_id, token_hash, created_at, last_used_at, expires_at, revoked_at)
-     VALUES (?, ?, ?, ?, ?, ?, NULL)`,
-    input.sessionId,
-    input.userId,
-    input.sessionTokenHash,
-    now,
-    now,
-    computeSessionExpiry(nowMs),
+  insertSession(
+    sql,
+    {
+      sessionId: input.sessionId,
+      userId: input.userId,
+      tokenHash: input.sessionTokenHash,
+      device: input.device,
+      keepsDeviceCopy: true,
+    },
+    nowMs,
   );
   let revokedSessionId: string | null = null;
   if (input.previousSessionTokenHash !== null) {

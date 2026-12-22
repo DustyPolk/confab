@@ -5,6 +5,8 @@ import { formatUnreadReplyCount } from "../shared/read-state";
 import { formatThreadReplyCount } from "../shared/threads";
 import { validateMessageComposition } from "../shared/validation";
 import { ApiRequestError } from "./api";
+import { useConnection } from "./connection";
+import { dateText } from "./date-text";
 import { onMessageCommand, type MessageCommand } from "./context-menu/message-commands";
 import { resolveMessageCapabilities } from "./message-capabilities";
 import {
@@ -22,6 +24,9 @@ import { ReactionBar, useMessageReactions } from "./ReactionBar";
 import { useUserIdentity } from "./user-identity";
 import { UserAvatar } from "./UserAvatar";
 
+const dayAndTimeText = dateText({ month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+const timeText = dateText({ hour: "numeric", minute: "2-digit" });
+const fullText = dateText();
 
 /** Formats a Message timestamp for compact display (local time zone). */
 export function formatMessageTimestamp(iso: string): string {
@@ -29,12 +34,7 @@ export function formatMessageTimestamp(iso: string): string {
   if (Number.isNaN(date.getTime())) {
     return "";
   }
-  return date.toLocaleString(undefined, {
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  });
+  return dayAndTimeText(date);
 }
 
 /** Compact Slack time-of-day display (`3:45 PM`), used inside date-divided feeds. */
@@ -43,15 +43,12 @@ export function formatCompactTime(iso: string): string {
   if (Number.isNaN(date.getTime())) {
     return "";
   }
-  return date.toLocaleTimeString(undefined, {
-    hour: "numeric",
-    minute: "2-digit",
-  });
+  return timeText(date);
 }
 
 function formatFullTimestamp(iso: string): string {
   const date = new Date(iso);
-  return Number.isNaN(date.getTime()) ? iso : date.toLocaleString();
+  return Number.isNaN(date.getTime()) ? iso : fullText(date);
 }
 
 function formatEditedTitle(iso: string): string {
@@ -59,7 +56,7 @@ function formatEditedTitle(iso: string): string {
   if (Number.isNaN(date.getTime())) {
     return "Edited";
   }
-  return `Edited ${date.toLocaleString()}`;
+  return `Edited ${fullText(date)}`;
 }
 
 /** Human-readable error for inline edit/delete forms without echoing Message bodies. */
@@ -100,6 +97,8 @@ export interface MessageItemProps {
   onAddReaction?: (messageId: string, emoji: string) => Promise<void>;
   /** Removes the acting Member's own Reaction; rejects with an API error on failure. */
   onRemoveReaction?: (messageId: string, emoji: string) => Promise<void>;
+  /** Leaves the action buttons out, for a first frame in which nobody can press them yet. */
+  actionsFollow?: boolean;
   /** Whether this Message is currently pinned in the Conversation. */
   isPinned?: boolean;
   /** Pins this Message in the Conversation; rejects with an API error on failure. */
@@ -132,6 +131,7 @@ export const MessageItem = memo(function MessageItem({
   onDeleteMessage,
   onAddReaction,
   onRemoveReaction,
+  actionsFollow = false,
   isPinned = false,
   onPinMessage,
   onUnpinMessage,
@@ -247,7 +247,9 @@ export const MessageItem = memo(function MessageItem({
   const canDelete = capabilities.canDelete && !editing;
   const canReplyInBar = capabilities.canReplyInThread;
   const canPin = capabilities.canPin;
+  const { serverReached } = useConnection();
   const showHoverBar =
+    serverReached &&
     !isTombstone &&
     !editing &&
     !confirmingDelete &&
@@ -430,6 +432,8 @@ export const MessageItem = memo(function MessageItem({
       className={`message-item message-item--${view.state}${
         isCompactRow ? " message-item--compact" : ""
       }${isTombstone ? " message-item--tombstone" : ""}${
+        showHoverBar ? " message-item--actions" : ""
+      }${
         reactions.pickerOpen ? " message-item--picker-open" : ""
       }${highlighted ? " message-item--highlighted" : ""}`}
       data-message-state={view.state}
@@ -440,7 +444,7 @@ export const MessageItem = memo(function MessageItem({
       data-tombstone={isTombstone ? "true" : undefined}
       data-compact={isCompactRow ? "true" : undefined}
     >
-      {showHoverBar ? (
+      {showHoverBar && !actionsFollow ? (
         <div
           className="message-hover-bar"
           role="toolbar"
@@ -544,7 +548,7 @@ export const MessageItem = memo(function MessageItem({
           ) : null}
         </div>
       ) : null}
-      {showHoverBar ? (
+      {showHoverBar && !actionsFollow ? (
         <button
           type="button"
           className="message-more-btn"
@@ -736,7 +740,7 @@ export const MessageItem = memo(function MessageItem({
             <button
               className="button button--ghost"
               type="button"
-              disabled={retryDisabled || onRetry === undefined}
+              disabled={retryDisabled || !serverReached || onRetry === undefined}
               onClick={() => {
                 onRetry?.(entry);
               }}
@@ -786,13 +790,13 @@ export const MessageItem = memo(function MessageItem({
           <ReactionBar
             message={sentMessage}
             controller={reactions}
-            disabled={deleting}
+            disabled={deleting || !serverReached}
             containerRef={itemRef}
           />
         ) : null}
 
         {canOpenThread && (replyCount > 0 || isTombstone) ? (
-          <div className="message-thread-bar" onClick={openThread}>
+          <div className="message-thread-bar" inert={!serverReached} onClick={openThread}>
             {replyCount > 0 ? (
               <>
                 {lastReplyAuthor !== null ? (

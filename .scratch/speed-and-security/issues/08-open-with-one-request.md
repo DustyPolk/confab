@@ -4,10 +4,10 @@
 
 **Blocked by:** 01
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Opening a Conversation makes no request that waits for another request's answer.
-- [ ] The answer contains only what the caller could already request, under the same access checks. An access test covers a non-member, a non-member Admin, and a deactivated Member.
-- [ ] A signed-out visitor, a server that is not set up, and a link to something the Member can't open behave as today.
-- [ ] A tab from before the upgrade keeps working.
-- [ ] 01's limits for opening are lowered.
+- [x] Opening a Conversation makes no request that waits for another request's answer.
+- [x] The answer contains only what the caller could already request, under the same access checks. An access test covers a non-member, a non-member Admin, and a deactivated Member.
+- [x] A signed-out visitor, a server that is not set up, and a link to something the Member can't open behave as today.
+- [x] A tab from before the upgrade keeps working.
+- [x] 01's limits for opening are lowered. (The request and step counts. The time limits are set from CI runs, separately.)

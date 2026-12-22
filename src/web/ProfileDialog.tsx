@@ -26,13 +26,15 @@ import type {
 import { CloseIcon } from "./Icons";
 import { PushNotificationSetting } from "./PushNotificationSetting";
 import type { PushStore } from "./push-store";
+import { SignedInDevices } from "./SignedInDevices";
+import { TwoFactorSettings } from "./later-screens";
 import { useUserIdentity } from "./user-identity";
 import { UserAvatar } from "./UserAvatar";
 import { isTouchPrimary } from "./touch";
 
-export type ProfileTab = "profile" | "password" | "notifications";
+export type ProfileTab = "profile" | "password" | "devices" | "notifications";
 
-const PROFILE_TABS: readonly ProfileTab[] = ["profile", "password", "notifications"];
+const PROFILE_TABS: readonly ProfileTab[] = ["profile", "password", "devices", "notifications"];
 
 function permissionStatusLabel(permission: BrowserNotificationPermission): string {
   switch (permission) {
@@ -64,10 +66,12 @@ interface ProfileDialogProps {
 
 /**
  * Slack-style profile modal opened from the Account menu. Splits editing into
- * two clean tabs:
+ * tabs:
  * - Profile: 2-column layout with Display name + compact read-only identity on
  *   the left, and a 148x148 Avatar preview with upload/crop/remove on the right.
- * - Password: clean current/new password form.
+ * - Password: clean current/new password form, and two-factor sign-in.
+ * - Devices: where the Member is signed in.
+ * - Notifications: this browser's alert settings.
  */
 export function ProfileDialog({
   initialTab,
@@ -110,12 +114,18 @@ export function ProfileDialog({
   const [passwordSuccess, setPasswordSuccess] = useState(false);
   const [changingPassword, setChangingPassword] = useState(false);
 
+  const holdOpenRef = useRef(false);
+  const handleHoldOpen = useCallback((hold: boolean): void => {
+    holdOpenRef.current = hold;
+  }, []);
+
   const nameInputRef = useRef<HTMLInputElement>(null);
   const avatarFileInputRef = useRef<HTMLInputElement>(null);
   const currentPasswordRef = useRef<HTMLInputElement>(null);
   const newPasswordRef = useRef<HTMLInputElement>(null);
   const profileTabRef = useRef<HTMLButtonElement>(null);
   const passwordTabRef = useRef<HTMLButtonElement>(null);
+  const devicesTabRef = useRef<HTMLButtonElement>(null);
   const notificationsTabRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
@@ -135,7 +145,9 @@ export function ProfileDialog({
           }
           return;
         }
-        onClose();
+        if (!holdOpenRef.current) {
+          onClose();
+        }
       }
     };
     document.addEventListener("keydown", onKeyDown);
@@ -170,6 +182,8 @@ export function ProfileDialog({
           profileTabRef.current?.focus();
         } else if (nextTab === "password") {
           passwordTabRef.current?.focus();
+        } else if (nextTab === "devices") {
+          devicesTabRef.current?.focus();
         } else {
           notificationsTabRef.current?.focus();
         }
@@ -465,7 +479,7 @@ export function ProfileDialog({
     <div
       className="modal-backdrop"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !avatarBusy) {
+        if (event.target === event.currentTarget && !avatarBusy && !holdOpenRef.current) {
           onClose();
         }
       }}
@@ -519,6 +533,19 @@ export function ProfileDialog({
             onClick={() => handleSwitchTab("password")}
           >
             Password
+          </button>
+          <button
+            ref={devicesTabRef}
+            id="profile-tab-devices"
+            type="button"
+            role="tab"
+            className={`profile-tab${activeTab === "devices" ? " profile-tab--active" : ""}`}
+            aria-selected={activeTab === "devices"}
+            aria-controls="profile-panel-devices"
+            tabIndex={activeTab === "devices" ? 0 : -1}
+            onClick={() => handleSwitchTab("devices")}
+          >
+            Devices
           </button>
           <button
             ref={notificationsTabRef}
@@ -777,6 +804,20 @@ export function ProfileDialog({
                   </button>
                 </div>
               </form>
+              <TwoFactorSettings
+                session={session}
+                onSignedOut={onSignedOut}
+                onHoldOpen={handleHoldOpen}
+              />
+            </div>
+          ) : activeTab === "devices" ? (
+            <div
+              id="profile-panel-devices"
+              role="tabpanel"
+              aria-labelledby="profile-tab-devices"
+              className="profile-devices-panel"
+            >
+              <SignedInDevices onSignedOut={onSignedOut} />
             </div>
           ) : (
             <div

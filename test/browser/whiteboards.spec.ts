@@ -49,11 +49,23 @@ test("two members draw on one whiteboard together", async ({ browser }) => {
 
     /** Live elements as the server has them. */
     let id = "";
-    const stored = async (): Promise<Array<{ type: string; text?: string }>> => {
+    type Stored = { type: string; text?: string; version: number };
+    const stored = async (): Promise<Stored[]> => {
       const response = await setup.client.get(`/api/whiteboards/${id}`);
-      return response.json<{ elements: Array<{ type: string; text?: string }> }>().elements;
+      return response.json<{ elements: Stored[] }>().elements;
     };
     const types = async () => (await stored()).map((element) => element.type).sort();
+    /** Waits until no more saves arrive. The editor saves every 400 ms while someone draws. */
+    const drawingSettled = async (): Promise<void> => {
+      let before = "";
+      const unchanged = async (): Promise<boolean> => {
+        const now = JSON.stringify(await stored());
+        const same = now === before;
+        before = now;
+        return same;
+      };
+      await expect.poll(unchanged, { intervals: [1_000], timeout: 15_000 }).toBe(true);
+    };
 
     try {
       await signInThroughUi(admin, app, "whiteboards-admin@example.test", password);
@@ -83,26 +95,32 @@ test("two members draw on one whiteboard together", async ({ browser }) => {
       await expect(member.getByTestId("whiteboard-status")).toHaveText("Saved");
 
       // Admin selects what Alice drew, which only works if it arrived, and labels it.
+      // Half an ellipse is saved while she drags, and a label beside it would not be part of it.
+      await drawingSettled();
       await admin.keyboard.press("Escape");
       await admin.keyboard.press("v");
       const box = (await admin.locator("canvas.interactive").boundingBox())!;
       await admin.mouse.dblclick(box.x + box.width / 2 + 155, box.y + box.height / 2 - 20);
-      const labelReachedAlice = member.waitForResponse(
-        async (response) =>
-          response.url().includes(`/api/whiteboards/${id}?since=`) &&
-          (await response.text()).includes('"Ship it"'),
-      );
       await admin.keyboard.type("Ship it");
+      const label = async () => (await stored()).find((element) => element.type === "text");
+      // The empty text shape can be saved before the text that was typed into it.
+      await expect.poll(async () => (await label())?.text).toBe("Ship it");
+      // Leaving the text box counts as one more edit. Deleting the label before that edit
+      // arrives makes two edits at the same time, and then either one may win.
+      const typedVersion = (await label())!.version;
+      const labelReachedAlice = member.waitForResponse(async (response) => {
+        if (!response.url().includes(`/api/whiteboards/${id}?since=`)) {
+          return false;
+        }
+        const { elements } = (await response.json()) as { elements: Stored[] };
+        return elements.some(({ type, version }) => type === "text" && version > typedVersion);
+      });
       await admin.keyboard.press("Escape");
       await expect.poll(types).toEqual(["ellipse", "rectangle", "text"]);
-      // The empty text shape can be saved before the text that was typed into it.
-      await expect
-        .poll(async () => (await stored()).find((element) => element.type === "text")?.text)
-        .toBe("Ship it");
       await shot(admin, "whiteboard");
       await shot(member, "whiteboard-member");
 
-      // Alice erases everything, the label included, so it must be on her screen.
+      // Alice erases everything, the label included, so its last edit must be on her screen.
       // Admin's copy follows, so nothing comes back.
       await labelReachedAlice;
       await member.keyboard.press("Escape");

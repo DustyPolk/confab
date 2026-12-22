@@ -78,17 +78,25 @@ are ever sent.
 
 | Method and path | Access | Behavior |
 | --- | --- | --- |
+| `GET /api/opening?at=<address>` | Public | Everything the web app needs to open, in one answer. Always `200` with `setupRequired`, `emailEnabled`, and `opened`. `opened` is `null` without an active session. Otherwise it holds `session` (as `GET /api/auth/me`), `conversations` (as `GET /api/conversations`), `mark` for the first WebSocket, `keepsDeviceCopy` (whether this session may keep Messages on the device), and `twoFactor` (as `GET /api/auth/me/two-factor`). When `at` is the address of a Channel or DM (path and query string), `channels` holds `GET /api/channels` (only for a Channel the caller is not in), and `conversation` holds its `id`, newest or `?message=` page of `messages`, `members` (for a DM, `GET /api/members`), `pins`, and the `?thread=` Thread. Each part has the body and the access rules of the route it saves a request to, read in one transaction. `conversation` is `null` for one the caller is not in, exactly as for one that does not exist. Refreshes the rolling session cookie. |
 | `GET /api/setup` | Public | Reports `{ "setupRequired": boolean, "emailEnabled": boolean }`; `emailEnabled` is the one fact the sign-in page needs to offer "Forgot password?". Reveals no token, mail setting, or Workspace/user data. |
 | `POST /api/setup` | Public while unconfigured | Requires a same-origin `Origin`; is throttled; accepts `setupToken`, `workspaceName`, `email`, `handle`, `displayName`, `password`; creates the Workspace, Admin, session, and `#general` atomically; returns `201` with the session state and `Set-Cookie`. |
-| `POST /api/auth/login` | Public | Requires a same-origin `Origin`; is throttled; accepts `email` and `password`; verifies the password for an active Membership and starts a fresh session; returns the session state with `Set-Cookie`. Wrong password, unknown email, and deactivated Membership all return the same generic `401 invalid_credentials` with no cookie. |
+| `POST /api/auth/login` | Public | Requires a same-origin `Origin`; is throttled; accepts `email`, `password`, an optional `code` (from the authenticator app, or a recovery code), and an optional `keepsDeviceCopy` (`false` when the device must keep nothing; default `true`); verifies the password for an active Membership and starts a fresh session; returns the session state with `Set-Cookie`. Wrong password, unknown email, and deactivated Membership all return the same generic `401 invalid_credentials` with no cookie. With the right password, a Member who uses two-factor sign-in gets `401 two_factor_required` without a `code` and `401 two_factor_wrong_code` for a wrong or used one, also with no cookie. Wrong app codes are throttled per User (`TWO_FACTOR_CODE_RATE_LIMIT_*`, `10 / 3600s`). |
+| `GET /api/auth/me/two-factor` | Active session | Returns `{ "on", "recoveryCodesLeft", "notices": [{ "id", "kind", "at" }] }`. `notices` are what this session has not dismissed yet; `kind` is `turned_on`, `turned_off`, `turned_off_by_operator`, or `recovery_code_used`. Never the key or a code. |
+| `POST /api/auth/me/two-factor` | Active session | Accepts `password` and returns a new `{ "secret" }` for the authenticator app. Nothing is on yet. `403 invalid_current_password`, `409 two_factor_already_on`. This and `/off` share the password-change throttle. |
+| `POST /api/auth/me/two-factor/confirm` | Active session | Accepts a `code` from the app, turns two-factor sign-in on, and returns the ten `{ "recoveryCodes" }`, this once. `403 two_factor_wrong_code`, `409 two_factor_setup_expired`. Throttled like sign-in codes while a set-up is waiting, and otherwise with the profile-update throttle. |
+| `POST /api/auth/me/two-factor/off` | Active session | Accepts `password` and `code` (an app or recovery code) and turns it off. `403 invalid_current_password` or `two_factor_wrong_code`, `409 two_factor_not_on`. |
+| `POST /api/auth/me/two-factor/notices` | Active session | Accepts `lastSeenId` and dismisses this session's notices up to it. Shares the profile-update throttle. |
 | `POST /api/auth/logout` | Active session | Requires a same-origin `Origin`; revokes the current session, clears the session cookie (`Max-Age=0`, keeping `HttpOnly`, `SameSite=Lax`, and `Secure` where applicable), and returns `{ "loggedOut": true }`. Other sessions for the same User stay valid. |
-| `GET /api/auth/me` | Active session | Returns the signed-in User, Membership (role/status), Workspace, joined `#general` Channel summary, and effective capabilities; refreshes the rolling session cookie. |
+| `GET /api/auth/me` | Active session | Returns the signed-in User, Membership (role/status), Workspace, joined `#general` Channel summary, effective capabilities, and `adminReset`: `null` or the pending reset link an Admin made for the caller, as in `GET /api/auth/me/admin-reset`. Refreshes the rolling session cookie. |
 | `PATCH /api/auth/me` | Active session | Requires a same-origin `Origin`; updates `displayName` (1–80 characters); rejects `email`, `handle`, and `password` attempts with per-field `422` errors; broadcasts `user.updated`; returns the refreshed session state and re-issues the rolling cookie. |
 | `PUT /api/auth/me/avatar` | Active session | Requires a same-origin `Origin`; accepts raw PNG, JPEG, or WebP bytes up to 5 MiB (`400 empty_avatar`, `413 avatar_too_large`, `422 invalid_avatar_image` based on magic bytes rather than `Content-Type`). Atomically checks per-Member upload throttling (`AVATAR_UPLOAD_RATE_LIMIT_MAX`, default `60`, and `AVATAR_UPLOAD_RATE_LIMIT_WINDOW_SECONDS`, default `900`; `429 rate_limited` + `Retry-After`) and inserts a `pending_avatars` reservation (`AVATAR_PENDING_TTL_SECONDS`, default `900`) before writing to local R2 `FILES`. On commit, activates the new versioned Avatar, queues any superseded object key in `avatar_cleanup`, broadcasts `user.updated`, and returns `200` with the refreshed session state and rolling cookie. |
 | `DELETE /api/auth/me/avatar` | Active session | Requires a same-origin `Origin`; clears the signed-in User's uploaded Avatar back to the generated initials fallback, queues the removed R2 object key in `avatar_cleanup`, broadcasts `user.updated`, and returns `200` with the refreshed session state and rolling cookie. |
 | `GET /api/avatars/:avatarId` | Active session | Streams an uploaded User Avatar from local R2 `FILES` to any authenticated active Member (`401 unauthenticated` for anonymous or deactivated callers) with stored `Content-Type`, `Cache-Control: private, max-age=31536000, immutable`, `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; sandbox`, and `Content-Disposition: inline`. Deactivated Users' Avatars remain downloadable by active Members for historical attribution; unknown, pending, or removed Avatar IDs return `404 avatar_not_found`. |
-| `POST /api/auth/me/password` | Active session | Requires a same-origin `Origin`; is throttled per User; validates `currentPassword` and `newPassword` (12–256 characters), verifies the current password, installs a new salted hash, revokes the User's other sessions, retains and refreshes the current session, and returns `{ "passwordChanged": true }`. |
+| `POST /api/auth/me/password` | Active session | Requires a same-origin `Origin`; is throttled per User; validates `currentPassword` and `newPassword` (12–256 characters), verifies the current password, installs a new salted hash, revokes the User's other sessions, renews the current session with a new token (it keeps its sign-in time, so its 90 days go on, and whether it may keep Messages on the device), and returns `{ "passwordChanged": true }`. |
 | `POST /api/invites/inspect` | Public | Requires a same-origin `Origin` and is throttled; accepts `token` only in the JSON body; returns `{ "valid": true, "email", "workspaceName", "expiresAt" }` for a valid pending invite, and the generic `404 invite_unavailable` for every other token. |
+| `GET /api/auth/sessions` | Active session | Returns the acting Member's own live sessions, the current one first and then the most recently used: `{ "sessions": [{ "id", "browser", "system", "createdAt", "lastUsedAt", "current" }] }`. `browser` and `system` are names such as `Firefox` and `Windows`, or `null` when not recognized; `lastUsedAt` can be up to an hour behind. |
+| `DELETE /api/auth/sessions/:sessionId` | Active session | Requires a same-origin `Origin`; is throttled per Member (`SESSION_END_RATE_LIMIT_*`, `60 / 900s`); ends one of the acting Member's own sessions, closes its WebSockets, stops its push notifications, and returns `{ "ended": true }`. Ending the current session also clears its cookie. Another Member's session and an unknown one both return `404 session_not_found`. |
 | `POST /api/invites/accept` | Public | Requires a same-origin `Origin` and is throttled; accepts `token`, `handle`, `displayName`, and `password` in the body (never an email); creates the User with the invite's bound email, an active Member Membership, `#general` membership, and a fresh session (rotating out and closing the WebSockets of any session cookie presented on the request); consumes the invite; returns `201` with the session state and `Set-Cookie`. |
 | `GET /api/admin/invites` | Admin | Lists invite metadata and derived status (`pending`, `used`, `revoked`, `expired`) newest-first; never returns raw tokens, token hashes, or invite URLs. |
 | `POST /api/admin/invites` | Admin | Requires a same-origin `Origin` and is throttled per Admin; accepts `email`, rejects emails already belonging to a User (`409 email_taken`), and returns `201` with invite metadata, the one-time `inviteUrl` whose raw token is in the URL fragment, and `delivery` (below). |
@@ -100,7 +108,10 @@ are ever sent.
 | `GET /api/members` | Active session | Returns active Members only for pickers: `{ "members": [{ "id", "handle", "displayName", "avatar" }] }`, sorted by display name then Handle. Never includes emails, roles, status, or timestamps. |
 | `GET /api/admin/members` | Admin | Lists every Member (active and deactivated) oldest-first with `id`, `email`, `handle`, `displayName`, `avatar`, `role`, `status`, `createdAt`, `joinedAt`, `updatedAt`, and latest `passwordReset` metadata (or `null`). Never returns raw tokens, token hashes, or reset URLs. |
 | `PATCH /api/admin/members/:userId` | Admin | Requires a same-origin `Origin` and is throttled per Admin; changes `role` (`admin`/`member`) and/or `status` (`active`/`deactivated`). Enforces at least one active Admin (`409 last_admin`), revokes all sessions and pending reset links on deactivation in the same transaction, ensures `#general` membership on reactivation, and returns the updated Member summary. Identity fields and passwords are rejected with per-field `422` errors. |
-| `POST /api/admin/members/:userId/password-resets` | Admin | Requires a same-origin `Origin` and shares the per-Admin member-mutation throttle; creates a single-use 7-day reset link for an active Member, revoking any older pending link, and returns `201` with reset metadata plus the one-time `resetUrl` whose raw token (`rst_…`) is in the URL fragment. Rejects deactivated Members with `409 member_deactivated`. |
+| `POST /api/admin/members/:userId/password-resets` | Admin | Requires a same-origin `Origin` and shares the per-Admin member-mutation throttle; creates a single-use 7-day reset link for an active Member, revoking any older pending link, and returns `201` with reset metadata, `delivery`, and `resetUrl`. With email on the link is emailed to the Member and `resetUrl` is `null`, whether or not the send worked; with email off `resetUrl` is the one-time link, its raw token (`rst_…`) in the URL fragment. Rejects deactivated Members with `409 member_deactivated`. |
+| `DELETE /api/admin/members/:userId/password-resets/:resetId` | Admin | Requires a same-origin `Origin` and shares the per-Admin member-mutation throttle; cancels a pending reset link and returns `{ "member" }`. `404 password_reset_not_found` for an unknown one, `409 password_reset_not_pending` for one that is no longer pending. |
+| `GET /api/auth/me/admin-reset` | Active session | Returns `{ "reset": null }` or the pending reset link an Admin made for the caller: `{ "reset": { "id", "createdBy", "createdAt", "expiresAt" } }`. Never the link itself. |
+| `DELETE /api/auth/me/admin-reset/:resetId` | Active session | Requires a same-origin `Origin` and is throttled per Member (`ADMIN_RESET_CANCEL_RATE_LIMIT_*`, `20 / 900s`); cancels that link. Any other id is `404 password_reset_not_found`. |
 | `GET /api/channels` | Active session | Lists public Channels including `#general` with `{ "id", "slug", "visibility", "isGeneral", "joined" }`, ordered `#general` first then slug. Private Channels are never listed. |
 | `POST /api/channels` | Active session | Requires a same-origin `Origin`; accepts `slug` (1–50 lowercase letters, digits, or hyphens, trimmed and lowercased) and `visibility` (`public`/`private`), rejects reserved `general`, duplicates (`409 slug_taken`), and unsupported fields; atomically creates the Channel and the creator's membership and returns `201 { "channel": { … } }`. |
 | `POST /api/channels/:channelId/join` | Active session | Joins a public Channel idempotently; refuses `#general` (`403 general_channel_fixed`); non-members of a private Channel get `404 channel_not_found`; returns the Channel summary with `joined: true`. |
@@ -1591,10 +1602,19 @@ replay log and mutations remain HTTP-only.
   revocation read identity back from the tags. Client frames are ignored (server-push only; a
   malformed or injected frame cannot mutate state or echo events), mutations remain HTTP, and the
   server sends no replay of past events on connect or reconnect.
+- **Nothing is missed on opening:** a tab's first WebSocket hands back the `mark` of its
+  `GET /api/opening` answer (`/ws?opened=<mark>`). If anything was announced to that Member since,
+  or the server can't tell (it restarted, or the mark is too old), the first frame is
+  `opening.outdated` with an empty payload, and the web app refreshes as after a reconnect. The DO
+  checks this right after it accepts the socket, so each change is either found there or
+  delivered live. It keeps the recent announcements in memory only (`src/worker/realtime/recent-changes.ts`),
+  and a mark says nothing about activity the Member can't see. A connection without a mark gets no such frame.
 - **Event envelope:** every frame is JSON `{ "type": "<event type>", "payload": { … } }`. The
   envelope is extensible: known types are `message.created`, `message.updated`, `message.deleted`,
   `reaction.updated`, `conversation.updated`, `channel-members.updated`, `read-state.updated`,
-  `user.updated`, and `session.revoked`; ticket 17
+  `user.updated`, `presence.snapshot`, `presence.updated`, `pin.updated`, `project.updated`,
+  `task.updated`, `whiteboard.updated`, `note.updated`, `notification-preference.updated`,
+  `admin-reset.updated`, `two-factor.updated`, `opening.outdated`, and `session.revoked`; ticket 17
   fills the reserved Mention counts and adds targeted Mention/participation read-state updates
   (Mention data already rides the Message payloads below).
   Ticket 13 adds no new event type: every Message payload carries the canonical Message DTO
@@ -1959,20 +1979,27 @@ replay log and mutations remain HTTP-only.
 
 ## Password-reset links and flow
 
-Admins generate password-reset links for active Members and deliver them out of band. With
-outbound email on, a Member can also request a link for themself from the sign-in page (see
+Admins start password resets for active Members. With outbound email on, the link is emailed to the
+Member and the Admin never sees it (ADR-0013); with email off, the Admin gets the link and delivers it
+out of band. With email on, a Member can also request a link for themself from the sign-in page (see
 "Self-service reset by email" below). There is no self-service signup.
 
 - **Creating a reset link:** `POST /api/admin/members/:userId/password-resets` (Admin plus
   same-origin `Origin`, sharing the per-Admin member-mutation throttle) creates a single-use link
-  that expires after 7 days for an active Member. The response is `201 { "reset": { … }, "resetUrl":
-  "<APP_URL>/reset#rst_<token>" }`: the raw 256-bit `rst_…` token appears only in that URL fragment
-  and is never stored, listed, or logged; only its SHA-256 hash is kept. Creating a new link revokes
-  any older pending link for the same Member, so at most one pending link exists; deactivating the
+  that expires after 7 days for an active Member. With email off the response is `201 { "reset": { … },
+  "resetUrl": "<APP_URL>/reset#rst_<token>", "delivery": { "status": "not_configured" } }`. With email
+  on `resetUrl` is `null` and `delivery` says whether the mail was sent. The raw 256-bit `rst_…` token appears only in the link's
+  fragment and is never stored, listed, or logged; only its SHA-256 hash is kept. Creating a new link revokes
+  any older pending link for the same Member; deactivating the
   Member also revokes a pending link. Deactivated Members cannot receive a link
   (`409 member_deactivated`), unknown Members are `404 member_not_found`. `GET /api/admin/members`
   exposes only reset metadata (never raw tokens, hashes, or URLs), with status derived from
   timestamps: `used` > `revoked` > `expired` > `pending`.
+- **Warning and cancelling:** while a link that an Admin made is pending, every signed-in device of the
+  Member shows who made it and when, from `GET /api/opening` when Confab opens,
+  `GET /api/auth/me/admin-reset` after that, and the
+  `admin-reset.updated` realtime event, which goes only to that Member's sockets. The Member can cancel
+  the link there, and an Admin can on the Members screen.
 - **Inspecting a link:** `POST /api/password-resets/inspect` accepts `{ "token": "rst_…" }` only in
   the JSON body. A valid pending link for an active Member returns `200 { "valid": true, "email",
   "workspaceName", "expiresAt" }`; unknown, malformed, used, revoked, expired, deactivated-Member,
@@ -2004,7 +2031,7 @@ outbound email on, a Member can also request a link for themself from the sign-i
   show one generic “Reset link unavailable” state with no email or Workspace. On success the User is
   sent to `/signin` with a notice to sign in with the new password; `/reset` is allowed both before
   sign-in and for an already-signed-in visitor (all of that User's sessions are revoked). The Members
-  screen generates and copies one-time reset links through the MemberPicker and displays each
+  screen emails reset links, or with email off generates and copies them, and displays each
   Member's latest link status (Pending/Used/Revoked/Expired with its timing).
 
 ### Self-service reset by email
@@ -2067,7 +2094,10 @@ admission, WebSocket frame discipline, and snapshot restore validation:
   `channelCreate` enforce `resetOnSuccess: false`. Per-Member throttles guard `messageSend`
   (`120 / 60s`), `messageEdit` (`60 / 60s`), `reactionToggle` (`120 / 60s`), `profileUpdate`
   (`20 / 900s`), `realtimeUpgrade` (`60 / 60s` per User), and `realtimeUpgradeIp` (`60 / 60s` per
-  client IP). Every policy is declared in `RATE_LIMIT_POLICIES` (`src/worker/config.ts`) and
+  client IP). They also guard `channelMembership` (join, leave, member add and remove, `60 / 60s`),
+  `readMark` (Conversation and Thread reads, `1200 / 60s`), `notificationPreference` (`60 / 60s`),
+  `messageDelete` (`60 / 60s`), and `pushSubscription` (`60 / 60s`). Removing an Avatar counts against
+  `avatarUpload` (`60 / 900s`). Only signing out has no limit. Every policy is declared in `RATE_LIMIT_POLICIES` (`src/worker/config.ts`) and
   documented in `env/production.env.example`.
 - **50-distinct-emoji Reaction cap:** enforced in domain logic and by Migration 15's
   `message_reactions_distinct_emoji_limit` trigger (`422 reaction_limit_reached`); additional

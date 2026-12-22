@@ -25,6 +25,10 @@ export interface ChannelMembersStore {
   connect(): void;
   /** Stops following and drops a load in flight. */
   dispose(): void;
+  /** Off screen: only notes that the list changed, and leaves loading it for `resume`. */
+  pause(): void;
+  /** On screen again: connects, or loads a list that changed or failed to load meanwhile. */
+  resume(): void;
   /** Loads the list again, keeping the last one meanwhile. */
   refresh(): void;
   /** Adds a Member. Rejects with the reason when the server refuses. */
@@ -54,10 +58,12 @@ function sameMembers(
 export function createChannelMembersStore(options: {
   transport: WebTransportPort;
   channelId: string;
+  /** The list to show until the first load succeeds. */
+  saved?: readonly MemberDirectoryEntry[] | null;
 }): ChannelMembersStore {
   const { transport, channelId } = options;
   const listeners = new Set<() => void>();
-  let snapshot: ChannelMembersSnapshot = { members: null, error: null };
+  let snapshot: ChannelMembersSnapshot = { members: options.saved ?? null, error: null };
   let handlers: AccessEndHandlers | null = null;
   let unsubscribe: (() => void) | null = null;
   let loading: AbortController | null = null;
@@ -65,6 +71,9 @@ export function createChannelMembersStore(options: {
   let changeTimer: ReturnType<typeof setTimeout> | null = null;
   /** A change was announced that the load in flight may have missed. */
   let changedWhileLoading = false;
+  let paused = false;
+  /** The list may be out of date, so `resume` loads it again. */
+  let outdated = false;
 
   function publish(next: ChannelMembersSnapshot): void {
     if (next.members === snapshot.members && next.error === snapshot.error) {
@@ -84,7 +93,7 @@ export function createChannelMembersStore(options: {
     if (caught.status === 401) {
       handlers?.onSignedOut();
     } else if (caught.status === 403 || caught.status === 404) {
-      await handlers?.onAccessLost();
+      await handlers?.onAccessLost(caught);
     }
   }
 
@@ -104,6 +113,10 @@ export function createChannelMembersStore(options: {
    * flight finish first, so a steady stream of changes cannot hold the list back.
    */
   function handleChange(): void {
+    if (paused) {
+      outdated = true;
+      return;
+    }
     changeTimer ??= setTimeout(() => {
       changeTimer = null;
       if (loading === null) {
@@ -123,6 +136,7 @@ export function createChannelMembersStore(options: {
     const controller = new AbortController();
     loading = controller;
     loadsStarted += 1;
+    outdated = false;
     publish({ members: snapshot.members, error: null });
     try {
       const { members } = await transport.fetchChannelMembers(channelId, controller.signal);
@@ -141,6 +155,7 @@ export function createChannelMembersStore(options: {
         return;
       }
       loading = null;
+      outdated = true;
       if (changedWhileLoading) {
         // The next load reports a problem that lasts.
         void load();
@@ -184,6 +199,32 @@ export function createChannelMembersStore(options: {
     }
   }
 
+  function connect(): void {
+    if (unsubscribe !== null) {
+      return;
+    }
+    const unsubscribeEvents = transport.realtime.subscribe((event) => {
+      if (
+        event.type === "channel-members.updated" &&
+        event.payload.conversationId === channelId
+      ) {
+        handleChange();
+      }
+    });
+    const unsubscribeReconnect = transport.realtime.onReconnect(() => {
+      if (paused) {
+        outdated = true;
+      } else {
+        void load();
+      }
+    });
+    unsubscribe = () => {
+      unsubscribeEvents();
+      unsubscribeReconnect();
+    };
+    void load();
+  }
+
   return {
     subscribe(listener) {
       listeners.add(listener);
@@ -192,31 +233,27 @@ export function createChannelMembersStore(options: {
       };
     },
     getSnapshot: () => snapshot,
-    connect() {
-      if (unsubscribe !== null) {
-        return;
-      }
-      const unsubscribeEvents = transport.realtime.subscribe((event) => {
-        // The server sends `presence.snapshot` when a connection opens. A change
-        // before the tab's first one was not announced, and that one is no reconnect.
-        if (
-          event.type === "presence.snapshot" ||
-          (event.type === "channel-members.updated" && event.payload.conversationId === channelId)
-        ) {
-          handleChange();
-        }
-      });
-      const unsubscribeReconnect = transport.realtime.onReconnect(() => void load());
-      unsubscribe = () => {
-        unsubscribeEvents();
-        unsubscribeReconnect();
-      };
-      void load();
-    },
+    connect,
     dispose() {
       unsubscribe?.();
       unsubscribe = null;
       cancelLoads();
+    },
+    pause() {
+      paused = true;
+      if (changeTimer !== null) {
+        clearTimeout(changeTimer);
+        changeTimer = null;
+        outdated = true;
+      }
+    },
+    resume() {
+      paused = false;
+      if (unsubscribe === null) {
+        connect();
+      } else if (outdated) {
+        void load();
+      }
     },
     refresh() {
       void load();

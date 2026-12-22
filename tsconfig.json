@@ -13,5 +13,5 @@
     "vitest.config.ts",
     "playwright.config.ts"
   ],
-  "exclude": ["test/unit/worker/**/*.ts"]
+  "exclude": ["test/unit/worker/**/*.ts", "test/unit/web/**/*.ts"]
 }

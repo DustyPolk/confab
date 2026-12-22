@@ -13,6 +13,7 @@ import {
   resolveAvatarPendingTtlSeconds,
   resolveRateLimit,
   resolveSetupUrl,
+  resolveTurnOffTwoFactorHandle,
   type RateLimitConfig,
 } from "./config";
 import {
@@ -72,6 +73,7 @@ import {
   revokeSessionById as revokeSessionRecord,
   updateDisplayName as updateDisplayNameInTransaction,
   type AuthenticatedSession,
+  type SessionOwner,
   type BeginSignInInput,
   type BeginSignInResult,
   type BeginPasswordChangeInput,
@@ -84,10 +86,19 @@ import {
   type UpdateDisplayNameResult,
 } from "./domain/auth";
 import {
+  endOwnSession as endOwnSessionInTransaction,
+  listOwnSessions as listOwnSessionsInTransaction,
+  type EndOwnSessionInput,
+  type EndOwnSessionResult,
+  type ListOwnSessionsResult,
+} from "./domain/sessions";
+import {
   consumeRateLimit,
   hasRateLimitBuckets as hasRateLimitBucketsInTransaction,
+  memberRateLimitBucket,
   messageSendRateLimitBucket,
   pruneExpiredRateLimitBuckets as pruneExpiredRateLimitBucketsInTransaction,
+  type MemberRateLimitPolicyName,
 } from "./domain/rate-limit";
 import {
   beginSetupAttempt as evaluateSetupAttempt,
@@ -131,6 +142,7 @@ import {
   type RevokeInviteInput,
   type RevokeInviteResult,
 } from "./domain/invites";
+import type { SessionDevice } from "./auth/device";
 import { toUserDirectoryIdentity } from "./auth/presentation";
 import {
   addChannelMember as addChannelMemberInTransaction,
@@ -276,6 +288,11 @@ import {
   type SaveNoteResult,
 } from "./domain/notes";
 import {
+  openConfab as openConfabInTransaction,
+  type OpenConfabInput,
+  type OpenConfabResult,
+} from "./domain/opening";
+import {
   createWhiteboard as createWhiteboardInTransaction,
   deleteWhiteboard as deleteWhiteboardInTransaction,
   getWhiteboard as getWhiteboardInTransaction,
@@ -326,17 +343,27 @@ import {
   type GetBackupReportResult,
   type ThrottleBackupStatusInput,
 } from "./domain/backup-status";
+import type { RateLimited } from "./domain/channel-content";
 import type { BackupStatusPost } from "../shared/backup-status";
+import type { AdminResetNotice } from "../shared/api";
+import type { TwoFactorState } from "../shared/two-factor";
 import {
   beginPasswordResetAccept as beginPasswordResetAcceptInTransaction,
+  cancelOwnAdminReset as cancelOwnAdminResetInTransaction,
+  cancelPasswordReset as cancelPasswordResetInTransaction,
   checkPasswordResetRequest as checkPasswordResetRequestInTransaction,
   completePasswordResetAccept as completePasswordResetAcceptInTransaction,
   createPasswordReset as createPasswordResetInTransaction,
   inspectPasswordReset as inspectPasswordResetInTransaction,
+  readAdminResetNotice as readAdminResetNoticeInTransaction,
   requestPasswordReset as requestPasswordResetInTransaction,
   throttlePasswordResetRequest as throttlePasswordResetRequestInTransaction,
   type BeginPasswordResetAcceptInput,
   type BeginPasswordResetAcceptResult,
+  type CancelOwnAdminResetInput,
+  type CancelOwnAdminResetResult,
+  type CancelPasswordResetInput,
+  type CancelPasswordResetResult,
   type CheckPasswordResetRequestInput,
   type CheckPasswordResetRequestResult,
   type CompletePasswordResetAcceptInput,
@@ -350,6 +377,24 @@ import {
   type ThrottlePasswordResetRequestInput,
   type ThrottlePasswordResetRequestResult,
 } from "./domain/password-resets";
+import {
+  applyOperatorTurnOff,
+  beginTwoFactorChange as beginTwoFactorChangeInTransaction,
+  beginTwoFactorConfirm as beginTwoFactorConfirmInTransaction,
+  confirmTwoFactor as confirmTwoFactorInTransaction,
+  dismissTwoFactorNotices as dismissTwoFactorNoticesInTransaction,
+  readTwoFactorState as readTwoFactorStateInTransaction,
+  startTwoFactor as startTwoFactorInTransaction,
+  turnOffTwoFactor as turnOffTwoFactorInTransaction,
+  type BeginTwoFactorChangeResult,
+  type BeginTwoFactorConfirmResult,
+  type ConfirmTwoFactorInput,
+  type ConfirmTwoFactorResult,
+  type SecondStepProof,
+  type StartTwoFactorResult,
+  type TurnOffTwoFactorResult,
+  type VerifiedPasswordInput,
+} from "./domain/two-factor";
 import {
   renameWorkspace as renameWorkspaceInTransaction,
   type RenameWorkspaceInput,
@@ -373,6 +418,7 @@ import {
   logSetupCompleted,
   logSetupRequired,
   logBackupStatusTokenInvalid,
+  logOperatorTwoFactor,
   logR2DeleteGraceInvalid,
   logSharedClientIpKeyWarning,
   logStorageQuotaReached,
@@ -405,13 +451,16 @@ import {
   publishMessageCreated,
   publishMessageDeleted,
   publishMessageEdited,
+  publishAdminResetUpdated,
   publishNotificationPreferenceUpdated,
   publishPinUpdated,
   publishChannelContentEvent,
   publishReactionUpdated,
   publishReadStateUpdated,
   publishReplyCreated,
+  publishTwoFactorUpdated,
   publishUserUpdated,
+  recentChangesOf,
 } from "./realtime/hub";
 import { generateVapidKeys, type VapidKeys } from "./push/crypto";
 import type { PushTarget } from "./push/send";
@@ -450,6 +499,9 @@ let loggedSetupTokenHash: string | null = null;
 /** Whether this workerd process has logged the shared client IP key warning. */
 let warnedSharedClientIpKey = false;
 
+/** Whether this workerd process has said what it did about `TURN_OFF_TWO_FACTOR_FOR`. */
+let loggedOperatorTwoFactor = false;
+
 /**
  * Migration 18's search index rebuild runs one unit per maintenance alarm,
  * never at startup. SQLite writes made with no `await` between them commit
@@ -472,6 +524,9 @@ const SEARCH_INDEX_REBUILD = {
   progressLogMs: 10_000,
 } as const;
 
+/** A counted attempt left a bucket behind, which the maintenance alarm has to prune. */
+const PRUNE_RATE_LIMIT_BUCKETS: WorkspacePostCommitEffects = { maintenance: "ensure_alarm" };
+
 /** Post-commit effects of one Member joining, leaving, being added to, or removed from a Channel. */
 function channelMembershipEffects(
   channelId: string,
@@ -486,6 +541,7 @@ function channelMembershipEffects(
       },
       { kind: "channel-members.updated", channelId },
     ],
+    maintenance: "ensure_alarm",
   };
 }
 
@@ -595,6 +651,7 @@ export class Workspace extends DurableObject<Env> {
       try {
         this.migrate();
         this.recordR2DeleteGrace();
+        this.applyOperatorTwoFactorSetting();
         // An unfinished search index rebuild continues in the maintenance
         // alarm, so startup time does not depend on how much is left.
         if (!isSearchIndexRebuilding(this.ctx.storage.sql)) {
@@ -668,6 +725,12 @@ export class Workspace extends DurableObject<Env> {
         return;
       case "channel-content.updated":
         publishChannelContentEvent(this.ctx, effect.event);
+        return;
+      case "admin-reset.updated":
+        publishAdminResetUpdated(this.ctx, effect.userId, effect.reset);
+        return;
+      case "two-factor.updated":
+        publishTwoFactorUpdated(this.ctx, effect.userId);
         return;
       case "notification-preference.updated":
         publishNotificationPreferenceUpdated(
@@ -985,6 +1048,22 @@ export class Workspace extends DurableObject<Env> {
     this.ctx.storage.sql.exec("UPDATE r2_delete_grace SET seconds = ? WHERE seconds != ?", seconds, seconds);
   }
 
+  /**
+   * Turns off two-factor sign-in for the Member the operator named, once
+   * (ADR-0014). A Handle that matches nobody is logged as an error and does not
+   * keep the server from starting.
+   */
+  private applyOperatorTwoFactorSetting(): void {
+    const handle = resolveTurnOffTwoFactorHandle(this.env);
+    const result = this.ctx.storage.transactionSync(() =>
+      applyOperatorTurnOff(this.ctx.storage.sql, handle, Date.now()),
+    );
+    if (result.status !== "not_set" && !loggedOperatorTwoFactor) {
+      loggedOperatorTwoFactor = true;
+      logOperatorTwoFactor(result);
+    }
+  }
+
   /** Logs a warning while any live Message has no search index entry. */
   private warnAboutUnsearchableMessages(): void {
     const count = countUnsearchableMessages(this.ctx.storage.sql);
@@ -1027,6 +1106,24 @@ export class Workspace extends DurableObject<Env> {
     logSetupRequired({ setupUrl, setupToken });
   }
 
+  /**
+   * Whether setup is still required, and for a Member with a usable session
+   * everything the first screen needs, with the mark that tells their first
+   * WebSocket whether anything changed since.
+   */
+  async openConfab(
+    input: OpenConfabInput,
+  ): Promise<SetupStatus & { mark: string; opened: OpenConfabResult | null }> {
+    return this.runner.run(
+      (sql, nowMs) => ({
+        ...readSetupStatus(sql),
+        mark: recentChangesOf(this.ctx).mark(),
+        opened: openConfabInTransaction(sql, input, nowMs),
+      }),
+      ({ opened }) => (opened?.session.rolled === true ? { maintenance: "ensure_alarm" } : undefined),
+    );
+  }
+
   /** Reports whether first-run setup is still required. */
   async getSetupStatus(): Promise<SetupStatus> {
     return this.runner.run((sql) => readSetupStatus(sql));
@@ -1061,14 +1158,43 @@ export class Workspace extends DurableObject<Env> {
     );
   }
 
+  /** Where the acting Member is signed in. */
+  async listOwnSessions(input: SessionOwner): Promise<ListOwnSessionsResult> {
+    return this.runner.run((sql, nowMs) => listOwnSessionsInTransaction(sql, input, nowMs));
+  }
+
   /**
-   * Validates a session token hash, rolls the 30-day expiry forward only when
+   * Ends one of the acting Member's sessions and closes its WebSockets. Its
+   * push subscription belongs to the session and stops with it.
+   */
+  async endOwnSession(input: EndOwnSessionInput): Promise<EndOwnSessionResult> {
+    return this.runner.run(
+      (sql, nowMs) =>
+        endOwnSessionInTransaction(sql, input, resolveRateLimit(this.env, "sessionEnd"), nowMs),
+      (result) =>
+        result.status === "unauthenticated"
+          ? undefined
+          : {
+              closeSockets:
+                result.status === "ended"
+                  ? [{ kind: "session", sessionId: input.targetSessionId }]
+                  : undefined,
+              maintenance: "ensure_alarm",
+            },
+    );
+  }
+
+  /**
+   * Validates a session token hash, rolls the expiry forward only when
    * due (scheduling maintenance alarm coverage on rolled sessions), and returns
    * the acting identity, session id, and roll flag, or null when unusable.
    */
-  async authenticateSession(input: { tokenHash: string }): Promise<AuthenticatedSession | null> {
+  async authenticateSession(input: {
+    tokenHash: string;
+    device: SessionDevice;
+  }): Promise<AuthenticatedSession | null> {
     return this.runner.run(
-      (sql, nowMs) => readAuthenticatedSession(sql, input.tokenHash, nowMs),
+      (sql, nowMs) => readAuthenticatedSession(sql, input.tokenHash, nowMs, input.device),
       (session) => (session !== null && session.rolled ? { maintenance: "ensure_alarm" } : undefined),
     );
   }
@@ -1090,7 +1216,8 @@ export class Workspace extends DurableObject<Env> {
    */
   async completeSignIn(input: CompleteSignInInput): Promise<CompleteSignInResult> {
     return this.runner.run(
-      (sql, nowMs) => completeSignInInTransaction(sql, input, nowMs),
+      (sql, nowMs) =>
+        completeSignInInTransaction(sql, input, resolveRateLimit(this.env, "twoFactorCode"), nowMs),
       (result) =>
         result.status === "created"
           ? {
@@ -1100,9 +1227,100 @@ export class Workspace extends DurableObject<Env> {
                 result.revokedSessionId !== null
                   ? [{ kind: "session", sessionId: result.revokedSessionId }]
                   : undefined,
+              publishRealtime: result.usedRecoveryCode
+                ? [{ kind: "two-factor.updated", userId: input.userId }]
+                : undefined,
               maintenance: "ensure_alarm",
             }
+          : PRUNE_RATE_LIMIT_BUCKETS,
+    );
+  }
+
+  /** Whether two-factor sign-in is on, and what the acting session should tell the Member. */
+  async readTwoFactorState(input: SessionOwner): Promise<TwoFactorState> {
+    return this.runner.run((sql, nowMs) => readTwoFactorStateInTransaction(sql, input, nowMs));
+  }
+
+  /** Counts one password guess and reads what the Worker needs to check it and a code. */
+  async beginTwoFactorChange(input: SessionOwner): Promise<BeginTwoFactorChangeResult> {
+    return this.runner.run(
+      (sql, nowMs) =>
+        beginTwoFactorChangeInTransaction(
+          sql,
+          { ...input, ...resolveRateLimit(this.env, "passwordChange") },
+          nowMs,
+        ),
+      () => PRUNE_RATE_LIMIT_BUCKETS,
+    );
+  }
+
+  /** Keeps a new authenticator key until a code from the same session confirms it. */
+  async startTwoFactor(
+    input: VerifiedPasswordInput & { secret: string },
+  ): Promise<StartTwoFactorResult> {
+    return this.runner.run((sql, nowMs) => startTwoFactorInTransaction(sql, input, nowMs));
+  }
+
+  /** Counts one try at confirming the new key and reads it. */
+  async beginTwoFactorConfirm(input: SessionOwner): Promise<BeginTwoFactorConfirmResult> {
+    return this.runner.run(
+      (sql, nowMs) =>
+        beginTwoFactorConfirmInTransaction(
+          sql,
+          input,
+          {
+            twoFactorCode: resolveRateLimit(this.env, "twoFactorCode"),
+            profileUpdate: resolveRateLimit(this.env, "profileUpdate"),
+          },
+          nowMs,
+        ),
+      () => PRUNE_RATE_LIMIT_BUCKETS,
+    );
+  }
+
+  /** Turns two-factor sign-in on and tells the Member's other devices. */
+  async confirmTwoFactor(input: ConfirmTwoFactorInput): Promise<ConfirmTwoFactorResult> {
+    return this.runner.run(
+      (sql, nowMs) => confirmTwoFactorInTransaction(sql, input, nowMs),
+      (result) =>
+        result.status === "turned_on"
+          ? { publishRealtime: [{ kind: "two-factor.updated", userId: input.userId }] }
           : undefined,
+    );
+  }
+
+  /** Turns two-factor sign-in off and tells the Member's other devices. */
+  async turnOffTwoFactor(
+    input: VerifiedPasswordInput & { proof: SecondStepProof | null },
+  ): Promise<TurnOffTwoFactorResult> {
+    return this.runner.run(
+      (sql, nowMs) =>
+        turnOffTwoFactorInTransaction(
+          sql,
+          input,
+          resolveRateLimit(this.env, "twoFactorCode"),
+          nowMs,
+        ),
+      (result) => ({
+        publishRealtime:
+          result.status === "turned_off"
+            ? [{ kind: "two-factor.updated", userId: input.userId }]
+            : undefined,
+        maintenance: "ensure_alarm",
+      }),
+    );
+  }
+
+  /** The acting session has shown its notices up to `lastSeenId`. */
+  async dismissTwoFactorNotices(
+    input: SessionOwner & { lastSeenId: number },
+  ): Promise<{ status: "dismissed" } | RateLimited> {
+    return this.runner.run(
+      (sql, nowMs) =>
+        this.limited(sql, "profileUpdate", input.userId, nowMs, () =>
+          dismissTwoFactorNoticesInTransaction(sql, input),
+        ),
+      () => PRUNE_RATE_LIMIT_BUCKETS,
     );
   }
 
@@ -1240,13 +1458,38 @@ export class Workspace extends DurableObject<Env> {
   }
 
   /**
+   * Counts one attempt against the Member's limit and runs `write` only if it is within it. Call it
+   * inside the write's transaction. It counts before the write looks anything up, so a refusal says
+   * nothing about what exists.
+   */
+  private limited<Result>(
+    sql: SqlStorage,
+    policy: MemberRateLimitPolicyName,
+    userId: string,
+    nowMs: number,
+    write: () => Result,
+  ): Result | RateLimited {
+    const { allowed, retryAfterSeconds } = consumeRateLimit(
+      sql,
+      { bucket: memberRateLimitBucket(policy, userId), ...resolveRateLimit(this.env, policy) },
+      nowMs,
+    );
+    return allowed ? write() : { status: "rate_limited", retryAfterSeconds };
+  }
+
+  /**
    * Removes an active User's custom Avatar so they fall back to generated
    * initials, broadcasts `user.updated` when an Avatar was removed, and
    * awaits cleanup of the removed R2 object key after commit.
    */
-  async removeUserAvatar(input: RemoveUserAvatarInput): Promise<RemoveUserAvatarResult> {
+  async removeUserAvatar(
+    input: RemoveUserAvatarInput,
+  ): Promise<RemoveUserAvatarResult | RateLimited> {
     return this.runner.run(
-      (sql, nowMs) => removeUserAvatarInTransaction(sql, input, nowMs),
+      (sql, nowMs) =>
+        this.limited(sql, "avatarUpload", input.userId, nowMs, () =>
+          removeUserAvatarInTransaction(sql, input, nowMs),
+        ),
       (result) =>
         result.status === "updated" && result.queuedCleanup
           ? {
@@ -1258,7 +1501,7 @@ export class Workspace extends DurableObject<Env> {
               ],
               maintenance: "run_maintenance",
             }
-          : undefined,
+          : PRUNE_RATE_LIMIT_BUCKETS,
     );
   }
 
@@ -1548,9 +1791,12 @@ export class Workspace extends DurableObject<Env> {
    */
   async setConversationNotificationPreference(
     input: SetConversationNotificationPreferenceInput,
-  ): Promise<SetConversationNotificationPreferenceResult> {
+  ): Promise<SetConversationNotificationPreferenceResult | RateLimited> {
     return this.runner.run(
-      (sql, nowMs) => setConversationNotificationPreferenceInTransaction(sql, input, nowMs),
+      (sql, nowMs) =>
+        this.limited(sql, "notificationPreference", input.actingUserId, nowMs, () =>
+          setConversationNotificationPreferenceInTransaction(sql, input, nowMs),
+        ),
       (result) =>
         result.status === "ok"
           ? {
@@ -1562,8 +1808,9 @@ export class Workspace extends DurableObject<Env> {
                   level: result.level,
                 },
               ],
+              maintenance: "ensure_alarm",
             }
-          : undefined,
+          : PRUNE_RATE_LIMIT_BUCKETS,
     );
   }
 
@@ -1583,9 +1830,14 @@ export class Workspace extends DurableObject<Env> {
    * still reports the current state. Only the requesting Member's position can
    * change.
    */
-  async markConversationRead(input: MarkConversationReadInput): Promise<MarkConversationReadResult> {
+  async markConversationRead(
+    input: MarkConversationReadInput,
+  ): Promise<MarkConversationReadResult | RateLimited> {
     return this.runner.run(
-      (sql, nowMs) => markConversationReadInTransaction(sql, input, nowMs),
+      (sql, nowMs) =>
+        this.limited(sql, "readMark", input.actingUserId, nowMs, () =>
+          markConversationReadInTransaction(sql, input, nowMs),
+        ),
       (result) =>
         result.status === "ok"
           ? {
@@ -1601,8 +1853,9 @@ export class Workspace extends DurableObject<Env> {
                   },
                 },
               ],
+              maintenance: "ensure_alarm",
             }
-          : undefined,
+          : PRUNE_RATE_LIMIT_BUCKETS,
     );
   }
 
@@ -1612,9 +1865,12 @@ export class Workspace extends DurableObject<Env> {
    * read-only non-participant state without a write. Only the requesting
    * Member's position can change.
    */
-  async markThreadRead(input: MarkThreadReadInput): Promise<MarkThreadReadResult> {
+  async markThreadRead(input: MarkThreadReadInput): Promise<MarkThreadReadResult | RateLimited> {
     return this.runner.run(
-      (sql, nowMs) => markThreadReadInTransaction(sql, input, nowMs),
+      (sql, nowMs) =>
+        this.limited(sql, "readMark", input.actingUserId, nowMs, () =>
+          markThreadReadInTransaction(sql, input, nowMs),
+        ),
       (result) =>
         result.status === "ok" && result.threadState.participant
           ? {
@@ -1633,8 +1889,9 @@ export class Workspace extends DurableObject<Env> {
                   },
                 },
               ],
+              maintenance: "ensure_alarm",
             }
-          : undefined,
+          : PRUNE_RATE_LIMIT_BUCKETS,
     );
   }
 
@@ -1992,9 +2249,12 @@ export class Workspace extends DurableObject<Env> {
    * decrease everywhere; deleting a root keeps its Replies and Thread
    * readable. Message bodies are never logged.
    */
-  async deleteMessage(input: DeleteMessageInput): Promise<DeleteMessageResult> {
+  async deleteMessage(input: DeleteMessageInput): Promise<DeleteMessageResult | RateLimited> {
     return this.runner.run(
-      (sql, nowMs) => deleteMessageInTransaction(sql, input, nowMs),
+      (sql, nowMs) =>
+        this.limited(sql, "messageDelete", input.actingUserId, nowMs, () =>
+          deleteMessageInTransaction(sql, input, nowMs),
+        ),
       (result) =>
         result.status === "deleted"
           ? {
@@ -2014,7 +2274,7 @@ export class Workspace extends DurableObject<Env> {
               // retrying via the alarm if any delete fails.
               maintenance: "run_maintenance",
             }
-          : undefined,
+          : PRUNE_RATE_LIMIT_BUCKETS,
     );
   }
 
@@ -2157,13 +2417,16 @@ export class Workspace extends DurableObject<Env> {
    * private joins. A newly joined Member's sockets receive their updated
    * Conversation summary, and the Channel's members hear that its list changed.
    */
-  async joinChannel(input: JoinChannelInput): Promise<JoinChannelResult> {
+  async joinChannel(input: JoinChannelInput): Promise<JoinChannelResult | RateLimited> {
     return this.runner.run(
-      (sql, nowMs) => joinChannelInTransaction(sql, input, nowMs),
+      (sql, nowMs) =>
+        this.limited(sql, "channelMembership", input.actingUserId, nowMs, () =>
+          joinChannelInTransaction(sql, input, nowMs),
+        ),
       (result) =>
         result.status === "joined" && result.changed
           ? channelMembershipEffects(input.channelId, input.actingUserId)
-          : undefined,
+          : PRUNE_RATE_LIMIT_BUCKETS,
     );
   }
 
@@ -2172,13 +2435,16 @@ export class Workspace extends DurableObject<Env> {
    * leaves. A leaving Member's sockets receive a removal event so their sidebar
    * drops the Conversation, and the remaining members hear that its list changed.
    */
-  async leaveChannel(input: LeaveChannelInput): Promise<LeaveChannelResult> {
+  async leaveChannel(input: LeaveChannelInput): Promise<LeaveChannelResult | RateLimited> {
     return this.runner.run(
-      (sql) => leaveChannelInTransaction(sql, input),
+      (sql, nowMs) =>
+        this.limited(sql, "channelMembership", input.actingUserId, nowMs, () =>
+          leaveChannelInTransaction(sql, input),
+        ),
       (result) =>
         result.status === "left" && result.changed
           ? channelMembershipEffects(input.channelId, input.actingUserId)
-          : undefined,
+          : PRUNE_RATE_LIMIT_BUCKETS,
     );
   }
 
@@ -2193,13 +2459,18 @@ export class Workspace extends DurableObject<Env> {
    * the Channel appears in their sidebar live, and the Channel's members hear
    * that its list changed.
    */
-  async addChannelMember(input: AddChannelMemberInput): Promise<AddChannelMemberResult> {
+  async addChannelMember(
+    input: AddChannelMemberInput,
+  ): Promise<AddChannelMemberResult | RateLimited> {
     return this.runner.run(
-      (sql, nowMs) => addChannelMemberInTransaction(sql, input, nowMs),
+      (sql, nowMs) =>
+        this.limited(sql, "channelMembership", input.actingUserId, nowMs, () =>
+          addChannelMemberInTransaction(sql, input, nowMs),
+        ),
       (result) =>
         result.status === "added" && result.changed
           ? channelMembershipEffects(input.channelId, input.targetUserId)
-          : undefined,
+          : PRUNE_RATE_LIMIT_BUCKETS,
     );
   }
 
@@ -2209,13 +2480,18 @@ export class Workspace extends DurableObject<Env> {
    * Conversation and any open Channel view moves to its access-lost state. The
    * remaining members hear that the Channel's list changed.
    */
-  async removeChannelMember(input: RemoveChannelMemberInput): Promise<RemoveChannelMemberResult> {
+  async removeChannelMember(
+    input: RemoveChannelMemberInput,
+  ): Promise<RemoveChannelMemberResult | RateLimited> {
     return this.runner.run(
-      (sql) => removeChannelMemberInTransaction(sql, input),
+      (sql, nowMs) =>
+        this.limited(sql, "channelMembership", input.actingUserId, nowMs, () =>
+          removeChannelMemberInTransaction(sql, input),
+        ),
       (result) =>
         result.status === "removed" && result.removed
           ? channelMembershipEffects(input.channelId, input.targetUserId)
-          : undefined,
+          : PRUNE_RATE_LIMIT_BUCKETS,
     );
   }
 
@@ -2246,10 +2522,17 @@ export class Workspace extends DurableObject<Env> {
             : undefined,
         publishRealtime:
           result.status === "updated"
-            ? result.changedChannelIds.map((channelId) => ({
-                kind: "channel-members.updated",
-                channelId,
-              }))
+            ? [
+                ...result.changedChannelIds.map((channelId) => ({
+                  kind: "channel-members.updated" as const,
+                  channelId,
+                })),
+                ...result.endedResetUserIds.map((userId) => ({
+                  kind: "admin-reset.updated" as const,
+                  userId,
+                  reset: null,
+                })),
+              ]
             : undefined,
         maintenance: "ensure_alarm",
       }),
@@ -2268,11 +2551,53 @@ export class Workspace extends DurableObject<Env> {
    * Atomically re-checks Admin authority and the Admin's member-mutation
    * throttle, enforces that the target Member is active, revokes any older
    * pending reset link for that Member, and stores a new hashed reset link.
+   * The Member's own open tabs are told who made it.
    */
   async createPasswordReset(input: CreatePasswordResetInput): Promise<CreatePasswordResetResult> {
-    return this.runner.run(
-      (sql, nowMs) => createPasswordResetInTransaction(sql, input, nowMs),
-      () => ({ maintenance: "ensure_alarm" }),
+    return this.changeResetLinks(input.targetUserId, "created", (sql, nowMs) =>
+      createPasswordResetInTransaction(sql, input, nowMs),
+    );
+  }
+
+  /**
+   * Runs one change to a Member's reset links and, when it ends as `changed`,
+   * tells that Member's own open tabs which Admin-made link is pending now.
+   */
+  private async changeResetLinks<T extends { status: string }>(
+    userId: string,
+    changed: T["status"],
+    change: (sql: SqlStorage, nowMs: number) => T,
+  ): Promise<T> {
+    const { result } = await this.runner.run(
+      (sql, nowMs) => ({
+        result: change(sql, nowMs),
+        reset: readAdminResetNoticeInTransaction(sql, userId, nowMs),
+      }),
+      ({ result, reset }) => ({
+        publishRealtime:
+          result.status === changed ? [{ kind: "admin-reset.updated", userId, reset }] : undefined,
+        maintenance: "ensure_alarm",
+      }),
+    );
+    return result;
+  }
+
+  /** The pending reset link an Admin made for this Member, for their own warning. */
+  async readAdminResetNotice(userId: string): Promise<AdminResetNotice | null> {
+    return this.runner.run((sql, nowMs) => readAdminResetNoticeInTransaction(sql, userId, nowMs));
+  }
+
+  /** Cancels the pending reset link an Admin made for the acting Member, and clears their warning. */
+  async cancelOwnAdminReset(input: CancelOwnAdminResetInput): Promise<CancelOwnAdminResetResult> {
+    return this.changeResetLinks(input.userId, "cancelled", (sql, nowMs) =>
+      cancelOwnAdminResetInTransaction(sql, input, nowMs),
+    );
+  }
+
+  /** Atomically re-checks Admin authority and throttling, then cancels one pending reset link. */
+  async cancelPasswordReset(input: CancelPasswordResetInput): Promise<CancelPasswordResetResult> {
+    return this.changeResetLinks(input.targetUserId, "cancelled", (sql, nowMs) =>
+      cancelPasswordResetInTransaction(sql, input, nowMs),
     );
   }
 
@@ -2426,12 +2751,32 @@ export class Workspace extends DurableObject<Env> {
   }
 
   /** Registers the device a session receives push notifications on. */
-  async savePushSubscription(input: SavePushSubscriptionInput): Promise<void> {
-    await this.runner.run((sql, nowMs) => savePushSubscriptionInTransaction(sql, input, nowMs));
+  async savePushSubscription(
+    input: SavePushSubscriptionInput & { readonly actingUserId: string },
+  ): Promise<{ status: "ok" } | RateLimited> {
+    return this.runner.run<{ status: "ok" } | RateLimited>(
+      (sql, nowMs) =>
+        this.limited(sql, "pushSubscription", input.actingUserId, nowMs, () => {
+          savePushSubscriptionInTransaction(sql, input, nowMs);
+          return { status: "ok" };
+        }),
+      () => PRUNE_RATE_LIMIT_BUCKETS,
+    );
   }
 
-  async removePushSubscription(input: { sessionId: string }): Promise<void> {
-    await this.runner.run((sql) => removePushSubscriptionInTransaction(sql, input.sessionId));
+  /** Stops push notifications to a session's device. */
+  async removePushSubscription(input: {
+    readonly actingUserId: string;
+    readonly sessionId: string;
+  }): Promise<{ status: "ok" } | RateLimited> {
+    return this.runner.run<{ status: "ok" } | RateLimited>(
+      (sql, nowMs) =>
+        this.limited(sql, "pushSubscription", input.actingUserId, nowMs, () => {
+          removePushSubscriptionInTransaction(sql, input.sessionId);
+          return { status: "ok" };
+        }),
+      () => PRUNE_RATE_LIMIT_BUCKETS,
+    );
   }
 
   /** Drops devices whose push service answered that they no longer exist. */

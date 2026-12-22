@@ -20,6 +20,8 @@ const ALLOWED_WORKERD_RAW_KEYS = new Set([
   "expose",
   "volumes",
   "networks",
+  "mem_limit",
+  "pids_limit",
 ]);
 const ALLOWED_WORKERD_RENDERED_KEYS = new Set([
   ...ALLOWED_WORKERD_RAW_KEYS,
@@ -40,6 +42,10 @@ const ALLOWED_CADDY_RAW_KEYS = new Set([
   "ports",
   "volumes",
   "networks",
+  "user",
+  "sysctls",
+  "mem_limit",
+  "pids_limit",
 ]);
 const ALLOWED_CADDY_RENDERED_KEYS = new Set([
   ...ALLOWED_CADDY_RAW_KEYS,
@@ -63,7 +69,7 @@ const APPROVED_CADDY_PORT_BINDINGS = new Set(["80/tcp", "443/tcp", "443/udp"]);
 // this must admit every setting env/production.env.example documents;
 // test/unit/backup.test.ts fails when one is added there and not here.
 const APPROVED_RENDERED_CADDY_ENV_KEY_PATTERN =
-  /^(?:APP_URL|ENVIRONMENT|COMPOSE_FILE|TRUST_PROXY_CLIENT_IP|SESSION_COOKIE_SECURE|MAX_WEBSOCKETS_PER_USER|MAIL_FROM|PUSH_NOTIFICATIONS|PUSH_EXTRA_HOSTS|SMTP_(?:HOST|PORT|SECURITY|USERNAME|PASSWORD)|BACKUP_STATUS_TOKEN_SHA256|CONFAB_[A-Z0-9_]+|ATTACHMENT_[A-Z0-9_]+|AVATAR_[A-Z0-9_]+|[A-Z][A-Z0-9_]*_RATE_LIMIT_(?:MAX|WINDOW_SECONDS))$/;
+  /^(?:APP_URL|ENVIRONMENT|COMPOSE_FILE|TRUST_PROXY_CLIENT_IP|SESSION_COOKIE_SECURE|MAX_WEBSOCKETS_PER_USER|MAIL_FROM|PUSH_NOTIFICATIONS|PUSH_EXTRA_HOSTS|SMTP_(?:HOST|PORT|SECURITY|USERNAME|PASSWORD)|BACKUP_STATUS_TOKEN_SHA256|TURN_OFF_TWO_FACTOR_FOR|CONFAB_[A-Z0-9_]+|ATTACHMENT_[A-Z0-9_]+|AVATAR_[A-Z0-9_]+|[A-Z][A-Z0-9_]*_RATE_LIMIT_(?:MAX|WINDOW_SECONDS))$/;
 const ALLOWED_RESTART_POLICIES = new Set(["unless-stopped", "always", "on-failure", "no"]);
 const PINNED_CADDY_IMAGE_PATTERN =
   /^caddy:[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9._-]+)?(?:@sha256:[0-9a-f]{64})?$/;
@@ -86,14 +92,25 @@ const CADDY_RAW_ENV_VALUE_PATTERNS = new Map([
 const APPROVED_RAW_CADDYFILE_SOURCES = new Set(["./docker/Caddyfile", "docker/Caddyfile"]);
 // Every named volume belongs to one service at one target, so Caddy can never
 // mount workerd's database and attachment store (or workerd Caddy's state).
-const NAMED_VOLUME_MOUNTS = Object.freeze({
-  workerd: new Map([["/data", "data"]]),
-  caddy: new Map([
-    ["/data", "caddy-data"],
-    ["/config", "caddy-config"],
-  ]),
+const WORKERD_VOLUME_MOUNTS = new Map([["/data", "data"]]);
+const CADDY_VOLUME_MOUNTS = new Map([
+  ["/data", "proxy-data"],
+  ["/config", "proxy-config"],
+]);
+// Where Caddy kept its state while it ran as root (hasContainerLimits).
+const OLDER_CADDY_VOLUME_MOUNTS = new Map([
+  ["/data", "caddy-data"],
+  ["/config", "caddy-config"],
+]);
+const CADDY_USER = "65533:65533";
+const UNPRIVILEGED_PORT_SYSCTL = "net.ipv4.ip_unprivileged_port_start";
+const MAX_PIDS_LIMIT = 1024;
+// The setting an operator changes each memory limit with. In the raw file the
+// limit is that interpolation, with a default that is not 0 (no limit).
+const RAW_MEMORY_LIMIT_PATTERNS = Object.freeze({
+  workerd: /^\$\{CONFAB_WORKERD_MEMORY:-[1-9]\d*[mg]\}$/,
+  caddy: /^\$\{CONFAB_CADDY_MEMORY:-[1-9]\d*[mg]\}$/,
 });
-const ALLOWED_TOP_LEVEL_VOLUMES = new Set(["data", "caddy-data", "caddy-config"]);
 
 function isPlainObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -673,9 +690,9 @@ function longVolumeEntryHasApprovedOptions(entry) {
   );
 }
 
-/** True when `vol` is the one named volume NAMED_VOLUME_MOUNTS gives this service at this target. */
-function isOwnNamedVolume(serviceName, vol, problems) {
-  const expected = NAMED_VOLUME_MOUNTS[serviceName].get(vol.target);
+/** True when `vol` is the one named volume `mounts` gives this service at this target. */
+function isOwnNamedVolume(serviceName, vol, mounts, problems) {
+  const expected = mounts.get(vol.target);
   if (vol.type !== "volume" || vol.source !== expected) {
     problems.push(
       `services.${serviceName} ${vol.target} mount must be the named volume ${JSON.stringify(expected)}; found ${vol.type} ${JSON.stringify(vol.source)}.`,
@@ -810,6 +827,55 @@ function validateComposeServiceCommon(serviceName, service, allowedKeys, mode, p
     }
   }
   return true;
+}
+
+/**
+ * True unless the configuration has none of the settings of rule S14 that
+ * compose.yaml gained together: Caddy's own account, volumes and sysctl, and
+ * both containers' limits. A snapshot from before them has none and still
+ * restores. One that has any must have all, so no single one can be dropped.
+ */
+export function hasContainerLimits(compose) {
+  const { workerd, caddy } = compose.services;
+  return (
+    [workerd, caddy].some((service) =>
+      ["mem_limit", "pids_limit", "sysctls"].some((key) => isPlainObject(service) && service[key] !== undefined),
+    ) ||
+    (isPlainObject(caddy) && caddy.user !== undefined) ||
+    [...CADDY_VOLUME_MOUNTS.values()].some((name) => isPlainObject(compose.volumes) && Object.hasOwn(compose.volumes, name))
+  );
+}
+
+function validateContainerLimits(serviceName, service, mode, problems) {
+  const pids = service.pids_limit;
+  if (!Number.isInteger(pids) || pids < 1 || pids > MAX_PIDS_LIMIT) {
+    problems.push(`services.${serviceName}.pids_limit must be a whole number from 1 to ${MAX_PIDS_LIMIT}; found ${JSON.stringify(pids)}.`);
+  }
+  const setting = `CONFAB_${serviceName.toUpperCase()}_MEMORY`;
+  // Compose renders bytes, and drops a limit of 0.
+  const pattern = mode === "raw" ? RAW_MEMORY_LIMIT_PATTERNS[serviceName] : /^[1-9]\d*$/;
+  if (!pattern.test(String(service.mem_limit))) {
+    problems.push(
+      `services.${serviceName} must have a memory limit, set with ${setting} (a number with m or g, never 0); found ${JSON.stringify(service.mem_limit)}.`,
+    );
+  }
+}
+
+/** Caddy as compose.yaml runs it now: no root, no capability, and the one sysctl that lets it bind 80 and 443. */
+function validateUnprivilegedCaddy(caddy, problems) {
+  if (caddy.user !== CADDY_USER) {
+    problems.push(`services.caddy.user must be ${JSON.stringify(CADDY_USER)}; found ${JSON.stringify(caddy.user)}.`);
+  }
+  if (caddy.cap_add !== undefined) {
+    problems.push(`services.caddy.cap_add must be absent; found ${JSON.stringify(caddy.cap_add)}.`);
+  }
+  const sysctls = isPlainObject(caddy.sysctls) ? Object.entries(caddy.sysctls) : [];
+  if (sysctls.length !== 1 || sysctls[0][0] !== UNPRIVILEGED_PORT_SYSCTL || String(sysctls[0][1]) !== "0") {
+    problems.push(`services.caddy.sysctls must set only ${UNPRIVILEGED_PORT_SYSCTL} to 0; found ${JSON.stringify(caddy.sysctls)}.`);
+  }
+  if (typeof caddy.image === "string" && !caddy.image.includes("@sha256:")) {
+    problems.push(`services.caddy.image must be pinned by digest; found ${JSON.stringify(caddy.image)}.`);
+  }
 }
 
 function validateRenderedCaddyEnvironment(environment, problems) {
@@ -1200,6 +1266,22 @@ export function validateComposeConfig(compose, options = {}) {
     );
   }
 
+  const limited = hasContainerLimits(compose);
+  const caddyVolumeMounts = limited ? CADDY_VOLUME_MOUNTS : OLDER_CADDY_VOLUME_MOUNTS;
+  if (limited) {
+    for (const name of EXPECTED_COMPOSE_SERVICES) {
+      if (isPlainObject(services[name])) {
+        validateContainerLimits(name, services[name], mode, problems);
+      }
+    }
+    if (isPlainObject(services.workerd) && services.workerd.sysctls !== undefined) {
+      problems.push("services.workerd must not set sysctls.");
+    }
+    if (isPlainObject(services.caddy)) {
+      validateUnprivilegedCaddy(services.caddy, problems);
+    }
+  }
+
   // ---- Validate workerd service ----
   const allowedWorkerdKeys = mode === "rendered" ? ALLOWED_WORKERD_RENDERED_KEYS : ALLOWED_WORKERD_RAW_KEYS;
   if (
@@ -1281,7 +1363,7 @@ export function validateComposeConfig(compose, options = {}) {
           continue;
         }
         if (vol.target === "/data") {
-          if (isOwnNamedVolume("workerd", vol, problems)) {
+          if (isOwnNamedVolume("workerd", vol, WORKERD_VOLUME_MOUNTS, problems)) {
             hasDataVolume = true;
           }
         } else if (vol.target === "/etc/confab/production.env") {
@@ -1375,8 +1457,8 @@ export function validateComposeConfig(compose, options = {}) {
           } else {
             hasCaddyfile = true;
           }
-        } else if (NAMED_VOLUME_MOUNTS.caddy.has(vol.target)) {
-          isOwnNamedVolume("caddy", vol, problems);
+        } else if (caddyVolumeMounts.has(vol.target)) {
+          isOwnNamedVolume("caddy", vol, caddyVolumeMounts, problems);
         } else {
           problems.push(
             `services.caddy has unapproved volume mount target ${JSON.stringify(vol.target)} (source ${JSON.stringify(vol.source)}).`,
@@ -1444,7 +1526,7 @@ export function validateComposeConfig(compose, options = {}) {
       problems.push("Compose volumes must be an object when present.");
     } else {
       for (const [volName, volDef] of Object.entries(compose.volumes)) {
-        if (!ALLOWED_TOP_LEVEL_VOLUMES.has(volName)) {
+        if (![...WORKERD_VOLUME_MOUNTS.values(), ...caddyVolumeMounts.values()].includes(volName)) {
           problems.push(`volumes.${volName} is not in the allowed Compose volumes set.`);
           continue;
         }

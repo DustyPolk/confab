@@ -405,6 +405,115 @@
   color: var(--ok);
 }
 
+/* Two-factor sign-in, below the password form */
+
+.two-factor {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 14px;
+  margin-top: 24px;
+  padding-top: 20px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.two-factor p {
+  margin: 0;
+}
+
+.two-factor h3:focus {
+  outline: none;
+}
+
+.two-factor-open-app {
+  align-self: flex-start;
+}
+
+/* Scanners need dark on light, whatever the theme. */
+.two-factor-qr {
+  width: min(240px, 100%);
+  border-radius: 8px;
+  background: #fff;
+  fill: #000;
+}
+
+.two-factor-key {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.two-factor code {
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.two-factor-codes {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* Profile Devices tab */
+
+.profile-devices-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+}
+
+.signed-in-devices-heading:focus {
+  outline: none;
+}
+
+.signed-in-devices {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.signed-in-device {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: 14px 0;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.signed-in-device .button {
+  flex: none;
+}
+
+.signed-in-device-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.signed-in-device-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  font-weight: var(--weight-medium);
+  color: var(--text-strong);
+}
+
+.signed-in-device-time {
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+
 /* Profile Notifications tab */
 
 .profile-notifications-panel {
@@ -588,6 +697,7 @@
   }
 
   .profile-tabs {
+    gap: 12px;
     padding: var(--space-3) 18px 0;
   }
 
@@ -612,6 +722,17 @@
 
   .profile-avatar-actions {
     max-width: 200px;
+  }
+}
+
+/* Four tabs on the narrowest phones */
+@media (max-width: 359px) {
+  .profile-tabs {
+    gap: 6px;
+  }
+
+  .profile-tab {
+    font-size: var(--text-sm);
   }
 }
 
@@ -1395,4 +1516,19 @@
   .new-dm-picker {
     padding: var(--space-4);
   }
+}
+
+.field .checkbox-field {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+}
+
+.field .checkbox-field input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+  cursor: pointer;
 }

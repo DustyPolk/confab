@@ -4,9 +4,9 @@
  * recorded, and setup is closed permanently once the singleton Workspace row
  * exists.
  */
-import { computeSessionExpiry } from "../auth/session";
+import type { SessionDevice } from "../auth/device";
 import { constantTimeEqualStrings } from "../security/tokens";
-import type { SessionIdentity } from "./auth";
+import { insertSession, type SessionIdentity } from "./auth";
 import { ensureConversationReadPosition } from "./read-state";
 import { consumeRateLimit, setupRateLimitBucket } from "./rate-limit";
 
@@ -136,6 +136,8 @@ export interface CompleteSetupInput {
   sessionId: string;
   /** SHA-256 hash of the raw session token; the raw token is only set in the response cookie. */
   sessionTokenHash: string;
+  /** Browser and system names for the Member's list of signed-in devices. */
+  device: SessionDevice;
   /** Conversation ID of the fixed #general Channel (a Channel's ID is its Conversation ID). */
   generalConversationId: string;
 }
@@ -184,7 +186,6 @@ export function completeSetup(
   }
 
   const now = new Date(nowMs).toISOString();
-  const expiresAt = computeSessionExpiry(nowMs);
 
   sql.exec(
     "INSERT INTO workspace (singleton, id, name, created_at, updated_at) VALUES (1, ?, ?, ?, ?)",
@@ -231,15 +232,16 @@ export function completeSetup(
   );
   // The first Admin starts with no Unread in #general.
   ensureConversationReadPosition(sql, input.generalConversationId, input.userId, nowMs);
-  sql.exec(
-    `INSERT INTO sessions (id, user_id, token_hash, created_at, last_used_at, expires_at, revoked_at)
-     VALUES (?, ?, ?, ?, ?, ?, NULL)`,
-    input.sessionId,
-    input.userId,
-    input.sessionTokenHash,
-    now,
-    now,
-    expiresAt,
+  insertSession(
+    sql,
+    {
+      sessionId: input.sessionId,
+      userId: input.userId,
+      tokenHash: input.sessionTokenHash,
+      device: input.device,
+      keepsDeviceCopy: true,
+    },
+    nowMs,
   );
   sql.exec(
     "UPDATE setup_state SET token_hash = NULL, completed_at = ?, updated_at = ? WHERE singleton = 1",

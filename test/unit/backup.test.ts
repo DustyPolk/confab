@@ -1279,10 +1279,10 @@ describe("in-memory Compose validation", () => {
 
     it("refuses the same in the raw compose.yaml a restore writes", () => {
       const cases: Array<[string, string]> = [
-        ["caddy short syntax data:/data", repoComposeYaml.replace("      - caddy-data:/data\n", "      - data:/data\n")],
-        ["caddy short syntax data:/config", repoComposeYaml.replace("      - caddy-config:/config\n", "      - data:/config\n")],
-        ["workerd long syntax caddy-data", repoComposeYaml.replace("        source: data\n", "        source: caddy-data\n")],
-        ["caddy-data named as workerd's volume", repoComposeYaml.replace("  caddy-data:\n", "  caddy-data:\n    name: confab_data\n")],
+        ["caddy short syntax data:/data", repoComposeYaml.replace("      - proxy-data:/data\n", "      - data:/data\n")],
+        ["caddy short syntax data:/config", repoComposeYaml.replace("      - proxy-config:/config\n", "      - data:/config\n")],
+        ["workerd long syntax proxy-data", repoComposeYaml.replace("        source: data\n", "        source: proxy-data\n")],
+        ["proxy-data named as workerd's volume", repoComposeYaml.replace("  proxy-data:\n", "  proxy-data:\n    name: confab_data\n")],
       ];
       for (const [label, yaml] of cases) {
         expect(yaml, label).not.toBe(repoComposeYaml);
@@ -1573,14 +1573,14 @@ describe("in-memory Compose validation", () => {
     expect(validateComposeYaml(withMultiDoc).ok).toBe(false);
 
     const withDuplicateKey = repoComposeYaml.replace(
-      "    image: caddy:2.11.9",
-      "    image: caddy:2.11.9\n    image: evil:1.0.0",
+      `    image: ${PINNED_IMAGES.caddy}`,
+      `    image: ${PINNED_IMAGES.caddy}\n    image: evil:1.0.0`,
     );
     expect(validateComposeYaml(withDuplicateKey).ok).toBe(false);
 
     const withCaddyBuild = repoComposeYaml.replace(
-      "    image: caddy:2.11.9",
-      "    build:\n      context: .\n      dockerfile: docker/evil.Dockerfile\n    image: caddy:2.11.9",
+      `    image: ${PINNED_IMAGES.caddy}`,
+      `    build:\n      context: .\n      dockerfile: docker/evil.Dockerfile\n    image: ${PINNED_IMAGES.caddy}`,
     );
     const caddyBuildResult = validateComposeYaml(withCaddyBuild);
     expect(caddyBuildResult.ok).toBe(false);
@@ -1650,8 +1650,8 @@ describe("in-memory Compose validation", () => {
     expect(workerdSecResult.problems.join(" ")).toMatch(/services\.workerd\.security_opt/i);
 
     const withoutCaddySecurityOpt = repoComposeYaml.replace(
-      "    cap_add:\n      - NET_BIND_SERVICE\n    security_opt:\n      - no-new-privileges:true\n",
-      "    cap_add:\n      - NET_BIND_SERVICE\n",
+      "      net.ipv4.ip_unprivileged_port_start: 0\n    security_opt:\n      - no-new-privileges:true\n",
+      "      net.ipv4.ip_unprivileged_port_start: 0\n",
     );
     const caddySecResult = validateComposeYaml(withoutCaddySecurityOpt);
     expect(caddySecResult.ok).toBe(false);

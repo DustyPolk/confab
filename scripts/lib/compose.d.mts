@@ -24,6 +24,8 @@ export interface ComposeYamlValidationResult extends ComposeValidationResult {
 }
 
 export function parseComposeYaml(text: string): Record<string, unknown>;
+/** False for a compose.yaml from before the containers had limits and Caddy ran without root. */
+export function hasContainerLimits(compose: unknown): boolean;
 export function validateComposeConfig(
   compose: unknown,
   options?: ComposeValidationOptions,

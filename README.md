@@ -258,6 +258,7 @@ src/
                            sql-batch, threads, workspace)
   web/                     Self-contained React + Vite SPA
     App.tsx, AppShell.tsx  Top-level router, navigation shell, sidebar badges, Quick Switcher
+    opened-conversations.ts  The Conversations this tab keeps in memory
     conversation-sync.ts   Anchored-window Conversation/Thread sync engine, Jump to latest, retry
     sidebar-sync.ts        Sidebar store with Notification preference folding & alertUnreadCount
     presence-store.ts, user-identity-store.ts, browser-alerts.ts, browser-alerts-dom.ts
@@ -283,7 +284,7 @@ docs/                      Deployment runbook, V1 feature reference, test invent
 - **Authentication & interval-rolled sessions:** PBKDF2-HMAC-SHA-256 (`600,000` iterations,
   16-byte random salt, 32-byte key) with dummy verification on unknown emails; 256-bit random
   setup, session, Invite, and password-reset tokens stored as SHA-256 hashes only;
-  `HttpOnly; SameSite=Lax` 30-day session cookies (`Secure` in production/HTTPS) whose server-side
+  `HttpOnly; SameSite=Lax` session cookies that last 30 days without use and at most 90 days (`Secure` in production/HTTPS) whose server-side
   `last_used_at`/`expires_at` roll forward at most once per hour (`SESSION_ROLL_INTERVAL_MS`),
   avoiding SQLite write churn on every read; single-pass `/ws` upgrade authentication + quota/rate
   checks in one DO transaction; password changes rotate the current session cookie while revoking
@@ -349,6 +350,8 @@ the logs name the setting, because sending nothing silently would be worse.
 | `SIGN_IN_IP_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `50` / `900` | Sign-in attempts per client IP (not cleared on success). |
 | `SIGN_IN_EMAIL_GLOBAL_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `100` / `900` | High-threshold global per-email sign-in circuit breaker (not cleared on success). |
 | `PASSWORD_CHANGE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Password-change attempts per User (cleared on success). |
+| `TWO_FACTOR_CODE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `3600` | Wrong authenticator-app codes per User, from all IPs together (cleared on success). |
+| `TURN_OFF_TWO_FACTOR_FOR` | No | none | Handle of a Member who lost their authenticator app and recovery codes. Turns off their two-factor sign-in at the next start, once; see [docs/deployment.md](docs/deployment.md#turning-off-someones-two-factor-sign-in). |
 | `INVITE_INSPECT_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Invite inspection attempts per client IP. |
 | `INVITE_ACCEPT_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Invite acceptance attempts per client IP. |
 | `ADMIN_INVITE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Admin Invite create/revoke attempts per Admin (`resetOnSuccess: false`). |
@@ -359,17 +362,19 @@ the logs name the setting, because sending nothing silently would be worse.
 | `PASSWORD_RESET_REQUEST_GLOBAL_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `30` / `3600` | Reset mails for the whole Workspace (only active Members count). |
 | `PASSWORD_RESET_INSPECT_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Password-reset inspection attempts per client IP. |
 | `PASSWORD_RESET_ACCEPT_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Password-reset acceptance attempts per client IP. |
-| `ADMIN_MEMBER_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Admin Member update & reset-link creation attempts per Admin (`resetOnSuccess: false`). |
+| `ADMIN_MEMBER_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Admin Member update and reset-link creation and cancellation attempts per Admin (`resetOnSuccess: false`). |
 | `ADMIN_WORKSPACE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Admin Workspace rename attempts per Admin (`resetOnSuccess: false`). |
 | `CHANNEL_CREATE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Channel creation attempts per Member (`resetOnSuccess: false`). |
 | `ATTACHMENT_UPLOAD_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `900` | Attachment upload attempts per Member. |
-| `AVATAR_UPLOAD_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `900` | User Avatar upload attempts per Member. |
+| `AVATAR_UPLOAD_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `900` | User Avatar upload and removal attempts per Member. |
 | `AVATAR_PENDING_TTL_SECONDS` | No | `900` | Pending Avatar upload reservation lifetime before alarm expiry (15 minutes). |
 | `AVATAR_PENDING_MAX_COUNT` | No | `2` | Per-Member cap on concurrent in-flight pending Avatar reservations. |
 | `MESSAGE_SEND_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `120` / `60` | Message and Thread Reply creation attempts per Member. |
 | `MESSAGE_EDIT_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `60` | Message editing attempts per Member. |
 | `REACTION_TOGGLE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `120` / `60` | Reaction add/remove attempts per Member (hard 50-distinct-emoji cap per Message). |
-| `PROFILE_UPDATE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `20` / `900` | Display name update attempts per Member. |
+| `PROFILE_UPDATE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `20` / `900` | Profile change attempts per Member, such as a new Display name. |
+| `SESSION_END_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `900` | Devices a Member signs out from "Where you're signed in". |
+| `ADMIN_RESET_CANCEL_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `20` / `900` | Attempts per Member to cancel a reset link that an Admin made for them. |
 | `REALTIME_UPGRADE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `60` | `/ws` WebSocket upgrade attempts per authenticated User. |
 | `REALTIME_UPGRADE_IP_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `60` | Unauthenticated `/ws` WebSocket upgrade attempts per client IP. |
 | `SEARCH_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `60` | Full-text Message search queries per Member (`GET /api/search`). |
@@ -378,6 +383,11 @@ the logs name the setting, because sending nothing silently would be worse.
 | `PROJECT_WRITE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `120` / `60` | Project and Task create, change, and delete attempts per Member. |
 | `WHITEBOARD_WRITE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `300` / `60` | Whiteboard changes per Member. An open Whiteboard saves about twice a second while someone draws. |
 | `NOTE_WRITE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `300` / `60` | Note changes per Member. An open Note saves about twice a second while someone types. |
+| `CHANNEL_MEMBERSHIP_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `60` | Channel joins, leaves, and adding or removing a member, together, per Member. |
+| `READ_MARK_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `1200` / `60` | Conversation and Thread read marks per Member, across their devices. The app marks as read by itself, so keep this high. |
+| `NOTIFICATION_PREFERENCE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `60` | Conversation Notification preference changes per Member. |
+| `MESSAGE_DELETE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `60` | Message deletion attempts per Member. |
+| `PUSH_SUBSCRIPTION_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `60` | Turning push on or off for a device, per Member. A device with push on registers again on each page load. |
 | `ATTACHMENT_PENDING_TTL_SECONDS` | No | `86400` | Unclaimed pending Attachment lifetime before alarm expiry. |
 | `ATTACHMENT_CLEANUP_SWEEP_SECONDS` | No | `60` | Workspace DO maintenance alarm cadence (Attachments, Avatars, sessions, rate limits). |
 | `ATTACHMENT_R2_DELETE_GRACE_SECONDS` | No | `21600` | Time a deleted file's bytes stay in `r2/` after its last reference is removed (6 hours; at most 604800, 7 days). Those bytes count toward the storage quota until deleted. Keep the default. |

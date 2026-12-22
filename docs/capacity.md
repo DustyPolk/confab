@@ -12,7 +12,7 @@ Up to 4,000 Members after the change, no request failed and no realtime frame wa
 
 The limiter is still the Workspace Durable Object's single JavaScript thread. It now spends its time on events whose audience is every Member: messages, replies, and reactions in #general, and presence. Each one checks and sends to every connected socket, and the number of those events grows with the number of Members, so that part of the work still grows with the square of the Member count. The [limiter section](#what-saturates) gives the evidence.
 
-Memory is the second constraint. `workerd` holds 437 to 508 KiB of resident memory per open WebSocket with permessage-deflate negotiated, which every browser offers. At 1,750 Members the process used about 955 MiB.
+Memory is the second constraint. `workerd` holds 437 to 508 KiB of resident memory per open WebSocket with permessage-deflate negotiated, which every browser offers. At 1,750 Members the process used about 955 MiB. `compose.yaml` limits `workerd` to 2 GiB, which leaves room for the 1,134 MiB used at 2,000 Members; `CONFAB_WORKERD_MEMORY` changes it.
 
 A restart is the worst moment. All clients reconnect at once, and reconnecting 1,750 sockets took about 25 seconds, and 2,250 sockets about 43 seconds. Audience-scoped fanout did not change this. The [reconnect storm section](#reconnect-storm) has the numbers and the reason.
 

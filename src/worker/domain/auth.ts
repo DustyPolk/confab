@@ -5,11 +5,11 @@
  */
 import type { ChannelVisibility, MembershipStatus, Role } from "../../shared/api";
 import {
-  computeSessionExpiry,
   isSessionActive,
   rollSession,
   shouldRollSession,
 } from "../auth/session";
+import type { SessionDevice } from "../auth/device";
 import type { RateLimitConfig } from "../config";
 import {
   consumeRateLimit,
@@ -25,6 +25,13 @@ import {
 } from "./rate-limit";
 import { queryInBatches } from "./sql-batch";
 import type { DomainSqlStorage } from "./sql-storage";
+import {
+  addTwoFactorNotice,
+  moveTwoFactorNotices,
+  passSecondStep,
+  readTwoFactorSecret,
+  type SecondStepProof,
+} from "./two-factor";
 
 export interface SessionIdentity {
   user: {
@@ -59,6 +66,10 @@ export interface SessionIdentity {
 export interface AuthenticatedSession {
   identity: SessionIdentity;
   sessionId: string;
+  /** When the session began, which bounds how long its cookie may last. */
+  sessionCreatedAt: string;
+  /** False when the Member chose at sign-in that nothing is kept on the device. */
+  keepsDeviceCopy: boolean;
   /** Whether this authentication check rolled `last_used_at` and `expires_at` forward. */
   rolled: boolean;
 }
@@ -203,7 +214,9 @@ export function readUserIdentity(sql: DomainSqlStorage, userId: string): Session
 
 interface ActiveSessionRecord {
   readonly sessionId: string;
+  readonly createdAt: string;
   readonly lastUsedAt: string;
+  readonly keepsDeviceCopy: boolean;
   readonly identity: SessionIdentity;
 }
 
@@ -221,11 +234,13 @@ function readActiveSession(
     .exec<{
       session_id: string;
       user_id: string;
+      created_at: string;
       last_used_at: string;
       expires_at: string;
       revoked_at: string | null;
+      keeps_device_copy: number;
     }>(
-      "SELECT id AS session_id, user_id, last_used_at, expires_at, revoked_at FROM sessions WHERE token_hash = ?",
+      "SELECT id AS session_id, user_id, created_at, last_used_at, expires_at, revoked_at, keeps_device_copy FROM sessions WHERE token_hash = ?",
       tokenHash,
     )
     .toArray();
@@ -242,28 +257,38 @@ function readActiveSession(
   }
   return {
     sessionId: session.session_id,
+    createdAt: session.created_at,
     lastUsedAt: session.last_used_at,
+    keepsDeviceCopy: session.keeps_device_copy === 1,
     identity,
   };
 }
 
 /**
- * Rolls a validated session's `last_used_at` and 30-day `expires_at` forward
- * only when at least `SESSION_ROLL_INTERVAL_MS` has elapsed (or `last_used_at`
- * is unparseable). Returns whether SQLite was updated.
+ * Rolls a validated session's `last_used_at` and `expires_at` forward, never
+ * past 90 days after sign-in, only when at least `SESSION_ROLL_INTERVAL_MS` has
+ * elapsed (or `last_used_at` is unparseable). A session from before devices
+ * were recorded takes the names of the one using it. Returns whether SQLite
+ * was updated.
  */
 function rollSessionRecordIfDue(
   sql: DomainSqlStorage,
   session: ActiveSessionRecord,
   nowMs: number,
+  device: SessionDevice | undefined,
 ): boolean {
   const rolled = shouldRollSession(session.lastUsedAt, nowMs);
   if (rolled) {
-    const nextTiming = rollSession(nowMs);
+    const nextTiming = rollSession(session.createdAt, nowMs);
     sql.exec(
-      "UPDATE sessions SET last_used_at = ?, expires_at = ? WHERE id = ?",
+      `UPDATE sessions
+          SET last_used_at = ?, expires_at = ?,
+              browser = COALESCE(browser, ?), system = COALESCE(system, ?)
+        WHERE id = ?`,
       nextTiming.lastUsedAt,
       nextTiming.expiresAt,
+      device?.browser ?? null,
+      device?.system ?? null,
       session.sessionId,
     );
   }
@@ -272,7 +297,7 @@ function rollSessionRecordIfDue(
 
 /**
  * Validates an opaque session token hash, checks the Membership is active,
- * rolls the session's 30-day expiry forward when at least
+ * rolls the session's expiry forward when at least
  * `SESSION_ROLL_INTERVAL_MS` has elapsed since `last_used_at` (or when
  * `last_used_at` is unparseable), and returns the acting identity, session id,
  * and whether rolling wrote to SQLite. Unrolled reads execute zero SQLite
@@ -282,17 +307,25 @@ export function authenticateSession(
   sql: DomainSqlStorage,
   tokenHash: string,
   nowMs: number = Date.now(),
+  device?: SessionDevice,
 ): AuthenticatedSession | null {
   const active = readActiveSession(sql, tokenHash, nowMs);
   if (active === null) {
     return null;
   }
-  const rolled = rollSessionRecordIfDue(sql, active, nowMs);
-  return { identity: active.identity, sessionId: active.sessionId, rolled };
+  const rolled = rollSessionRecordIfDue(sql, active, nowMs, device);
+  return {
+    identity: active.identity,
+    sessionId: active.sessionId,
+    sessionCreatedAt: active.createdAt,
+    keepsDeviceCopy: active.keepsDeviceCopy,
+    rolled,
+  };
 }
 
 export interface AuthenticateRealtimeUpgradeInput {
   readonly tokenHash: string;
+  readonly device?: SessionDevice;
   /** Canonical client IP key used to throttle unauthenticated upgrade handshakes. */
   readonly clientIp: string;
   readonly userMaxAttempts: number;
@@ -392,18 +425,58 @@ export function authenticateRealtimeUpgrade(
     return { status: "too_many_sockets", stateChanged: true };
   }
 
-  const rolled = rollSessionRecordIfDue(sql, active, nowMs);
+  const rolled = rollSessionRecordIfDue(sql, active, nowMs, input.device);
   return {
     status: "authenticated",
-    session: { identity: active.identity, sessionId: active.sessionId, rolled },
+    session: {
+      identity: active.identity,
+      sessionId: active.sessionId,
+      sessionCreatedAt: active.createdAt,
+      keepsDeviceCopy: active.keepsDeviceCopy,
+      rolled,
+    },
     stateChanged: true,
   };
+}
+
+export interface NewSessionRecord {
+  readonly sessionId: string;
+  readonly userId: string;
+  readonly tokenHash: string;
+  readonly device: SessionDevice;
+  /** Whether Messages may be kept on the device. Only the sign-in page offers to keep nothing. */
+  readonly keepsDeviceCopy: boolean;
+  /** When the Member signed in, for a session that goes on under a new token. Defaults to now. */
+  readonly signedInAt?: string;
+}
+
+/** Stores a session that is used first at `nowMs`. The only place a session row is created. */
+export function insertSession(sql: DomainSqlStorage, session: NewSessionRecord, nowMs: number): void {
+  const createdAt = session.signedInAt ?? new Date(nowMs).toISOString();
+  const { lastUsedAt, expiresAt } = rollSession(createdAt, nowMs);
+  sql.exec(
+    `INSERT INTO sessions
+       (id, user_id, token_hash, created_at, last_used_at, expires_at, revoked_at, browser, system,
+        keeps_device_copy)
+     VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)`,
+    session.sessionId,
+    session.userId,
+    session.tokenHash,
+    createdAt,
+    lastUsedAt,
+    expiresAt,
+    session.device.browser,
+    session.device.system,
+    session.keepsDeviceCopy ? 1 : 0,
+  );
 }
 
 export interface SignInCandidate {
   userId: string;
   passwordHash: string;
   membershipStatus: MembershipStatus;
+  /** The key to check an authenticator code against, or null while two-factor sign-in is off. */
+  twoFactorSecret: string | null;
 }
 
 export interface BeginSignInInput {
@@ -486,6 +559,7 @@ export function beginSignIn(
       userId: row.user_id,
       passwordHash: row.password_hash,
       membershipStatus: row.status === "active" ? "active" : "deactivated",
+      twoFactorSecret: readTwoFactorSecret(sql, row.user_id),
     },
   };
 }
@@ -504,6 +578,11 @@ export interface CompleteSignInInput {
    * is rotated out so a shared device does not keep an old session alive.
    */
   previousSessionTokenHash: string | null;
+  /** Browser and system names for the Member's list of signed-in devices. */
+  device: SessionDevice;
+  keepsDeviceCopy: boolean;
+  /** What the Worker found out about the code of the second step, or null without one. */
+  secondStep: SecondStepProof | null;
 }
 
 export type CompleteSignInResult =
@@ -512,18 +591,24 @@ export type CompleteSignInResult =
       identity: SessionIdentity;
       /** Session rotated out by presenting an existing cookie, or null. */
       revokedSessionId: string | null;
+      /** The Member's other sessions have something new to show. */
+      usedRecoveryCode: boolean;
     }
-  | { status: "invalid" };
+  | { status: "invalid" }
+  | { status: "two_factor_required" }
+  | { status: "two_factor_wrong_code" }
+  | { status: "rate_limited"; retryAfterSeconds: number };
 
 /**
  * Atomically re-checks that the User is still active with the verified
- * password hash, rotates out any previously presented session, creates a fresh
+ * password hash, uses up the second step when two-factor sign-in is on, rotates out any previously presented session, creates a fresh
  * server-side session, and clears the sign-in throttling window after the
  * successful credential check.
  */
 export function completeSignIn(
   sql: DomainSqlStorage,
   input: CompleteSignInInput,
+  twoFactorRateLimit: RateLimitConfig,
   nowMs: number = Date.now(),
 ): CompleteSignInResult {
   const rows = sql
@@ -543,6 +628,18 @@ export function completeSignIn(
   if (identity === null) {
     return { status: "invalid" };
   }
+  const second = passSecondStep(sql, input.userId, input.secondStep, twoFactorRateLimit, nowMs);
+  switch (second.status) {
+    case "missing":
+      return { status: "two_factor_required" };
+    case "wrong":
+      return { status: "two_factor_wrong_code" };
+    case "rate_limited":
+      return second;
+    case "not_on":
+    case "passed":
+      break;
+  }
 
   const now = new Date(nowMs).toISOString();
   let revokedSessionId: string | null = null;
@@ -560,16 +657,25 @@ export function completeSignIn(
       input.previousSessionTokenHash,
     );
   }
-  sql.exec(
-    `INSERT INTO sessions (id, user_id, token_hash, created_at, last_used_at, expires_at, revoked_at)
-     VALUES (?, ?, ?, ?, ?, ?, NULL)`,
-    input.sessionId,
-    input.userId,
-    input.sessionTokenHash,
-    now,
-    now,
-    computeSessionExpiry(nowMs),
+  insertSession(
+    sql,
+    {
+      sessionId: input.sessionId,
+      userId: input.userId,
+      tokenHash: input.sessionTokenHash,
+      device: input.device,
+      keepsDeviceCopy: input.keepsDeviceCopy,
+    },
+    nowMs,
   );
+  const usedRecoveryCode = second.status === "passed" && second.by === "recovery";
+  if (usedRecoveryCode) {
+    addTwoFactorNotice(
+      sql,
+      { userId: input.userId, kind: "recovery_code_used", sessionId: input.sessionId },
+      nowMs,
+    );
+  }
   // Successful sign-in resets only this `(clientIp, email)` targeted bucket
   // (driven by `RATE_LIMIT_POLICIES.signIn.resetOnSuccess`), never clearing
   // another IP's targeted bucket, another User's bucket, the IP-wide spraying
@@ -580,7 +686,7 @@ export function completeSignIn(
     signInRateLimitBucket(input.clientIp, identity.user.email),
   );
 
-  return { status: "created", identity, revokedSessionId };
+  return { status: "created", identity, revokedSessionId, usedRecoveryCode };
 }
 
 /**
@@ -850,10 +956,13 @@ export interface CompletePasswordChangeInput {
   newSessionId: string;
   /** SHA-256 hash of the newly minted 256-bit session token. */
   newSessionTokenHash: string;
+  /** Browser and system names for the Member's list of signed-in devices. */
+  device: SessionDevice;
 }
 
 export type CompletePasswordChangeResult =
-  | { status: "changed" }
+  /** `signedInAt` is when the Member signed in, which the renewed session keeps. */
+  | { status: "changed"; signedInAt: string }
   | { status: "invalid_current_password" }
   | { status: "unauthenticated" };
 
@@ -861,7 +970,8 @@ export type CompletePasswordChangeResult =
  * Atomically installs the new salted password hash, revokes every prior session
  * for the User (including the old current session) and every pending reset link
  * for them, inserts a freshly minted rotated session, and clears the
- * password-change throttling window.
+ * password-change throttling window. The rotated session keeps the sign-in time
+ * of the old one, so its 90 days go on, and what the Member chose for the device.
  */
 export function completePasswordChange(
   sql: DomainSqlStorage,
@@ -878,6 +988,12 @@ export function completePasswordChange(
   if (user === undefined || user.password_hash !== input.expectedPasswordHash) {
     return { status: "invalid_current_password" };
   }
+  const old = sql
+    .exec<{ created_at: string; keeps_device_copy: number }>(
+      "SELECT created_at, keeps_device_copy FROM sessions WHERE id = ?",
+      input.sessionId,
+    )
+    .one();
 
   const now = new Date(nowMs).toISOString();
   sql.exec(
@@ -896,16 +1012,19 @@ export function completePasswordChange(
     input.userId,
     now,
   );
-  sql.exec(
-    `INSERT INTO sessions (id, user_id, token_hash, created_at, last_used_at, expires_at, revoked_at)
-     VALUES (?, ?, ?, ?, ?, ?, NULL)`,
-    input.newSessionId,
-    input.userId,
-    input.newSessionTokenHash,
-    now,
-    now,
-    computeSessionExpiry(nowMs),
+  insertSession(
+    sql,
+    {
+      sessionId: input.newSessionId,
+      userId: input.userId,
+      tokenHash: input.newSessionTokenHash,
+      device: input.device,
+      keepsDeviceCopy: old.keeps_device_copy !== 0,
+      signedInAt: old.created_at,
+    },
+    nowMs,
   );
+  moveTwoFactorNotices(sql, { fromSessionId: input.sessionId, toSessionId: input.newSessionId });
   // The device keeps its notifications across the rotation.
   sql.exec(
     "UPDATE push_subscriptions SET session_id = ? WHERE session_id = ?",
@@ -917,7 +1036,7 @@ export function completePasswordChange(
     "passwordChange",
     passwordChangeRateLimitBucket(input.userId),
   );
-  return { status: "changed" };
+  return { status: "changed", signedInAt: old.created_at };
 }
 
 /**

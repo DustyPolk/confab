@@ -1,4 +1,14 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  Fragment,
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 
 import type {
   AuthSessionResponse,
@@ -10,6 +20,7 @@ import type {
 import { useAppMenuActions } from "./context-menu/app-actions";
 import { findSentMessage, resolveMessageRegionMenu } from "./context-menu/message-region";
 import { useContextMenuTargets } from "./context-menu/use-context-menu-targets";
+import { LoadingNote, useConnection } from "./connection";
 import type { ConversationSyncTarget } from "./conversation-sync";
 import { useMentionCandidates } from "./MentionAutocomplete";
 import { groupTimelineEntries } from "./message-grouping";
@@ -24,8 +35,13 @@ import {
   useMessageComposer,
 } from "./MessageStream";
 import { ThreadPanel } from "./ThreadPanel";
+import type { ReadingPlace } from "./opened-conversations";
+import { findPlace, scrollToPlace } from "./reading-place";
 import type { LocalEntry } from "./timeline-state";
 import { useReadMarker } from "./use-read-marker";
+
+/** Lower than any Message, so that the first frame has enough of them to fill the screen. */
+const MIN_ROW_HEIGHT = 24;
 
 /**
  * What this timeline is attached to. An existing Conversation (Channel or DM)
@@ -53,7 +69,7 @@ export interface ConversationTimelineProps {
   emptyTitle?: string;
   onSignedOut: () => void;
   onRefreshConversations: () => Promise<ConversationSummary[] | null>;
-  onAccessLost: () => Promise<void>;
+  onAccessLost: (caught?: unknown) => Promise<void>;
   mentionScope?: ConversationMentionScope;
   onConversationReadState?: (state: ConversationReadState) => void;
   initialThreadRootId?: string | null;
@@ -123,13 +139,18 @@ export function ConversationTimeline({
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const pinnedToBottomRef = useRef(targetMessageSequence === null);
+  /** How far the Member has scrolled up from the newest Message. */
+  const distanceFromBottomRef = useRef(0);
   /** The height of the list when it was last known to be in place. */
   const settledHeightRef = useRef(0);
   const scrollToBottomOnLoadRef = useRef(false);
   const scrolledTargetKeyRef = useRef<string | null>(null);
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const prevConversationIdRef = useRef<string | null>(null);
+  /** What was on screen just before the Messages changed, when not at the bottom. */
+  const placeBeforeUpdateRef = useRef<ReadingPlace | null>(null);
   const prevLastKeyRef = useRef<string | null>(null);
+  const prevNewestOnlyRef = useRef(false);
 
   useEffect(() => {
     return () => {
@@ -140,9 +161,13 @@ export function ConversationTimeline({
     };
   }, []);
 
-  useEffect(() => {
+  // Reset while rendering, so that a Conversation never starts with the Thread of the one before.
+  const threadRoute = `${conversationId}:${initialThreadRootId}`;
+  const [shownThreadRoute, setShownThreadRoute] = useState(threadRoute);
+  if (shownThreadRoute !== threadRoute) {
+    setShownThreadRoute(threadRoute);
     setSelectedRootId(initialThreadRootId ?? null);
-  }, [conversationId, initialThreadRootId]);
+  }
 
   const mentionCandidates = useMentionCandidates({
     kind:
@@ -157,7 +182,6 @@ export function ConversationTimeline({
     counterpart: mentionScope?.kind === "dm" ? mentionScope.counterpart : null,
     recipient: target.kind === "new_dm" ? target.recipient : null,
     session,
-    onUnauthorized: onSignedOut,
   });
 
   const syncCallbacks = useMemo(
@@ -177,7 +201,7 @@ export function ConversationTimeline({
     ],
   );
 
-  const { engine, snapshot } = useConversationSync({
+  const { engine, snapshot, conversation } = useConversationSync({
     target,
     session,
     selectedThreadRootId: conversationId !== null ? selectedRootId : null,
@@ -234,6 +258,18 @@ export function ConversationTimeline({
     [timeline.entries],
   );
 
+  // A Conversation opens with only the Messages that fit on screen. The ones above, and
+  // the action buttons, follow at once, when that frame no longer waits for them.
+  const openKey = timeline.loading ? null : resetKey;
+  const newestOnly =
+    useDeferredValue(openKey, null) !== openKey &&
+    targetMessageSequence === null &&
+    !timeline.hasNewer &&
+    (conversation?.place ?? null) === null;
+  const shownEntries = newestOnly
+    ? groupedEntries.slice(-Math.ceil(window.innerHeight / MIN_ROW_HEIGHT))
+    : groupedEntries;
+
   const lastEntryKey = useMemo(() => {
     const last = timeline.entries[timeline.entries.length - 1];
     if (last === undefined) {
@@ -286,11 +322,34 @@ export function ConversationTimeline({
     }, HIGHLIGHT_DURATION_MS);
   }, [conversationId, targetMessageSequence, timeline.entries, timeline.loaded, timeline.loading]);
 
-  // Auto-scroll to bottom on initial load of a Conversation (when not anchored),
-  // after clicking "Jump to latest", and when new messages arrive while near the
-  // bottom; never yank scroll when viewing history or an anchored window.
-  useEffect(() => {
+  // The next visit may ask for the same Message again.
+  useEffect(
+    () => () => {
+      scrolledTargetKeyRef.current = null;
+    },
+    [conversationId],
+  );
+
+  // Measured while the list still shows the Messages from before the update.
+  useEffect(
+    () =>
+      engine.subscribe(() => {
+        const container = scrollRef.current;
+        placeBeforeUpdateRef.current =
+          container === null || pinnedToBottomRef.current ? null : findPlace(container);
+      }),
+    [engine],
+  );
+
+  // Before the first frame: go back to the reading place, or to the bottom on the
+  // initial load of a Conversation (when not anchored). Also to the bottom after
+  // clicking "Jump to latest", and when new messages arrive while near the
+  // bottom; never yank scroll when viewing history or an anchored window: what the
+  // Member reads stays where it is when Messages above it come, go, or change.
+  useLayoutEffect(() => {
     const container = scrollRef.current;
+    const placeBeforeUpdate = placeBeforeUpdateRef.current;
+    placeBeforeUpdateRef.current = null;
     if (container === null || timeline.loading) {
       return;
     }
@@ -298,6 +357,8 @@ export function ConversationTimeline({
     const newestChanged = prevLastKeyRef.current !== lastEntryKey;
     prevConversationIdRef.current = conversationId;
     prevLastKeyRef.current = lastEntryKey;
+    const olderFollowed = !conversationChanged && prevNewestOnlyRef.current && !newestOnly;
+    prevNewestOnlyRef.current = newestOnly;
 
     if (scrollToBottomOnLoadRef.current && !timeline.hasNewer) {
       scrollToBottomOnLoadRef.current = false;
@@ -306,15 +367,49 @@ export function ConversationTimeline({
       return;
     }
 
+    if (!conversationChanged && placeBeforeUpdate !== null) {
+      if (!scrollToPlace(container, placeBeforeUpdate) && !timeline.hasNewer) {
+        // Catching up let go of it.
+        container.scrollTop = container.scrollHeight;
+        pinnedToBottomRef.current = true;
+      }
+      return;
+    }
+
     if (timeline.hasNewer || targetMessageSequence !== null) {
+      return;
+    }
+
+    const place = conversation?.place ?? null;
+    if (conversationChanged && place !== null) {
+      if (scrollToPlace(container, place)) {
+        pinnedToBottomRef.current = false;
+        return;
+      }
+      pinnedToBottomRef.current = true;
+    }
+
+    if (olderFollowed && !newestChanged) {
+      container.scrollTop =
+        container.scrollHeight - container.clientHeight - distanceFromBottomRef.current;
       return;
     }
 
     if (conversationChanged || (newestChanged && pinnedToBottomRef.current)) {
       container.scrollTop = container.scrollHeight;
+      distanceFromBottomRef.current = 0;
       pinnedToBottomRef.current = true;
     }
-  }, [conversationId, lastEntryKey, targetMessageSequence, timeline.hasNewer, timeline.loading]);
+  }, [
+    conversation,
+    conversationId,
+    lastEntryKey,
+    newestOnly,
+    targetMessageSequence,
+    timeline.entries,
+    timeline.hasNewer,
+    timeline.loading,
+  ]);
 
   // The timeline gets shorter when a phone's keyboard opens or the composer grows,
   // and changes shape when a foldable phone opens. Stay on the newest Message then.
@@ -357,8 +452,12 @@ export function ConversationTimeline({
     }
     const distanceFromBottom =
       container.scrollHeight - container.scrollTop - container.clientHeight;
+    distanceFromBottomRef.current = distanceFromBottom;
     pinnedToBottomRef.current = distanceFromBottom < 80;
-  }, []);
+    if (conversation !== null) {
+      conversation.place = pinnedToBottomRef.current ? null : findPlace(container);
+    }
+  }, [conversation]);
 
   const handleOpenThread = useCallback(
     (rootMessageId: string): void => {
@@ -374,8 +473,9 @@ export function ConversationTimeline({
   }, [onThreadRouteChange]);
 
   const appActions = useAppMenuActions();
+  const { serverReached } = useConnection();
   const messageMenuTargets = useContextMenuTargets((target) =>
-    resolveMessageRegionMenu(target, {
+    !serverReached ? null : resolveMessageRegionMenu(target, {
       viewerId: userId,
       canModeratePublicChannel,
       wired: {
@@ -418,9 +518,7 @@ export function ConversationTimeline({
               </button>
             </div>
           ) : timeline.loading ? (
-            <p className="muted timeline-loading" role="status">
-              Loading messages…
-            </p>
+            <LoadingNote className="timeline-loading">Loading messages…</LoadingNote>
           ) : (
             <>
               <MessageStreamOlderPagination
@@ -436,7 +534,7 @@ export function ConversationTimeline({
                 </div>
               ) : (
                 <ol className="message-list" aria-label="Messages">
-                  {groupedEntries.map(({ entry, showDateDivider, dateLabel, compact }) => {
+                  {shownEntries.map(({ entry, showDateDivider, dateLabel, compact }) => {
                     const key =
                       entry.kind === "sent" ? entry.message.id : `local:${entry.clientMessageId}`;
                     return (
@@ -462,6 +560,7 @@ export function ConversationTimeline({
                           }
                           canModeratePublicChannel={canModeratePublicChannel}
                           onOpenThread={conversationId !== null ? handleOpenThread : undefined}
+                          actionsFollow={newestOnly}
                           onRetry={handleRetry}
                           retryDisabled={entry.kind === "local" && timeline.sending}
                           onEditMessage={engine.editMessage}
@@ -493,6 +592,7 @@ export function ConversationTimeline({
         {timeline.hasNewer ? (
           <div
             className="jump-to-latest-bar"
+            inert={!serverReached}
             data-testid="jump-to-latest-bar"
             role="status"
           >

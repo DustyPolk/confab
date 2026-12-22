@@ -1795,6 +1795,75 @@ export const MIGRATIONS: readonly Migration[] = [
       )`,
     ],
   },
+  {
+    version: 30,
+    name: "session_devices_and_maximum_age",
+    statements: [
+      // The device's browser and system names, for the Member's own list of sessions.
+      `ALTER TABLE sessions ADD COLUMN browser TEXT`,
+      `ALTER TABLE sessions ADD COLUMN system TEXT`,
+      // A session ends 90 days after sign-in, whatever its use had extended it to.
+      `UPDATE sessions
+          SET expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', created_at, '+90 days')
+        WHERE expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', created_at, '+90 days')`,
+    ],
+  },
+  {
+    version: 31,
+    name: "session_device_copy_choice",
+    statements: [
+      // 0 when the Member chose at sign-in that nothing is kept on the device.
+      // Kept here because a browser may clear its storage and still be signed in.
+      `ALTER TABLE sessions ADD COLUMN keeps_device_copy INTEGER NOT NULL DEFAULT 1
+         CHECK (keeps_device_copy IN (0, 1))`,
+    ],
+  },
+  {
+    version: 32,
+    name: "two_factor_sign_in",
+    statements: [
+      // Two-factor sign-in is on for a User exactly while they have a row here.
+      // The key has to be readable to check a code (ADR-0014). last_step is the
+      // newest 30-second step whose code was used, so none works twice.
+      `CREATE TABLE two_factor (
+        user_id TEXT PRIMARY KEY REFERENCES users(id),
+        secret TEXT NOT NULL,
+        last_step INTEGER NOT NULL,
+        turned_on_at TEXT NOT NULL
+      )`,
+      // A new key that no code has confirmed yet. Only the session that asked for it can.
+      `CREATE TABLE two_factor_setups (
+        user_id TEXT PRIMARY KEY REFERENCES users(id),
+        session_id TEXT NOT NULL,
+        secret TEXT NOT NULL,
+        expires_at TEXT NOT NULL
+      )`,
+      // Unused recovery codes, as SHA-256 hashes.
+      `CREATE TABLE two_factor_recovery_codes (
+        user_id TEXT NOT NULL REFERENCES users(id),
+        code_hash TEXT NOT NULL,
+        PRIMARY KEY (user_id, code_hash)
+      ) WITHOUT ROWID`,
+      // What the User's other sessions show. session_id did it; null for the operator.
+      // Rows are never deleted, so a later one always has a higher id.
+      `CREATE TABLE two_factor_notices (
+        id INTEGER PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id),
+        kind TEXT NOT NULL
+          CHECK (kind IN ('turned_on', 'turned_off', 'turned_off_by_operator', 'recovery_code_used')),
+        session_id TEXT,
+        created_at TEXT NOT NULL
+      )`,
+      `CREATE INDEX two_factor_notices_user_idx ON two_factor_notices(user_id, id)`,
+      // The newest notice that the Member dismissed in this session.
+      `ALTER TABLE sessions ADD COLUMN two_factor_notice_seen INTEGER NOT NULL DEFAULT 0`,
+      // The Handle in TURN_OFF_TWO_FACTOR_FOR that a start has already acted on.
+      `CREATE TABLE two_factor_operator_setting (
+        singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+        handle TEXT NOT NULL
+      )`,
+    ],
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

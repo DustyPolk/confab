@@ -12,14 +12,13 @@ import {
   formatUnreadMentionCount,
   formatUnreadMessageCount,
 } from "../shared/read-state";
-import { AdminInvitesPage } from "./AdminInvitesPage";
-import { AdminMembersPage } from "./AdminMembersPage";
-import { AdminWorkspacePage } from "./AdminWorkspacePage";
+import { AdminResetWarning } from "./AdminResetWarning";
 import {
   ApiRequestError,
+  fetchConversationPins,
+  fetchMembers,
   leaveChannel,
   markConversationRead,
-  signOut,
   updateConversationNotificationPreference,
 } from "./api";
 import {
@@ -30,7 +29,6 @@ import {
   createDefaultBrowserAlertAdapter,
   updateFaviconUnreadIndicator,
 } from "./browser-alerts-dom";
-import { ChannelDirectoryPage } from "./ChannelDirectoryPage";
 import { ChannelPage } from "./ChannelPage";
 import { DirectMessagePage } from "./DirectMessagePage";
 import {
@@ -58,19 +56,35 @@ import {
   UserIcon,
   UsersIcon,
 } from "./Icons";
-import { MentionsPage } from "./MentionsPage";
+import { NeedsServer, useConnection } from "./connection";
+import { dateText } from "./date-text";
+import { deviceCopy, type DeviceStart } from "./device-copy";
+import {
+  AdminInvitesPage,
+  AdminMembersPage,
+  AdminWorkspacePage,
+  ChannelDirectoryPage,
+  loadLaterScreens,
+  MentionsPage,
+  NewDirectMessagePage,
+  SearchPage,
+} from "./later-screens";
 import { LeaveChannelConfirm } from "./LeaveChannelConfirm";
-import { NewDirectMessagePage } from "./NewDirectMessagePage";
+import { createOpenedConversations } from "./opened-conversations";
+import { OpenedConversationsProvider } from "./opened-conversations-context";
+import { dropOpeningAnswers } from "./opening-answers";
 import { createDefaultPushBrowser, listenForNotificationOpen, pushApi } from "./push-dom";
 import { createPushStore } from "./push-store";
 import { ProfileDialog, type ProfileTab } from "./ProfileDialog";
-import { SearchPage } from "./SearchPage";
 import { UserAvatar } from "./UserAvatar";
+import { TwoFactorNotices } from "./TwoFactorNotices";
 import { QuickSwitcher } from "./QuickSwitcher";
 import { usePhoneLayout } from "./phone-layout";
 import { usePresence } from "./presence";
 import { useRealtime, useWebTransport } from "./realtime";
 import { createSidebarSyncStore } from "./sidebar-sync";
+import { signOutOfDevice } from "./sign-out";
+import { useDeviceCopy } from "./use-device-copy";
 import { useUserIdentity } from "./user-identity";
 import {
   ADMIN_INVITES_PATH,
@@ -101,6 +115,8 @@ import { ThemePicker } from "./ThemePicker";
 
 interface AppShellProps {
   session: AuthSessionResponse;
+  /** What the Device copy holds for this screen, to show until the server answers. */
+  saved: DeviceStart["saved"];
   /** Current SPA pathname; selects the main surface without a full reload. */
   pathname: string;
   /** Current SPA query string, including a Thread deep-link `?thread=` when present. */
@@ -118,9 +134,11 @@ interface AdminNavLink {
   icon: "members" | "invites" | "workspace";
 }
 
+const fullText = dateText();
+
 function formatLastActivityTitle(iso: string): string {
   const date = new Date(iso);
-  return Number.isNaN(date.getTime()) ? iso : date.toLocaleString();
+  return Number.isNaN(date.getTime()) ? iso : fullText(date);
 }
 
 function workspaceMonogram(name: string): string {
@@ -184,6 +202,7 @@ const MENU_ERROR_VISIBLE_MS = 5000;
  */
 export function AppShell({
   session,
+  saved,
   pathname,
   search,
   onNavigate,
@@ -195,6 +214,16 @@ export function AppShell({
   const presence = usePresence();
   const user = resolveUser(session.user);
   const realtime = useRealtime();
+  const { opened, serverReached } = useConnection();
+  const { manageInvites, manageMembers, manageWorkspace } = session.capabilities;
+  useEffect(() => {
+    if (!opened) {
+      return undefined;
+    }
+    const controller = new AbortController();
+    void loadLaterScreens({ manageInvites, manageMembers, manageWorkspace }, controller.signal);
+    return () => controller.abort();
+  }, [opened, manageInvites, manageMembers, manageWorkspace]);
   const transport = useWebTransport();
   const theme = useTheme();
   const roleLabel = membership.role === "admin" ? "Admin" : "Member";
@@ -209,6 +238,14 @@ export function AppShell({
   const searchQuery = route.kind === "search" ? route.query : "";
   const isDirectoryView = route.kind === "channel_directory";
   const isNewDmView = route.kind === "dm_new";
+  const needsServer =
+    isMembersView ||
+    isInvitesView ||
+    isWorkspaceView ||
+    isDirectoryView ||
+    isMentionsView ||
+    isSearchView ||
+    isNewDmView;
   const dmConversationId = route.kind === "dm" ? route.conversationId : null;
   const channelSlug =
     route.kind === "home"
@@ -293,6 +330,7 @@ export function AppShell({
       createSidebarSyncStore({
         transport,
         currentUserId: session.user.id,
+        saved: saved?.shell.conversations,
         deferConnect: true,
       }),
     [transport],
@@ -310,6 +348,7 @@ export function AppShell({
     conversations,
     alertUnreadCount,
     error: conversationsError,
+    refreshedAt: conversationsRefreshedAt,
   } = useSyncExternalStore(
     sidebarStore.subscribe,
     sidebarStore.getSnapshot,
@@ -317,9 +356,59 @@ export function AppShell({
   );
 
   const refreshConversations = useCallback(
-    (): Promise<ConversationSummary[] | null> => sidebarStore.refresh(),
+    (): Promise<ConversationSummary[] | null> => {
+      // Often because access was lost, so nothing from the opening answer may be used after it.
+      dropOpeningAnswers();
+      return sidebarStore.refresh();
+    },
     [sidebarStore],
   );
+
+  const onSignedOutRef = useRef(onSignedOut);
+  onSignedOutRef.current = onSignedOut;
+  // A new one for each connection and Member: signing out and in never finds what was kept before.
+  const openedConversations = useMemo(
+    () => {
+      const created = createOpenedConversations({
+        transport,
+        fetchPins: async (conversationId, signal) =>
+          (await fetchConversationPins(conversationId, signal)).pins,
+        fetchMembers: async (signal) => (await fetchMembers(signal)).members,
+        onSignedOut: () => onSignedOutRef.current(),
+        onAccessLost: async () => {
+          await refreshConversations();
+        },
+        currentUser: session.user,
+        onSave: (conversation) => void deviceCopy.saveConversation(conversation),
+        onDropped: (conversationId) => void deviceCopy.forgetConversation(conversationId),
+      });
+      if (saved?.conversation != null) {
+        created.restore([saved.conversation]);
+      }
+      return created;
+    },
+    [transport, refreshConversations, session.user.id],
+  );
+  useDeviceCopy({
+    session,
+    sidebarStore,
+    openedConversations,
+    transport,
+    savedConversationId: saved?.conversation?.id ?? null,
+  });
+  useEffect(() => {
+    // The list is right after a lost connection too, when the event that ended access was missed.
+    const unsubscribe = sidebarStore.subscribe(() => {
+      const { conversations: listed, refreshedAt } = sidebarStore.getSnapshot();
+      if (listed !== null && refreshedAt !== null) {
+        openedConversations.keepOnly(new Set(listed.map((conversation) => conversation.id)));
+      }
+    });
+    return () => {
+      unsubscribe();
+      openedConversations.clear();
+    };
+  }, [openedConversations, sidebarStore]);
 
   const handleConversationReadState = useCallback(
     (state: ConversationReadState): void => {
@@ -431,6 +520,9 @@ export function AppShell({
   );
 
   const sidebarMenuTargets = useContextMenuTargets((target) => {
+    if (!serverReached) {
+      return null;
+    }
     const row = target.closest<HTMLElement>("li[data-conversation-id]");
     const conversationId = row?.dataset.conversationId;
     const summary = conversations?.find((entry) => entry.id === conversationId);
@@ -493,6 +585,17 @@ export function AppShell({
     }
     sidebarStore.clearLiveThreadReplies(activeConversationId);
   }, [sidebarStore, activeConversationId, initialThreadRootId]);
+
+  // The saved list may lack a Conversation that is new. Only the server's list says it isn't there.
+  const listedConversations =
+    conversationsRefreshedAt === null &&
+    conversations?.some(
+      (entry) =>
+        entry.id === dmConversationId ||
+        (channelSlug !== null && entry.channel?.slug === channelSlug),
+    ) !== true
+      ? null
+      : conversations;
 
   // Projects, Whiteboards, and Notes hide the Messages, so new ones there must still alert.
   const visibleConversationId = channelContentRoute !== null ? null : activeConversationId;
@@ -562,12 +665,18 @@ export function AppShell({
     function handleGlobalKeyDown(event: KeyboardEvent): void {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
+        if (!serverReached) {
+          return;
+        }
         setAccountMenuOpen(false);
         setQuickSwitcherOpen((open) => !open);
         return;
       }
       if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === "f") {
         event.preventDefault();
+        if (!serverReached) {
+          return;
+        }
         setAccountMenuOpen(false);
         setQuickSwitcherOpen(false);
         if (pathname === SEARCH_PATH) {
@@ -590,7 +699,7 @@ export function AppShell({
     return () => {
       document.removeEventListener("keydown", handleGlobalKeyDown);
     };
-  }, [accountMenuOpen, onNavigate, pathname]);
+  }, [accountMenuOpen, onNavigate, pathname, serverReached]);
 
   // Close the Account popover when clicking outside.
   useEffect(() => {
@@ -684,13 +793,9 @@ export function AppShell({
     setSignOutError(null);
     setAccountMenuOpen(false);
     try {
-      await signOut();
+      await signOutOfDevice();
       onSignedOut();
     } catch (error) {
-      if (error instanceof ApiRequestError && error.status === 401) {
-        onSignedOut();
-        return;
-      }
       setSignOutError(
         error instanceof Error ? error.message : "Could not sign out. Please try again.",
       );
@@ -801,6 +906,7 @@ export function AppShell({
         className="tab-bar-item"
         href={path}
         aria-current={current ? "page" : undefined}
+        inert={!serverReached && path !== CONVERSATION_LIST_PATH}
         // Tabs switch places; only opening something from them adds a step to go back.
         onClick={(event) => handleSpaLinkClick(event, path, (to) => onNavigate(to, { replace: true }))}
       >
@@ -822,28 +928,11 @@ export function AppShell({
       className={`shell${isListView ? " shell--list" : ""}`}
       data-realtime-status={realtime.status}
     >
-      {isTabScreen ? null : (
-        <a
-          className="phone-back"
-          data-testid="phone-back"
-          href={CONVERSATION_LIST_PATH}
-          aria-label="Back"
-          onClick={(event) =>
-            handleSpaLinkClick(event, CONVERSATION_LIST_PATH, (path) => {
-              const from = previousPathname();
-              if (from !== null && TAB_PATHS.has(from)) {
-                window.history.back();
-              } else {
-                onNavigate(path);
-              }
-            })
-          }
-        >
-          <ChevronLeftIcon size={22} />
-        </a>
-      )}
-
-      {realtime.status === "reconnecting" ? (
+      {!serverReached ? (
+        <span className="realtime-status" role="status" data-testid="not-connected">
+          Not connected
+        </span>
+      ) : realtime.status === "reconnecting" ? (
         <span className="realtime-status" role="status" data-testid="realtime-status">
           Reconnecting…
         </span>
@@ -855,7 +944,30 @@ export function AppShell({
         </div>
       ) : null}
 
+      <AdminResetWarning emailEnabled={session.emailEnabled} onSignedOut={onSignedOut} />
+      <TwoFactorNotices onSignedOut={onSignedOut} />
+
       <div className="slack-frame">
+        {isTabScreen ? null : (
+          <a
+            className="phone-back"
+            data-testid="phone-back"
+            href={CONVERSATION_LIST_PATH}
+            aria-label="Back"
+            onClick={(event) =>
+              handleSpaLinkClick(event, CONVERSATION_LIST_PATH, (path) => {
+                const from = previousPathname();
+                if (from !== null && TAB_PATHS.has(from)) {
+                  window.history.back();
+                } else {
+                  onNavigate(path);
+                }
+              })
+            }
+          >
+            <ChevronLeftIcon size={22} />
+          </a>
+        )}
         <div className="slack-nav-cluster" data-testid="slack-nav-cluster">
           <aside className="slack-sidebar" aria-label="Workspace sidebar" {...sidebarMenuTargets}>
             <div className="slack-sidebar-header">
@@ -873,6 +985,7 @@ export function AppShell({
               </h1>
               <a
                 className="slack-compose-btn"
+                inert={!serverReached}
                 href={DIRECT_MESSAGE_NEW_PATH}
                 aria-label="Compose new direct message"
                 title="New direct message"
@@ -883,7 +996,7 @@ export function AppShell({
             </div>
 
             <div className="slack-sidebar-scroll">
-              <div className="sidebar-tools">
+              <div className="sidebar-tools" inert={!serverReached}>
                 <button
                   type="button"
                   className="slack-jump-trigger"
@@ -916,7 +1029,7 @@ export function AppShell({
                 </div>
               </div>
 
-              <nav className="sidebar-section" aria-label="Mentions">
+              <nav className="sidebar-section" aria-label="Mentions" inert={!serverReached}>
                 <ul className="channel-list">
                   <li
                     className={`channel-item mention-nav-item${isMentionsView ? " channel-item--active" : ""}`}
@@ -962,6 +1075,7 @@ export function AppShell({
                   </h2>
                   <a
                     className="sidebar-section-add"
+                    inert={!serverReached}
                     href={CHANNEL_DIRECTORY_PATH}
                     aria-label="Browse channels"
                     onClick={(event) => handleNavClick(event, CHANNEL_DIRECTORY_PATH)}
@@ -1093,6 +1207,7 @@ export function AppShell({
                     ) : null}
                     <a
                       className="sidebar-sublink"
+                      inert={!serverReached}
                       href={CHANNEL_DIRECTORY_PATH}
                       aria-current={isDirectoryView ? "page" : undefined}
                       onClick={(event) => handleNavClick(event, CHANNEL_DIRECTORY_PATH)}
@@ -1121,6 +1236,7 @@ export function AppShell({
                   </h2>
                   <a
                     className="sidebar-section-add"
+                    inert={!serverReached}
                     href={DIRECT_MESSAGE_NEW_PATH}
                     aria-label="New message"
                     onClick={(event) => handleNavClick(event, DIRECT_MESSAGE_NEW_PATH)}
@@ -1211,6 +1327,7 @@ export function AppShell({
                     ) : null}
                     <a
                       className="sidebar-sublink"
+                      inert={!serverReached}
                       href={DIRECT_MESSAGE_NEW_PATH}
                       aria-current={isNewDmView ? "page" : undefined}
                       onClick={(event) => handleNavClick(event, DIRECT_MESSAGE_NEW_PATH)}
@@ -1225,7 +1342,11 @@ export function AppShell({
               </nav>
 
               {adminLinks.length > 0 ? (
-                <nav className="sidebar-section" aria-label="Administration">
+                <nav
+                  className="sidebar-section"
+                  aria-label="Administration"
+                  inert={!serverReached}
+                >
                   <div className="sidebar-section-header">
                     <h2 className="sidebar-heading">
                       <button
@@ -1299,56 +1420,60 @@ export function AppShell({
         </div>
 
         <main className="shell-main">
-          {isListView ? null : isMembersView ? (
-            <AdminMembersPage
-              session={session}
-              onSessionChange={onSessionChange}
-              onSignedOut={onSignedOut}
-              onNavigate={onNavigate}
-            />
-          ) : isInvitesView ? (
-            <AdminInvitesPage session={session} onSignedOut={onSignedOut} />
-          ) : isWorkspaceView ? (
-            <AdminWorkspacePage
-              session={session}
-              onSessionChange={onSessionChange}
-              onSignedOut={onSignedOut}
-            />
-          ) : isDirectoryView ? (
-            <ChannelDirectoryPage
-              session={session}
-              onRefreshConversations={refreshConversations}
-              onNavigate={onNavigate}
-              onSignedOut={onSignedOut}
-            />
-          ) : isMentionsView ? (
-            <MentionsPage
-              session={session}
-              onNavigate={onNavigate}
-              onSignedOut={onSignedOut}
-            />
-          ) : isSearchView ? (
-            <SearchPage
-              session={session}
-              initialQuery={searchQuery}
-              joinedChannels={joinedChannels}
-              onNavigate={onNavigate}
-              onSignedOut={onSignedOut}
-            />
-          ) : isNewDmView ? (
-            <NewDirectMessagePage
-              session={session}
-              preselectedUserId={new URLSearchParams(search).get(DM_RECIPIENT_QUERY_PARAM)}
-              onRefreshConversations={refreshConversations}
-              onNavigate={onNavigate}
-              onSignedOut={onSignedOut}
-            />
+          {isListView ? null : needsServer ? (
+            <NeedsServer>
+              {isMembersView ? (
+                <AdminMembersPage
+                  session={session}
+                  onSessionChange={onSessionChange}
+                  onSignedOut={onSignedOut}
+                  onNavigate={onNavigate}
+                />
+              ) : isInvitesView ? (
+                <AdminInvitesPage session={session} onSignedOut={onSignedOut} />
+              ) : isWorkspaceView ? (
+                <AdminWorkspacePage
+                  session={session}
+                  onSessionChange={onSessionChange}
+                  onSignedOut={onSignedOut}
+                />
+              ) : isDirectoryView ? (
+                <ChannelDirectoryPage
+                  session={session}
+                  onRefreshConversations={refreshConversations}
+                  onNavigate={onNavigate}
+                  onSignedOut={onSignedOut}
+                />
+              ) : isMentionsView ? (
+                <MentionsPage
+                  session={session}
+                  onNavigate={onNavigate}
+                  onSignedOut={onSignedOut}
+                />
+              ) : isSearchView ? (
+                <SearchPage
+                  session={session}
+                  initialQuery={searchQuery}
+                  joinedChannels={joinedChannels}
+                  onNavigate={onNavigate}
+                  onSignedOut={onSignedOut}
+                />
+              ) : isNewDmView ? (
+                <NewDirectMessagePage
+                  session={session}
+                  preselectedUserId={new URLSearchParams(search).get(DM_RECIPIENT_QUERY_PARAM)}
+                  onRefreshConversations={refreshConversations}
+                  onNavigate={onNavigate}
+                  onSignedOut={onSignedOut}
+                />
+              ) : null}
+            </NeedsServer>
           ) : dmConversationId !== null ? (
             <DirectMessagePage
               key={dmConversationId}
               session={session}
               conversationId={dmConversationId}
-              conversations={conversations}
+              conversations={listedConversations}
               conversationsError={conversationsError}
               onRefreshConversations={refreshConversations}
               onConversationReadState={handleConversationReadState}
@@ -1367,7 +1492,7 @@ export function AppShell({
               session={session}
               slug={channelSlug ?? generalChannel.slug}
               contentRoute={channelContentRoute}
-              conversations={conversations}
+              conversations={listedConversations}
               conversationsError={conversationsError}
               onRefreshConversations={refreshConversations}
               onConversationReadState={handleConversationReadState}
@@ -1457,6 +1582,7 @@ export function AppShell({
             type="button"
             role="menuitem"
             className="slack-account-menu-btn"
+            disabled={!serverReached}
             onClick={() => {
               setAccountMenuOpen(false);
               setProfileTab("profile");
@@ -1469,6 +1595,7 @@ export function AppShell({
             type="button"
             role="menuitem"
             className="slack-account-menu-btn"
+            disabled={!serverReached}
             onClick={() => {
               setAccountMenuOpen(false);
               setProfileTab("notifications");
@@ -1485,6 +1612,7 @@ export function AppShell({
                   key={link.path}
                   role="menuitem"
                   className="slack-account-menu-btn"
+                  inert={!serverReached}
                   href={link.path}
                   onClick={(event) => handleNavClick(event, link.path)}
                 >
@@ -1538,5 +1666,9 @@ export function AppShell({
     </div>
   );
 
-  return <AppMenuActionsProvider value={menuActions}>{shell}</AppMenuActionsProvider>;
+  return (
+    <OpenedConversationsProvider value={openedConversations}>
+      <AppMenuActionsProvider value={menuActions}>{shell}</AppMenuActionsProvider>
+    </OpenedConversationsProvider>
+  );
 }

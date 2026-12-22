@@ -154,7 +154,7 @@ function toMemberSummary(row: MemberSummaryRow, nowMs: number): MemberSummary {
 }
 
 /** Reads one Admin-facing Member summary, including latest reset metadata. */
-function readMemberSummary(
+export function readMemberSummary(
   sql: DomainSqlStorage,
   userId: string,
   nowMs: number = Date.now(),
@@ -254,6 +254,8 @@ export type UpdateMemberResult =
        * show it to the Admin (ADR-0003).
        */
       changedChannelIds: string[];
+      /** Members whose pending reset link ended because the Admin who made it lost that role. */
+      endedResetUserIds: string[];
     }
   | { status: "forbidden" }
   | { status: "not_found" }
@@ -339,6 +341,7 @@ export function updateMember(
   const roleChanged = newRole !== currentRole;
   const statusChanged = newStatus !== currentStatus;
   let changedChannelIds: string[] = [];
+  let endedResetUserIds: string[] = [];
   if (roleChanged || statusChanged) {
     const now = new Date(nowMs).toISOString();
     if (roleChanged) {
@@ -403,6 +406,16 @@ export function updateMember(
     if (newRole !== "admin" || newStatus !== "active") {
       // A link outlives the Admin power that minted it, so losing that power
       // revokes every pending invite and reset link the target created.
+      endedResetUserIds = sql
+        .exec<{ user_id: string }>(
+          `SELECT DISTINCT user_id FROM password_resets
+            WHERE created_by = ? AND user_id <> created_by
+              AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ?`,
+          input.targetUserId,
+          now,
+        )
+        .toArray()
+        .map((row) => row.user_id);
       for (const table of ["invites", "password_resets"] as const) {
         sql.exec(
           `UPDATE ${table}
@@ -421,5 +434,5 @@ export function updateMember(
   if (member === null) {
     return { status: "not_found" };
   }
-  return { status: "updated", member, changedChannelIds };
+  return { status: "updated", member, changedChannelIds, endedResetUserIds };
 }

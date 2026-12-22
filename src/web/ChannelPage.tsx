@@ -7,6 +7,7 @@ import type {
   ConversationSummary,
   NotificationPreferenceLevel,
 } from "../shared/api";
+import { LoadingNote, NeedsServer, useConnection } from "./connection";
 import {
   ApiRequestError,
   fetchChannels,
@@ -14,17 +15,16 @@ import {
   leaveChannel,
 } from "./api";
 import { ChannelMembersPanel } from "./ChannelMembersPanel";
-import { ChannelNotes } from "./ChannelNotes";
-import { ChannelProjects } from "./ChannelProjects";
 import { ChannelTabs } from "./ChannelTabs";
 import { ChannelTopicDialog } from "./ChannelTopicDialog";
-import { ChannelWhiteboards } from "./ChannelWhiteboards";
 import { ConversationPinsPanel } from "./ConversationPinsPanel";
 import { ConversationTimeline } from "./ConversationTimeline";
+import { ChannelNotes, ChannelProjects, ChannelWhiteboards } from "./later-screens";
 import { LeaveChannelConfirm } from "./LeaveChannelConfirm";
 import { HashIcon, LockIcon, PencilIcon, PinIcon, UsersIcon } from "./Icons";
 import { NotificationPreferencePicker } from "./NotificationPreferencePicker";
 import { useChannelMembers } from "./use-channel-members";
+import { useOpenedConversations } from "./opened-conversations-context";
 import { useConversationPins } from "./use-conversation-pins";
 import { useNoteListStore } from "./use-notes";
 import { useProjectListStore } from "./use-projects";
@@ -97,6 +97,7 @@ export function ChannelPage({
   onNavigate,
   onSignedOut,
 }: ChannelPageProps): React.JSX.Element {
+  const { serverReached } = useConnection();
   const { resolveUser } = useUserIdentity();
   const [directory, setDirectory] = useState<ChannelSummary[] | null>(null);
   const [directoryError, setDirectoryError] = useState<string | null>(null);
@@ -108,40 +109,6 @@ export function ChannelPage({
   const [confirmingLeave, setConfirmingLeave] = useState(false);
   const [rightPaneMode, setRightPaneMode] = useState<"none" | "members" | "pins">("none");
   const [topicDialogOpen, setTopicDialogOpen] = useState(false);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    setDirectory(null);
-    setDirectoryError(null);
-
-    async function load(): Promise<void> {
-      try {
-        const result = await fetchChannels(controller.signal);
-        if (controller.signal.aborted) {
-          return;
-        }
-        setDirectory(result.channels);
-      } catch (error) {
-        if (controller.signal.aborted) {
-          return;
-        }
-        if (error instanceof ApiRequestError) {
-          if (error.status === 401) {
-            onSignedOut();
-            return;
-          }
-          setDirectoryError(error.message);
-          return;
-        }
-        setDirectoryError("Could not load Channels. Please try again.");
-      }
-    }
-
-    void load();
-    return () => {
-      controller.abort();
-    };
-  }, [slug, directoryAttempt, onSignedOut]);
 
   useEffect(() => {
     setJoinError(null);
@@ -173,18 +140,61 @@ export function ChannelPage({
 
   const joinedChannelId = joinedChannel?.id ?? null;
 
+  // Only a Channel that the Member has not joined has to be looked up, and the list says which.
+  const needsLookup = conversations !== null && joinedChannelId === null;
+  useEffect(() => {
+    if (!needsLookup) {
+      return;
+    }
+    const controller = new AbortController();
+    setDirectory(null);
+    setDirectoryError(null);
+
+    async function load(): Promise<void> {
+      try {
+        const result = await fetchChannels(controller.signal);
+        if (controller.signal.aborted) {
+          return;
+        }
+        setDirectory(result.channels);
+      } catch (error) {
+        if (controller.signal.aborted) {
+          return;
+        }
+        if (error instanceof ApiRequestError) {
+          if (error.status === 401) {
+            onSignedOut();
+            return;
+          }
+          setDirectoryError(error.message);
+          return;
+        }
+        setDirectoryError("Could not load Channels. Please try again.");
+      }
+    }
+
+    void load();
+    return () => {
+      controller.abort();
+    };
+  }, [slug, needsLookup, directoryAttempt, onSignedOut]);
+
   useEffect(() => {
     setConfirmingLeave(false);
   }, [joinedChannelId]);
 
-  const handleAccessLost = useCallback(async (): Promise<void> => {
-    await onRefreshConversations();
-  }, [onRefreshConversations]);
+  const openedConversations = useOpenedConversations();
+  const handleAccessLost = useCallback(
+    async (caught?: unknown): Promise<void> => {
+      if (joinedChannelId !== null) {
+        openedConversations.refused(joinedChannelId, caught);
+      }
+      await onRefreshConversations();
+    },
+    [joinedChannelId, onRefreshConversations, openedConversations],
+  );
 
-  const channelMembers = useChannelMembers(joinedChannelId, {
-    onSignedOut,
-    onAccessLost: handleAccessLost,
-  });
+  const channelMembers = useChannelMembers(joinedChannelId);
   const members = channelMembers?.members ?? null;
 
   const pins = useConversationPins(joinedChannelId, {
@@ -388,6 +398,7 @@ export function ChannelPage({
                 <button
                   type="button"
                   className="channel-topic-edit-btn"
+                  inert={!serverReached}
                   data-testid="edit-channel-topic-button"
                   aria-label={hasTopic ? "Edit channel topic" : "Add channel topic"}
                   title={hasTopic ? "Edit channel topic" : "Add channel topic"}
@@ -400,7 +411,7 @@ export function ChannelPage({
             </div>
           </div>
 
-          <div className="conversation-header-actions">
+          <div className="conversation-header-actions" inert={!serverReached}>
             <NotificationPreferencePicker
               conversationId={joinedChannel.id}
               level={notificationPreference}
@@ -493,38 +504,44 @@ export function ChannelPage({
         />
 
         {contentRoute?.kind === "channel_projects" ? (
-          <ChannelProjects
-            list={projectList}
-            channel={joinedChannel}
-            session={session}
-            members={members}
-            route={contentRoute}
-            onNavigate={onNavigate}
-            onSignedOut={onSignedOut}
-            onAccessLost={handleAccessLost}
-          />
+          <NeedsServer>
+            <ChannelProjects
+              list={projectList}
+              channel={joinedChannel}
+              session={session}
+              members={members}
+              route={contentRoute}
+              onNavigate={onNavigate}
+              onSignedOut={onSignedOut}
+              onAccessLost={handleAccessLost}
+            />
+          </NeedsServer>
         ) : contentRoute?.kind === "channel_notes" ? (
-          <ChannelNotes
-            list={noteList}
-            channel={joinedChannel}
-            session={session}
-            members={members}
-            noteId={contentRoute.noteId}
-            onNavigate={onNavigate}
-            onSignedOut={onSignedOut}
-            onAccessLost={handleAccessLost}
-          />
+          <NeedsServer>
+            <ChannelNotes
+              list={noteList}
+              channel={joinedChannel}
+              session={session}
+              members={members}
+              noteId={contentRoute.noteId}
+              onNavigate={onNavigate}
+              onSignedOut={onSignedOut}
+              onAccessLost={handleAccessLost}
+            />
+          </NeedsServer>
         ) : contentRoute?.kind === "channel_whiteboards" ? (
-          <ChannelWhiteboards
-            list={whiteboardList}
-            channel={joinedChannel}
-            session={session}
-            members={members}
-            whiteboardId={contentRoute.whiteboardId}
-            onNavigate={onNavigate}
-            onSignedOut={onSignedOut}
-            onAccessLost={handleAccessLost}
-          />
+          <NeedsServer>
+            <ChannelWhiteboards
+              list={whiteboardList}
+              channel={joinedChannel}
+              session={session}
+              members={members}
+              whiteboardId={contentRoute.whiteboardId}
+              onNavigate={onNavigate}
+              onSignedOut={onSignedOut}
+              onAccessLost={handleAccessLost}
+            />
+          </NeedsServer>
         ) : (
           <ConversationTimeline
             target={{ kind: "conversation", conversationId: joinedChannel.id }}
@@ -618,9 +635,7 @@ export function ChannelPage({
       return (
         <div className="channel-view">
           <div className="conversation-empty">
-            <p className="muted" role="status">
-              Loading Channel…
-            </p>
+            <LoadingNote>Loading Channel…</LoadingNote>
           </div>
         </div>
       );
@@ -659,9 +674,7 @@ export function ChannelPage({
     return (
       <div className="channel-view">
         <div className="conversation-empty">
-          <p className="muted" role="status">
-            Loading Channel…
-          </p>
+          <LoadingNote>Loading Channel…</LoadingNote>
         </div>
       </div>
     );

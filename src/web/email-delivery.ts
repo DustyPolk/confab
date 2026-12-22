@@ -57,7 +57,7 @@ export function describeEmailFailure(reason: EmailFailureReason): EmailFailureTe
     case "busy":
       return {
         summary: "Confab is already sending several emails.",
-        hint: "Wait a minute and send again, or copy the link and share it by hand.",
+        hint: "Wait a minute and send again.",
       };
     case "internal_error":
       return {

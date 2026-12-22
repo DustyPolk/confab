@@ -1,6 +1,6 @@
 # Phone notifications by standard Web Push from an installable web app, off by default
 
-Confab reaches a closed phone or browser with Web Push (RFC 8030, 8291, and 8292) instead of native apps. The SPA has a web app manifest, so people add it to their home screen, and a service worker that only shows notifications. It is off unless `PUSH_NOTIFICATIONS=true`, and a deployment without it behaves exactly as before.
+Confab reaches a closed phone or browser with Web Push (RFC 8030, 8291, and 8292) instead of native apps. The SPA has a web app manifest, so people add it to their home screen, and a service worker that shows notifications (ADR-0012 also lets it keep the current build). It is off unless `PUSH_NOTIFICATIONS=true`, and a deployment without it behaves exactly as before.
 
 A push goes from the server to the browser vendor's push service (Google, Apple, Mozilla, or Microsoft), which wakes the device. The content is encrypted for that one browser, so the vendor sees the device, the time, and the size, but not who wrote or what they said.
 

@@ -142,6 +142,15 @@ export interface ConfigEnv extends MailEnv {
   PASSWORD_CHANGE_RATE_LIMIT_MAX?: string;
   /** Password-change throttling: window length in seconds (positive integer). */
   PASSWORD_CHANGE_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** Authenticator code throttling: maximum guesses per window, per User (positive integer). */
+  TWO_FACTOR_CODE_RATE_LIMIT_MAX?: string;
+  /** Authenticator code throttling: window length in seconds (positive integer). */
+  TWO_FACTOR_CODE_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /**
+   * The Handle of a Member whose two-factor sign-in the next start turns off,
+   * once. See `applyOperatorTurnOff`.
+   */
+  TURN_OFF_TWO_FACTOR_FOR?: string;
   /** Invite inspection throttling: maximum attempts per window, per client IP (positive integer). */
   INVITE_INSPECT_RATE_LIMIT_MAX?: string;
   /** Invite inspection throttling: window length in seconds (positive integer). */
@@ -218,6 +227,14 @@ export interface ConfigEnv extends MailEnv {
   PROFILE_UPDATE_RATE_LIMIT_MAX?: string;
   /** Display name update throttling: window length in seconds (positive integer). */
   PROFILE_UPDATE_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** Ending a signed-in device's session: maximum attempts per window, per Member (positive integer). */
+  SESSION_END_RATE_LIMIT_MAX?: string;
+  /** Ending a signed-in device's session: window length in seconds (positive integer). */
+  SESSION_END_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** A Member cancelling a reset link an Admin made for them: maximum attempts per window (positive integer). */
+  ADMIN_RESET_CANCEL_RATE_LIMIT_MAX?: string;
+  /** A Member cancelling a reset link an Admin made for them: window length in seconds (positive integer). */
+  ADMIN_RESET_CANCEL_RATE_LIMIT_WINDOW_SECONDS?: string;
   /** WebSocket upgrade throttling: maximum attempts per window, per User (positive integer). */
   REALTIME_UPGRADE_RATE_LIMIT_MAX?: string;
   /** WebSocket upgrade throttling: window length in seconds (positive integer). */
@@ -252,6 +269,26 @@ export interface ConfigEnv extends MailEnv {
   NOTE_WRITE_RATE_LIMIT_MAX?: string;
   /** Note mutation throttling: window length in seconds (positive integer). */
   NOTE_WRITE_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** Channel join, leave, member add, and member remove throttling: maximum attempts per window, per Member (positive integer). */
+  CHANNEL_MEMBERSHIP_RATE_LIMIT_MAX?: string;
+  /** Channel join, leave, member add, and member remove throttling: window length in seconds (positive integer). */
+  CHANNEL_MEMBERSHIP_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** Conversation and Thread read marking throttling: maximum attempts per window, per Member (positive integer). */
+  READ_MARK_RATE_LIMIT_MAX?: string;
+  /** Conversation and Thread read marking throttling: window length in seconds (positive integer). */
+  READ_MARK_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** Notification preference change throttling: maximum attempts per window, per Member (positive integer). */
+  NOTIFICATION_PREFERENCE_RATE_LIMIT_MAX?: string;
+  /** Notification preference change throttling: window length in seconds (positive integer). */
+  NOTIFICATION_PREFERENCE_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** Message deletion throttling: maximum attempts per window, per Member (positive integer). */
+  MESSAGE_DELETE_RATE_LIMIT_MAX?: string;
+  /** Message deletion throttling: window length in seconds (positive integer). */
+  MESSAGE_DELETE_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** Push notification on/off throttling: maximum attempts per window, per Member (positive integer). */
+  PUSH_SUBSCRIPTION_RATE_LIMIT_MAX?: string;
+  /** Push notification on/off throttling: window length in seconds (positive integer). */
+  PUSH_SUBSCRIPTION_RATE_LIMIT_WINDOW_SECONDS?: string;
   /**
    * Pending Avatar upload reservation lifetime in seconds (positive integer;
    * default 900). Interrupted uploads older than this are swept by the DO alarm.
@@ -349,6 +386,16 @@ export const RATE_LIMIT_POLICIES = {
     windowEnvVar: "PASSWORD_CHANGE_RATE_LIMIT_WINDOW_SECONDS",
     defaultMaxAttempts: 10,
     defaultWindowSeconds: 900,
+    partition: "user",
+    resetOnSuccess: true,
+  },
+  // Each guess has about 3 chances in a million, so 10 an hour make a break-in
+  // unlikely for months, for someone who already has the password.
+  twoFactorCode: {
+    maxEnvVar: "TWO_FACTOR_CODE_RATE_LIMIT_MAX",
+    windowEnvVar: "TWO_FACTOR_CODE_RATE_LIMIT_WINDOW_SECONDS",
+    defaultMaxAttempts: 10,
+    defaultWindowSeconds: 3600,
     partition: "user",
     resetOnSuccess: true,
   },
@@ -514,6 +561,22 @@ export const RATE_LIMIT_POLICIES = {
     partition: "user",
     resetOnSuccess: false,
   },
+  sessionEnd: {
+    maxEnvVar: "SESSION_END_RATE_LIMIT_MAX",
+    windowEnvVar: "SESSION_END_RATE_LIMIT_WINDOW_SECONDS",
+    defaultMaxAttempts: 60,
+    defaultWindowSeconds: 900,
+    partition: "user",
+    resetOnSuccess: false,
+  },
+  adminResetCancel: {
+    maxEnvVar: "ADMIN_RESET_CANCEL_RATE_LIMIT_MAX",
+    windowEnvVar: "ADMIN_RESET_CANCEL_RATE_LIMIT_WINDOW_SECONDS",
+    defaultMaxAttempts: 20,
+    defaultWindowSeconds: 900,
+    partition: "user",
+    resetOnSuccess: false,
+  },
   realtimeUpgrade: {
     maxEnvVar: "REALTIME_UPGRADE_RATE_LIMIT_MAX",
     windowEnvVar: "REALTIME_UPGRADE_RATE_LIMIT_WINDOW_SECONDS",
@@ -576,6 +639,51 @@ export const RATE_LIMIT_POLICIES = {
     maxEnvVar: "PROJECT_WRITE_RATE_LIMIT_MAX",
     windowEnvVar: "PROJECT_WRITE_RATE_LIMIT_WINDOW_SECONDS",
     defaultMaxAttempts: 120,
+    defaultWindowSeconds: 60,
+    partition: "user",
+    resetOnSuccess: false,
+  },
+  // Joining, leaving, and adding or removing a member share one budget: each makes every open tab in
+  // the Channel fetch the member list again.
+  channelMembership: {
+    maxEnvVar: "CHANNEL_MEMBERSHIP_RATE_LIMIT_MAX",
+    windowEnvVar: "CHANNEL_MEMBERSHIP_RATE_LIMIT_WINDOW_SECONDS",
+    defaultMaxAttempts: 60,
+    defaultWindowSeconds: 60,
+    partition: "user",
+    resetOnSuccess: false,
+  },
+  // The web app marks as read by itself, so this has to stay far above fast reading on several
+  // devices.
+  readMark: {
+    maxEnvVar: "READ_MARK_RATE_LIMIT_MAX",
+    windowEnvVar: "READ_MARK_RATE_LIMIT_WINDOW_SECONDS",
+    defaultMaxAttempts: 1200,
+    defaultWindowSeconds: 60,
+    partition: "user",
+    resetOnSuccess: false,
+  },
+  notificationPreference: {
+    maxEnvVar: "NOTIFICATION_PREFERENCE_RATE_LIMIT_MAX",
+    windowEnvVar: "NOTIFICATION_PREFERENCE_RATE_LIMIT_WINDOW_SECONDS",
+    defaultMaxAttempts: 60,
+    defaultWindowSeconds: 60,
+    partition: "user",
+    resetOnSuccess: false,
+  },
+  messageDelete: {
+    maxEnvVar: "MESSAGE_DELETE_RATE_LIMIT_MAX",
+    windowEnvVar: "MESSAGE_DELETE_RATE_LIMIT_WINDOW_SECONDS",
+    defaultMaxAttempts: 60,
+    defaultWindowSeconds: 60,
+    partition: "user",
+    resetOnSuccess: false,
+  },
+  // A device with push on registers again on every page load.
+  pushSubscription: {
+    maxEnvVar: "PUSH_SUBSCRIPTION_RATE_LIMIT_MAX",
+    windowEnvVar: "PUSH_SUBSCRIPTION_RATE_LIMIT_WINDOW_SECONDS",
+    defaultMaxAttempts: 60,
     defaultWindowSeconds: 60,
     partition: "user",
     resetOnSuccess: false,
@@ -950,6 +1058,11 @@ export function resolveAvatarPendingMaxCount(env: ConfigEnv): number {
 export function resolveBackupStatusTokenHash(env: ConfigEnv): string | null {
   const raw = env.BACKUP_STATUS_TOKEN_SHA256?.trim().toLowerCase() ?? "";
   return /^[0-9a-f]{64}$/.test(raw) ? raw : null;
+}
+
+/** The Handle in the operator's `TURN_OFF_TWO_FACTOR_FOR`, typed with or without its @, or null when unset. */
+export function resolveTurnOffTwoFactorHandle(env: ConfigEnv): string | null {
+  return env.TURN_OFF_TWO_FACTOR_FOR?.trim().replace(/^@/, "").toLowerCase() || null;
 }
 
 /** Whether the status token setting holds something that is not a SHA-256 in hex. */

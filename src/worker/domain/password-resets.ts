@@ -12,19 +12,21 @@
  * transaction.
  * Callers must run these inside a DO transaction.
  */
-import type { PasswordResetSummary } from "../../shared/api";
+import type { AdminResetNotice, MemberSummary, PasswordResetSummary } from "../../shared/api";
 import {
   computeOneTimeTokenExpiry,
   computeSelfServiceResetExpiry,
   isOneTimeTokenPending,
   type OneTimeTokenTiming,
 } from "../auth/one-time-token";
-import { revokeSessionsForUser } from "./auth";
+import { isActiveAdmin, revokeSessionsForUser } from "./auth";
+import { readMemberSummary } from "./members";
 import type { DomainSqlStorage } from "./sql-storage";
 import {
   adminMemberRateLimitBucket,
   consumeRateLimit,
   consumeRateLimits,
+  memberRateLimitBucket,
   passwordResetRequestEmailRateLimitBucket,
   passwordResetRequestGlobalRateLimitBucket,
   passwordResetRequestIpRateLimitBucket,
@@ -95,7 +97,12 @@ export interface CreatePasswordResetInput {
 }
 
 export type CreatePasswordResetResult =
-  | { status: "created"; reset: PasswordResetSummary }
+  | {
+      status: "created";
+      reset: PasswordResetSummary;
+      /** Who the link is for, so the Worker can mail it to them. */
+      recipient: { email: string; displayName: string };
+    }
   | { status: "forbidden" }
   | { status: "not_found" }
   | { status: "member_deactivated" }
@@ -142,8 +149,8 @@ export function createPasswordReset(
   }
 
   const target = sql
-    .exec<{ id: string; status: string }>(
-      `SELECT u.id, m.status
+    .exec<{ id: string; email: string; display_name: string; status: string }>(
+      `SELECT u.id, u.email, u.display_name, m.status
          FROM users u
          JOIN memberships m ON m.user_id = u.id
         WHERE u.id = ?`,
@@ -196,7 +203,155 @@ export function createPasswordReset(
       usedAt: null,
       revokedAt: null,
     },
+    recipient: { email: target.email, displayName: target.display_name },
   };
+}
+
+/**
+ * The pending reset link an Admin made for this Member, or null. At most one
+ * exists, because each new one revokes the one before. A link the Member
+ * requested or made for themself is theirs and needs no warning.
+ */
+export function readAdminResetNotice(
+  sql: DomainSqlStorage,
+  userId: string,
+  nowMs: number = Date.now(),
+): AdminResetNotice | null {
+  const row = sql
+    .exec<{
+      id: string;
+      created_at: string;
+      expires_at: string;
+      creator_id: string;
+      handle: string;
+      display_name: string;
+    }>(
+      `SELECT pr.id, pr.created_at, pr.expires_at, u.id AS creator_id, u.handle, u.display_name
+         FROM password_resets pr
+         JOIN users u ON u.id = pr.created_by
+        WHERE pr.user_id = ? AND pr.created_by <> pr.user_id
+          AND pr.used_at IS NULL AND pr.revoked_at IS NULL AND pr.expires_at > ?
+        ORDER BY pr.created_at DESC
+        LIMIT 1`,
+      userId,
+      new Date(nowMs).toISOString(),
+    )
+    .toArray()[0];
+  return row === undefined
+    ? null
+    : {
+        id: row.id,
+        createdBy: { id: row.creator_id, handle: row.handle, displayName: row.display_name },
+        createdAt: row.created_at,
+        expiresAt: row.expires_at,
+      };
+}
+
+function revokeReset(sql: DomainSqlStorage, resetId: string, revokedBy: string, nowMs: number): void {
+  sql.exec(
+    "UPDATE password_resets SET revoked_at = ?, revoked_by = ? WHERE id = ? AND used_at IS NULL AND revoked_at IS NULL",
+    new Date(nowMs).toISOString(),
+    revokedBy,
+    resetId,
+  );
+}
+
+export interface CancelOwnAdminResetInput {
+  userId: string;
+  resetId: string;
+  maxAttempts: number;
+  windowSeconds: number;
+}
+
+export type CancelOwnAdminResetResult =
+  | { status: "cancelled" }
+  | { status: "not_found" }
+  | { status: "rate_limited"; retryAfterSeconds: number };
+
+/**
+ * Cancels the pending link an Admin made for the acting Member. Any other id,
+ * another Member's included, is `not_found`. Attempts have a window of their own,
+ * so nothing else the Member does can keep them from cancelling.
+ */
+export function cancelOwnAdminReset(
+  sql: DomainSqlStorage,
+  input: CancelOwnAdminResetInput,
+  nowMs: number = Date.now(),
+): CancelOwnAdminResetResult {
+  const rate = consumeRateLimit(
+    sql,
+    {
+      bucket: memberRateLimitBucket("adminResetCancel", input.userId),
+      maxAttempts: input.maxAttempts,
+      windowSeconds: input.windowSeconds,
+    },
+    nowMs,
+  );
+  if (!rate.allowed) {
+    return { status: "rate_limited", retryAfterSeconds: rate.retryAfterSeconds };
+  }
+  if (readAdminResetNotice(sql, input.userId, nowMs)?.id !== input.resetId) {
+    return { status: "not_found" };
+  }
+  revokeReset(sql, input.resetId, input.userId, nowMs);
+  return { status: "cancelled" };
+}
+
+export interface CancelPasswordResetInput {
+  actingUserId: string;
+  targetUserId: string;
+  resetId: string;
+  maxAttempts: number;
+  windowSeconds: number;
+}
+
+export type CancelPasswordResetResult =
+  | { status: "cancelled"; member: MemberSummary }
+  | { status: "forbidden" }
+  | { status: "not_found" }
+  | { status: "not_pending" }
+  | { status: "rate_limited"; retryAfterSeconds: number };
+
+/** Lets an Admin cancel any pending reset link of a Member, whoever made it. */
+export function cancelPasswordReset(
+  sql: DomainSqlStorage,
+  input: CancelPasswordResetInput,
+  nowMs: number = Date.now(),
+): CancelPasswordResetResult {
+  if (!isActiveAdmin(sql, input.actingUserId)) {
+    return { status: "forbidden" };
+  }
+  const rate = consumeRateLimit(
+    sql,
+    {
+      bucket: adminMemberRateLimitBucket(input.actingUserId),
+      maxAttempts: input.maxAttempts,
+      windowSeconds: input.windowSeconds,
+    },
+    nowMs,
+  );
+  if (!rate.allowed) {
+    return { status: "rate_limited", retryAfterSeconds: rate.retryAfterSeconds };
+  }
+  const reset = sql
+    .exec<{ expires_at: string; used_at: string | null; revoked_at: string | null }>(
+      "SELECT expires_at, used_at, revoked_at FROM password_resets WHERE id = ? AND user_id = ?",
+      input.resetId,
+      input.targetUserId,
+    )
+    .toArray()[0];
+  if (reset === undefined) {
+    return { status: "not_found" };
+  }
+  if (!isOneTimeTokenPending(timingFromRow(reset), nowMs)) {
+    return { status: "not_pending" };
+  }
+  revokeReset(sql, input.resetId, input.actingUserId, nowMs);
+  const member = readMemberSummary(sql, input.targetUserId, nowMs);
+  if (member === null) {
+    throw new Error("Member was not readable after cancelling a reset link.");
+  }
+  return { status: "cancelled", member };
 }
 
 export interface InspectPasswordResetInput {

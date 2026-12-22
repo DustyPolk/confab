@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 
-import type { AuthSessionResponse } from "../shared/api";
 import {
   validateSignInInput,
   type SignInFieldErrors,
@@ -8,9 +7,10 @@ import {
 } from "../shared/validation";
 import { ApiRequestError, signIn } from "./api";
 import { FORGOT_PASSWORD_PATH, handleSpaLinkClick } from "./router";
+import { withSignOutOnHold } from "./sign-out";
 
 interface SignInPageProps {
-  onAuthenticated: (session: AuthSessionResponse) => void;
+  onAuthenticated: () => void;
   /** Whether this deployment can email a reset link. Decides which password help the page shows. */
   emailEnabled: boolean;
   onNavigate: (path: string) => void;
@@ -20,7 +20,7 @@ interface SignInPageProps {
 
 const EMPTY_VALUES: SignInFormValues = { email: "", password: "" };
 
-type FieldName = keyof SignInFormValues;
+type FieldName = keyof SignInFieldErrors;
 
 function fieldInputId(name: FieldName): string {
   return `signin-${name}`;
@@ -33,7 +33,8 @@ function fieldErrorId(name: FieldName): string {
 /**
  * Sign-in screen for a configured deployment: email and password with inline
  * validation, loading and error states, and redirect to the application shell
- * on success. Unconfigured deployments are routed to setup by the App boot
+ * on success. When the server then asks for the second step, the same page asks for
+ * a code and sends it with the email and password, which stay in memory only. Unconfigured deployments are routed to setup by the App boot
  * flow, and already-authenticated visitors are routed to the shell.
  */
 export function SignInPage({
@@ -46,6 +47,10 @@ export function SignInPage({
   const [fieldErrors, setFieldErrors] = useState<SignInFieldErrors>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [keepsNothing, setKeepsNothing] = useState(false);
+  /** Which code the page asks for, once the password was right. */
+  const [secondStep, setSecondStep] = useState<"app" | "recovery" | null>(null);
+  const [code, setCode] = useState("");
   const formRef = useRef<HTMLFormElement>(null);
 
   useEffect(() => {
@@ -56,7 +61,14 @@ export function SignInPage({
     formRef.current?.querySelector<HTMLInputElement>(`#${fieldInputId(name)}`)?.focus();
   }
 
-  function handleChange(field: FieldName) {
+  function askFor(next: typeof secondStep): void {
+    setSecondStep(next);
+    setCode("");
+    setFieldErrors({});
+    setFormError(null);
+  }
+
+  function handleChange(field: keyof SignInFormValues) {
     return (event: React.ChangeEvent<HTMLInputElement>): void => {
       const value = event.target.value;
       setValues((current) => ({ ...current, [field]: value }));
@@ -78,7 +90,7 @@ export function SignInPage({
       return;
     }
 
-    const validation = validateSignInInput(values);
+    const validation = validateSignInInput(secondStep === null ? values : { ...values, code });
     if (!validation.ok) {
       setFieldErrors(validation.fields);
       setFormError(null);
@@ -93,10 +105,19 @@ export function SignInPage({
     setFieldErrors({});
     setFormError(null);
     try {
-      const session = await signIn(validation.values);
-      onAuthenticated(session);
+      await withSignOutOnHold(() =>
+        signIn(validation.values, { keepsDeviceCopy: !keepsNothing }),
+      );
+      onAuthenticated();
     } catch (error) {
       if (error instanceof ApiRequestError) {
+        if (error.code === "two_factor_required") {
+          askFor("app");
+          return;
+        }
+        if (error.code === "two_factor_wrong_code") {
+          setCode("");
+        }
         if (error.fields !== undefined && Object.keys(error.fields).length > 0) {
           setFieldErrors(error.fields as SignInFieldErrors);
           setFormError(null);
@@ -105,6 +126,10 @@ export function SignInPage({
             focusField(firstInvalid);
           }
           return;
+        }
+        if (error.code === "invalid_credentials") {
+          // The password may have changed since the first step.
+          askFor(null);
         }
         setFormError(error.message);
         if (error.code === "invalid_credentials") {
@@ -134,13 +159,17 @@ export function SignInPage({
 
       <main className="auth-card auth-card--narrow">
         <header className="auth-card-header">
-          <h1>Sign in</h1>
+          <h1>{secondStep === null ? "Sign in" : "Two-factor sign-in"}</h1>
           <p className="auth-intro">
-            Sign in with the email and password for your Confab account.
+            {secondStep === null
+              ? "Sign in with the email and password for your Confab account."
+              : secondStep === "app"
+                ? "Enter the 6-digit code from your authenticator app."
+                : "Enter one of the recovery codes you saved. Each works once."}
           </p>
         </header>
 
-        {notice !== null ? (
+        {notice !== null && secondStep === null ? (
           <p className="alert alert--success" role="status">
             {notice}
           </p>
@@ -161,58 +190,134 @@ export function SignInPage({
             </div>
           ) : null}
 
-          <div className="field">
-            <label htmlFor={fieldInputId("email")}>Email</label>
-            <input
-              id={fieldInputId("email")}
-              name="email"
-              type="email"
-              value={values.email}
-              onChange={handleChange("email")}
-              autoComplete="email"
-              autoCapitalize="none"
-              spellCheck={false}
-              disabled={submitting}
-              aria-invalid={fieldErrors.email !== undefined ? true : undefined}
-              aria-describedby={fieldErrors.email !== undefined ? fieldErrorId("email") : undefined}
-              autoFocus
-            />
-            {fieldErrors.email !== undefined ? (
-              <p className="field-error" id={fieldErrorId("email")}>
-                {fieldErrors.email}
-              </p>
-            ) : null}
-          </div>
+          {secondStep !== null ? (
+            <div className="field" key={secondStep}>
+              <label htmlFor={fieldInputId("code")}>
+                {secondStep === "app" ? "Code" : "Recovery code"}
+              </label>
+              <input
+                id={fieldInputId("code")}
+                name="code"
+                type="text"
+                value={code}
+                onChange={(event) => {
+                  setCode(event.target.value);
+                  setFieldErrors({});
+                  setFormError(null);
+                }}
+                autoComplete={secondStep === "app" ? "one-time-code" : "off"}
+                inputMode={secondStep === "app" ? "numeric" : undefined}
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                readOnly={submitting}
+                aria-invalid={fieldErrors.code !== undefined ? true : undefined}
+                aria-describedby={fieldErrors.code !== undefined ? fieldErrorId("code") : undefined}
+                autoFocus
+              />
+              {fieldErrors.code !== undefined ? (
+                <p className="field-error" id={fieldErrorId("code")} role="alert">
+                  {fieldErrors.code}
+                </p>
+              ) : null}
+            </div>
+          ) : (
+            <>
+              <div className="field">
+                <label htmlFor={fieldInputId("email")}>Email</label>
+                <input
+                  id={fieldInputId("email")}
+                  name="email"
+                  type="email"
+                  value={values.email}
+                  onChange={handleChange("email")}
+                  autoComplete="email"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  disabled={submitting}
+                  aria-invalid={fieldErrors.email !== undefined ? true : undefined}
+                  aria-describedby={fieldErrors.email !== undefined ? fieldErrorId("email") : undefined}
+                  autoFocus
+                />
+                {fieldErrors.email !== undefined ? (
+                  <p className="field-error" id={fieldErrorId("email")}>
+                    {fieldErrors.email}
+                  </p>
+                ) : null}
+              </div>
 
-          <div className="field">
-            <label htmlFor={fieldInputId("password")}>Password</label>
-            <input
-              id={fieldInputId("password")}
-              name="password"
-              type="password"
-              value={values.password}
-              onChange={handleChange("password")}
-              autoComplete="current-password"
-              disabled={submitting}
-              aria-invalid={fieldErrors.password !== undefined ? true : undefined}
-              aria-describedby={
-                fieldErrors.password !== undefined ? fieldErrorId("password") : undefined
-              }
-            />
-            {fieldErrors.password !== undefined ? (
-              <p className="field-error" id={fieldErrorId("password")}>
-                {fieldErrors.password}
-              </p>
-            ) : null}
-          </div>
+              <div className="field">
+                <label htmlFor={fieldInputId("password")}>Password</label>
+                <input
+                  id={fieldInputId("password")}
+                  name="password"
+                  type="password"
+                  value={values.password}
+                  onChange={handleChange("password")}
+                  autoComplete="current-password"
+                  disabled={submitting}
+                  aria-invalid={fieldErrors.password !== undefined ? true : undefined}
+                  aria-describedby={
+                    fieldErrors.password !== undefined ? fieldErrorId("password") : undefined
+                  }
+                />
+                {fieldErrors.password !== undefined ? (
+                  <p className="field-error" id={fieldErrorId("password")}>
+                    {fieldErrors.password}
+                  </p>
+                ) : null}
+              </div>
+
+              <div className="field">
+                <label className="checkbox-field">
+                  <input
+                    type="checkbox"
+                    name="keepsNothing"
+                    checked={keepsNothing}
+                    onChange={(event) => setKeepsNothing(event.target.checked)}
+                    disabled={submitting}
+                    aria-describedby="signin-keeps-nothing-hint"
+                  />
+                  <span>Don&apos;t keep Messages on this device</span>
+                </label>
+                <p className="field-hint" id="signin-keeps-nothing-hint">
+                  Choose this on a shared computer. Confab then opens more slowly.
+                </p>
+              </div>
+            </>
+          )}
 
           <button className="button button--primary button--block" type="submit" disabled={submitting}>
             {submitting ? "Signing in…" : "Sign in"}
           </button>
+          {secondStep !== null ? (
+            <>
+              <button
+                className="button button--ghost button--block"
+                type="button"
+                disabled={submitting}
+                onClick={() => askFor(secondStep === "app" ? "recovery" : "app")}
+              >
+                {secondStep === "app"
+                  ? "Use a recovery code instead"
+                  : "Use the authenticator app instead"}
+              </button>
+              <button
+                className="button button--ghost button--block"
+                type="button"
+                disabled={submitting}
+                onClick={() => askFor(null)}
+              >
+                Back
+              </button>
+            </>
+          ) : null}
         </form>
 
         <p className="auth-note" data-testid="password-help">
-          {emailEnabled ? (
+          {secondStep !== null ? (
+            "Lost both the app and your recovery codes? Only whoever runs this server can help."
+          ) : emailEnabled ? (
             <a
               className="auth-link"
               href={FORGOT_PASSWORD_PATH}

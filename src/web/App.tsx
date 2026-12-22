@@ -1,10 +1,15 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { fetchSession, fetchSetupStatus } from "./api";
 import { AppShell } from "./AppShell";
+import { ConnectionProvider } from "./connection";
 import { ContextMenuProvider } from "./context-menu/ContextMenuProvider";
+import { keepBuildForLater, replaceOldBuild, startedKeptBuild } from "./current-build";
+import { deviceCopy, type DeviceStart } from "./device-copy";
 import { ForgotPasswordPage } from "./ForgotPasswordPage";
 import { InvitePage } from "./InvitePage";
+import { applyOpening, requestOpening, type OpeningAddress } from "./opening";
+import { dropOpeningAnswers } from "./opening-answers";
+import { holdRequests, type RequestHold } from "./request-hold";
 import { ResetPage } from "./ResetPage";
 import {
   HOME_PATH,
@@ -16,18 +21,37 @@ import {
 } from "./router";
 import { SetupPage } from "./SetupPage";
 import { SignInPage } from "./SignInPage";
+import { finishSignOut, isSignOutPending } from "./sign-out";
 import { RealtimeProvider } from "./realtime";
 import { PresenceProvider } from "./presence";
 import { UserIdentityProvider } from "./user-identity";
-import type { AuthSessionResponse, MemberDirectoryEntry } from "../shared/api";
+import type { AuthSessionResponse, MemberDirectoryEntry, OpeningResponse } from "../shared/api";
+import { computeReconnectDelay } from "../shared/realtime";
 
 type AppState =
+  /** Reading the Device copy, which takes a few milliseconds: nothing shows yet. */
+  | { phase: "starting" }
   | { phase: "loading" }
   | { phase: "error"; message: string }
   | { phase: "setup" }
   | { phase: "unauthenticated" }
-  | { phase: "authenticated"; session: AuthSessionResponse };
+  | {
+      phase: "authenticated";
+      /** Tells one opening from the next, so that nothing on screen outlives it. */
+      opening: number;
+      session: AuthSessionResponse;
+      /** The mark of the opening answer, for the first WebSocket. Null until it arrives. */
+      openedMark: string | null;
+      /** What shows until the answer arrives. */
+      saved: DeviceStart["saved"];
+      serverReached: boolean;
+    };
 
+/** With no answer for this long, the Member is told, even though it may still come. */
+const SLOW_ANSWER_MS = 5_000;
+const SIGN_OUT_RETRY_MS = 15_000;
+const SIGN_OUT_PENDING_NOTICE =
+  "You are signed out on this device. Confab ends the session on the server when it can be reached.";
 const RESET_COMPLETE_NOTICE = "Your password has been updated. Sign in with your new password.";
 
 function canVisitAuthenticatedRoute(
@@ -70,6 +94,28 @@ function canVisitAuthenticatedRoute(
   }
 }
 
+/** Resolves when it is worth asking the server again. */
+function nextAttempt(attempt: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const onVisible = (): void => {
+      if (document.visibilityState === "visible") {
+        done();
+      }
+    };
+    const timer = setTimeout(done, computeReconnectDelay(attempt));
+    function done(): void {
+      clearTimeout(timer);
+      window.removeEventListener("online", done);
+      document.removeEventListener("visibilitychange", onVisible);
+      signal.removeEventListener("abort", done);
+      resolve();
+    }
+    window.addEventListener("online", done);
+    document.addEventListener("visibilitychange", onVisible);
+    signal.addEventListener("abort", done);
+  });
+}
+
 function LoadingScreen(): React.JSX.Element {
   return (
     <div className="auth-layout">
@@ -100,9 +146,12 @@ function ErrorScreen({ message, onRetry }: { message: string; onRetry: () => voi
 }
 
 /**
- * Top-level SPA flow: resolves setup state, then the session, and routes to
- * setup, the sign-in screen, the public invite and reset pages, or the
- * authenticated shell. No protected screen renders without an active session.
+ * Top-level SPA flow: shows the Device copy when there is one, asks
+ * once for the setup state, the session, and what the first screen needs, and
+ * routes to setup, the sign-in screen, the public invite and reset pages, or the
+ * authenticated shell. Apart from the Device copy, no protected screen renders
+ * without an active session. While the copy is on screen no request but the
+ * opening one is sent, and its answer updates the same screen in place.
  * Public `/invite` and `/reset` are available before sign-in; `/reset` is also
  * available to signed-in visitors so they can complete a reset (all sessions
  * are revoked on success and the User is sent to sign-in). Admin screens are
@@ -112,75 +161,241 @@ function ErrorScreen({ message, onRetry }: { message: string; onRetry: () => voi
  */
 export function App(): React.JSX.Element {
   const { pathname, search, navigate } = useAppRouter();
-  const [state, setState] = useState<AppState>({ phase: "loading" });
+  const [state, setState] = useState<AppState>({ phase: "starting" });
+  const openingRef = useRef<{ controller: AbortController; hold: RequestHold } | null>(null);
+  const openingCountRef = useRef(0);
+  const phaseRef = useRef(state.phase);
+  phaseRef.current = state.phase;
+  const userIdRef = useRef<string | null>(null);
+  userIdRef.current = state.phase === "authenticated" ? state.session.user.id : null;
   const [bootAttempt, setBootAttempt] = useState(0);
   const [signInNotice, setSignInNotice] = useState<string | null>(null);
-  // Whether "Forgot password?" is offered. Read from the public setup status at boot.
+  // Whether "Forgot password?" is offered. The opening answer says so.
   const [emailEnabled, setEmailEnabled] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
-    setState({ phase: "loading" });
+    const { signal } = controller;
+    const hold = holdRequests();
+    openingRef.current = { controller, hold };
+    openingCountRef.current += 1;
+    const opening = openingCountRef.current;
+    setState({ phase: "starting" });
+
+    /** Nobody is signed in here: the pages that show now may send requests. */
+    function endWith(next: AppState): void {
+      hold.drop();
+      setState(next);
+    }
 
     async function boot(): Promise<void> {
-      try {
-        const status = await fetchSetupStatus(controller.signal);
-        if (controller.signal.aborted) {
+      const currentAddress = (): OpeningAddress => {
+        const { pathname, search } = window.location;
+        return { pathname, search };
+      };
+      dropOpeningAnswers();
+      const first = currentAddress();
+      const route = parseAppRoute(first.pathname, first.search);
+      // Before the server is asked, so that a wipe after its answer is noticed.
+      const start = await deviceCopy.open(route);
+      if (signal.aborted) {
+        return;
+      }
+      if (start.signOutPending && !(await finishSignOut())) {
+        if (!signal.aborted) {
+          endWith({ phase: "unauthenticated" });
+        }
+        return;
+      }
+      if (signal.aborted) {
+        return;
+      }
+      const saved =
+        start.saved !== null &&
+        route.kind !== "reset" &&
+        canVisitAuthenticatedRoute(route, start.saved.shell.session.capabilities)
+          ? start.saved
+          : null;
+      setState(
+        saved === null
+          ? { phase: "loading" }
+          : {
+              phase: "authenticated",
+              opening,
+              session: saved.shell.session,
+              openedMark: null,
+              saved,
+              serverReached: true,
+            },
+      );
+      const setServerReached = (serverReached: boolean): void =>
+        setState((current) =>
+          current.phase === "authenticated" ? { ...current, serverReached } : current,
+        );
+
+      for (let attempt = 0; ; attempt += 1) {
+        const address = currentAddress();
+        const slowTimer = setTimeout(() => setServerReached(false), SLOW_ANSWER_MS);
+        let answer: OpeningResponse;
+        try {
+          answer = await requestOpening(address, signal);
+        } catch (error) {
+          if (signal.aborted) {
+            return;
+          }
+          if (saved === null) {
+            endWith({
+              phase: "error",
+              message:
+                error instanceof Error ? error.message : "Could not load Confab. Please try again.",
+            });
+            return;
+          }
+          hold.refuseChanges();
+          setServerReached(false);
+          await nextAttempt(attempt, signal);
+          if (signal.aborted) {
+            return;
+          }
+          continue;
+        } finally {
+          clearTimeout(slowTimer);
+        }
+        if (signal.aborted) {
           return;
         }
-        setEmailEnabled(status.emailEnabled);
-        if (status.setupRequired) {
-          setState({ phase: "setup" });
+
+        const { setupRequired, emailEnabled, opened } = answer;
+        setEmailEnabled(emailEnabled);
+        if (setupRequired || opened === null) {
+          endWith({ phase: setupRequired ? "setup" : "unauthenticated" });
+          await deviceCopy.wipe();
           return;
         }
-        const session = await fetchSession(controller.signal);
-        if (controller.signal.aborted) {
+        if ((attempt > 0 || startedKeptBuild()) && (await replaceOldBuild())) {
           return;
         }
-        setState(session === null ? { phase: "unauthenticated" } : { phase: "authenticated", session });
-      } catch (error) {
-        if (controller.signal.aborted) {
+        if (signal.aborted) {
           return;
         }
-        setState({
-          phase: "error",
-          message:
-            error instanceof Error ? error.message : "Could not load Confab. Please try again.",
-        });
+        const { session, mark: openedMark, keepsDeviceCopy } = opened;
+        deviceCopy.begin(session, keepsDeviceCopy);
+        applyOpening(address, opened);
+        if (saved?.shell.session.user.id === session.user.id) {
+          setState((current) =>
+            current.phase === "authenticated"
+              ? { ...current, session, openedMark, serverReached: true }
+              : current,
+          );
+          hold.release();
+        } else {
+          openingCountRef.current += 1;
+          endWith({
+            phase: "authenticated",
+            opening: openingCountRef.current,
+            session,
+            openedMark,
+            saved: null,
+            serverReached: true,
+          });
+        }
+        if (keepsDeviceCopy) {
+          keepBuildForLater();
+        }
+        return;
       }
     }
 
     void boot();
     return () => {
       controller.abort();
+      hold.drop();
     };
   }, [bootAttempt]);
 
-  const handleAuthenticated = useCallback(
-    (session: AuthSessionResponse): void => {
-      setSignInNotice(null);
-      setState({ phase: "authenticated", session });
-      navigate(HOME_PATH, { replace: true });
-    },
-    [navigate],
-  );
+  /** Stops an opening under way, whose answer would be about a session that has ended. */
+  const stopOpening = useCallback((): void => {
+    openingRef.current?.controller.abort();
+    openingRef.current?.hold.drop();
+    dropOpeningAnswers();
+  }, []);
+
+  // Signing in opens Confab like a reload does, so the first screen again needs one request.
+  const handleAuthenticated = useCallback((): void => {
+    setSignInNotice(null);
+    setState({ phase: "starting" });
+    navigate(HOME_PATH, { replace: true });
+    void deviceCopy.startOver().then(() => setBootAttempt((attempt) => attempt + 1));
+  }, [navigate]);
 
   const handleSignedOut = useCallback((): void => {
+    stopOpening();
+    void deviceCopy.wipe();
     setSignInNotice(null);
     setState({ phase: "unauthenticated" });
     navigate(SIGN_IN_PATH, { replace: true });
-  }, [navigate]);
+  }, [navigate, stopOpening]);
 
   const handleResetComplete = useCallback((): void => {
     // All sessions for the reset User were revoked; send the User to sign-in
     // with the new password.
+    stopOpening();
+    void deviceCopy.wipe();
     setState({ phase: "unauthenticated" });
     setSignInNotice(RESET_COMPLETE_NOTICE);
     navigate(SIGN_IN_PATH, { replace: true });
-  }, [navigate]);
+  }, [navigate, stopOpening]);
+
+  // Another tab ended the session that this one shows. Open again, to see what is true now.
+  useEffect(
+    () =>
+      deviceCopy.onEndedElsewhere(() => {
+        if (phaseRef.current === "authenticated") {
+          setBootAttempt((attempt) => attempt + 1);
+        }
+      }),
+    [],
+  );
+
+  // The Member signed out while the server could not be reached. Tell it as soon as it can be.
+  const [signOutPending, setSignOutPending] = useState(false);
+  useEffect(() => {
+    if (state.phase !== "unauthenticated" || !isSignOutPending()) {
+      setSignOutPending(false);
+      return;
+    }
+    setSignOutPending(true);
+    const controller = new AbortController();
+    const attempt = async (): Promise<void> => {
+      if (!(await finishSignOut()) || controller.signal.aborted) {
+        return;
+      }
+      controller.abort();
+      clearInterval(timer);
+      setSignOutPending(false);
+      const { pathname, search } = window.location;
+      const answer = await requestOpening({ pathname, search }).catch(() => null);
+      if (answer !== null) {
+        setEmailEnabled(answer.emailEnabled);
+      }
+    };
+    const timer = setInterval(() => void attempt(), SIGN_OUT_RETRY_MS);
+    window.addEventListener("online", () => void attempt(), { signal: controller.signal });
+    return () => {
+      controller.abort();
+      clearInterval(timer);
+    };
+  }, [state.phase]);
 
   const handleSessionChange = useCallback((session: AuthSessionResponse): void => {
-    setState({ phase: "authenticated", session });
+    if (userIdRef.current !== null && userIdRef.current !== session.user.id) {
+      // Someone else signed in with this browser meanwhile.
+      setBootAttempt((attempt) => attempt + 1);
+      return;
+    }
+    setState((current) =>
+      current.phase === "authenticated" ? { ...current, session } : current,
+    );
   }, []);
 
   const handleCurrentUserUpdated = useCallback((updated: MemberDirectoryEntry): void => {
@@ -198,7 +413,7 @@ export function App(): React.JSX.Element {
         return current;
       }
       return {
-        phase: "authenticated",
+        ...current,
         session: {
           ...current.session,
           user: {
@@ -268,6 +483,13 @@ export function App(): React.JSX.Element {
     navigate,
   ]);
 
+  const opened = state.phase === "authenticated" && state.openedMark !== null;
+  const serverReached = state.phase !== "authenticated" || state.serverReached;
+  const connection = useMemo(() => ({ opened, serverReached }), [opened, serverReached]);
+
+  if (state.phase === "starting") {
+    return <></>;
+  }
   if (state.phase === "loading") {
     return <LoadingScreen />;
   }
@@ -292,7 +514,7 @@ export function App(): React.JSX.Element {
         onAuthenticated={handleAuthenticated}
         emailEnabled={emailEnabled}
         onNavigate={navigate}
-        notice={signInNotice}
+        notice={signOutPending ? SIGN_OUT_PENDING_NOTICE : signInNotice}
       />
     );
   }
@@ -310,6 +532,8 @@ export function App(): React.JSX.Element {
   // the WebSocket cleanly.
   return (
     <RealtimeProvider
+      key={state.opening}
+      openedMark={state.openedMark}
       onSessionRefreshed={handleSessionChange}
       onSignedOut={handleSignedOut}
     >
@@ -319,14 +543,17 @@ export function App(): React.JSX.Element {
       >
         <PresenceProvider session={state.session}>
           <ContextMenuProvider routeKey={`${pathname}${search}`}>
-            <AppShell
-              session={state.session}
-              pathname={pathname}
-              search={search}
-              onNavigate={navigate}
-              onSessionChange={handleSessionChange}
-              onSignedOut={handleSignedOut}
-            />
+            <ConnectionProvider value={connection}>
+              <AppShell
+                session={state.session}
+                saved={state.saved}
+                pathname={pathname}
+                search={search}
+                onNavigate={navigate}
+                onSessionChange={handleSessionChange}
+                onSignedOut={handleSignedOut}
+              />
+            </ConnectionProvider>
           </ContextMenuProvider>
         </PresenceProvider>
       </UserIdentityProvider>

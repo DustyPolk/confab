@@ -14,9 +14,11 @@
  * state once per publish rather than once per User, and delivers both
  * Conversation/Message frames and affected-User `read-state.updated` frames
  * in a single snapshot pass. Events are best-effort after commit with no
- * replay log; reconnecting clients re-fetch authoritative state over HTTP.
+ * replay log; reconnecting clients re-fetch authoritative state over HTTP, and
+ * so does a first connection that is told `opening.outdated`.
  */
 import type {
+  AdminResetNotice,
   ConversationReadState,
   MemberDirectoryEntry,
   Message,
@@ -34,7 +36,10 @@ import {
   buildMessageCreatedEvent,
   buildMessageDeletedEvent,
   buildMessageUpdatedEvent,
+  buildAdminResetUpdatedEvent,
   buildNotificationPreferenceUpdatedEvent,
+  buildOpeningOutdatedEvent,
+  buildTwoFactorUpdatedEvent,
   buildPinUpdatedEvent,
   buildPresenceSnapshotEvent,
   buildPresenceUpdatedEvent,
@@ -43,10 +48,12 @@ import {
   buildSessionRevokedEvent,
   buildThreadReadStateUpdatedEvent,
   buildUserUpdatedEvent,
+  OPENED_QUERY_PARAM,
   type ChannelContentEvent,
   type PinUpdatedPayload,
   type RealtimeRevocationReason,
 } from "../../shared/realtime";
+import { readSessionDevice } from "../auth/device";
 import { buildSessionCookie, readSessionToken } from "../auth/session";
 import {
   resolveClientIpKey,
@@ -55,6 +62,7 @@ import {
   resolveRateLimit,
 } from "../config";
 import { authenticateRealtimeUpgrade } from "../domain/auth";
+import { checkConversationAccess } from "../domain/conversation-access";
 import { buildConversationSummaryForUser } from "../domain/conversations";
 import { readMessageViews } from "../domain/messages";
 import { readConversationReadStates, readThreadReadStates } from "../domain/read-state";
@@ -76,6 +84,7 @@ import {
   type SocketCandidate,
   type SocketIdentity,
 } from "./delivery";
+import { createRecentChanges, type RecentChanges } from "./recent-changes";
 import { validateRealtimeUpgradeRequest } from "./upgrade";
 
 const SOCKET_USER_TAG_PREFIX = "user:";
@@ -90,6 +99,18 @@ const SESSION_ROTATED_CLOSE_REASON = "session_rotated";
  * Holds weak references only (zero timers, zero SQLite state, zero leaks).
  */
 const notifiedDisconnectedSockets = new WeakSet<WebSocket>();
+
+const recentChangesByWorkspace = new WeakMap<DurableObjectState, RecentChanges>();
+
+/** What this Workspace announced lately (see `recent-changes.ts`). */
+export function recentChangesOf(state: DurableObjectState): RecentChanges {
+  let changes = recentChangesByWorkspace.get(state);
+  if (changes === undefined) {
+    changes = createRecentChanges();
+    recentChangesByWorkspace.set(state, changes);
+  }
+  return changes;
+}
 
 type SocketEntry = SocketCandidate<WebSocket>;
 
@@ -408,12 +429,14 @@ function listAudienceSockets(
  * SQLite `transactionSync` (see `planDeliveries`), then sends the resulting
  * frames and revocation closes. A revoked socket's User who has no socket left
  * is announced offline to the whole Workspace, as Presence is Workspace-wide.
+ * The announcement is remembered for Members whose first socket is on its way.
  */
 function deliverToAudience(
   state: DurableObjectState,
   audience: Audience,
   prepare: (ctx: DeliveryContext<SqlStorage>) => PayloadBuilder,
 ): void {
+  recentChangesOf(state).record(audience);
   const plan = state.storage.transactionSync(() => {
     const access: ConversationAccessCache = new Map();
     const sockets = listAudienceSockets(state, audience, access);
@@ -462,7 +485,7 @@ export async function acceptRealtimeUpgrade(
   env: Env,
   request: Request,
 ): Promise<RealtimeUpgradeOutcome> {
-  const { pathname } = new URL(request.url);
+  const { pathname, searchParams } = new URL(request.url);
   if (pathname !== "/ws") {
     return { response: errorResponse(404, "not_found", "Not found"), stateChanged: false };
   }
@@ -489,6 +512,7 @@ export async function acceptRealtimeUpgrade(
       sql,
       {
         tokenHash,
+        device: readSessionDevice(request),
         clientIp,
         userMaxAttempts: userUpgradeLimit.maxAttempts,
         userWindowSeconds: userUpgradeLimit.windowSeconds,
@@ -572,12 +596,28 @@ export async function acceptRealtimeUpgrade(
       sessionId: session.sessionId,
     }),
   );
-  publishPresenceOnConnect(state, pair[1], session.identity.user.id);
+  // Checked with the socket already accepted and nothing awaited in between, so
+  // each change is either found here or announced on the socket.
+  const mark = searchParams.get(OPENED_QUERY_PARAM);
+  const userId = session.identity.user.id;
+  if (
+    mark !== null &&
+    recentChangesOf(state).mayHaveChanged(
+      mark,
+      userId,
+      (conversationId) =>
+        checkConversationAccess(state.storage.sql, conversationId, userId).status === "allowed",
+    )
+  ) {
+    pair[1].send(JSON.stringify(buildOpeningOutdatedEvent()));
+  }
+  publishPresenceOnConnect(state, pair[1], userId);
   const headers = session.rolled
     ? {
-        "set-cookie": buildSessionCookie(sessionToken, {
-          secure: resolveCookieSecure(env),
-        }),
+        "set-cookie": buildSessionCookie(
+          { token: sessionToken, createdAt: session.sessionCreatedAt },
+          { secure: resolveCookieSecure(env) },
+        ),
       }
     : undefined;
   return {
@@ -1068,6 +1108,29 @@ export function publishNotificationPreferenceUpdated(
   level: NotificationPreferenceLevel,
 ): void {
   const payload = JSON.stringify(buildNotificationPreferenceUpdatedEvent(conversationId, level));
+  deliverToAudience(state, { kind: "users", userIds: [userId] }, () => (candidateUserId) =>
+    candidateUserId === userId ? [payload] : [],
+  );
+}
+
+/**
+ * Publishes `admin-reset.updated` strictly to every active socket of the
+ * Member the reset link is for, and to no other Member, Admins included.
+ */
+export function publishAdminResetUpdated(
+  state: DurableObjectState,
+  userId: string,
+  reset: AdminResetNotice | null,
+): void {
+  const payload = JSON.stringify(buildAdminResetUpdatedEvent(reset));
+  deliverToAudience(state, { kind: "users", userIds: [userId] }, () => (candidateUserId) =>
+    candidateUserId === userId ? [payload] : [],
+  );
+}
+
+/** Publishes `two-factor.updated` strictly to every active socket of one Member. */
+export function publishTwoFactorUpdated(state: DurableObjectState, userId: string): void {
+  const payload = JSON.stringify(buildTwoFactorUpdatedEvent());
   deliverToAudience(state, { kind: "users", userIds: [userId] }, () => (candidateUserId) =>
     candidateUserId === userId ? [payload] : [],
   );

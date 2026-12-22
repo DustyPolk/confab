@@ -9,13 +9,103 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- **With email on, Admins no longer see password reset links.** The link goes only to the Member's
+  address. If a Member has lost their mailbox, the operator has to help them.
+- A reset link that an Admin made before the upgrade keeps working for up to 7 days. The Member now sees
+  a warning about it, and the Member or an Admin can cancel it.
+- **Everyone now signs in again at least every 90 days.** The upgrade ends every session that began more
+  than 90 days ago, even one in use. Those Members have to sign in again, and their push notifications
+  stop until they do. Tell them before you upgrade.
+- Take a backup first. The database migrates from schema 29 to 32 (Migration 30: browser and system
+  names for each session, and the 90-day limit; Migration 31: whether a session may keep Messages on
+  the device; Migration 32: two-factor sign-in, off for everyone). An earlier image refuses the migrated data.
+- **Copy Caddy's certificates once, before `docker compose up -d`.** Caddy no longer runs as root, so it
+  keeps its certificates in a new volume, `confab_proxy-data`. The command is in
+  `docs/deployment.md`, "Upgrade steps", step 2. If you skip it, Caddy gets new certificates by
+  itself, which counts toward the certificate authority's rate limit. The old volumes stay as they
+  were, for going back or restoring an older snapshot.
+- `docker/Caddyfile` must be readable by everyone (mode `0644`), because Caddy no longer reads it as
+  root.
+- workerd may now use at most 2 GiB of memory and Caddy 1 GiB. That suits about 2,000 connected
+  Members. For more, set `CONFAB_WORKERD_MEMORY` (and `CONFAB_CADDY_MEMORY`) in `env/production.env`.
+- **Backups now contain the authenticator keys** of Members who use two-factor sign-in. Someone with a
+  backup could make their codes, though not their passwords. Keep the server's clock right (NTP), or
+  codes are refused.
+- Snapshots taken before this release still restore. They bring back their own `compose.yaml`, with
+  Caddy as root and no limits, and the restore says so: put this release's `compose.yaml` back
+  afterwards and run `docker compose up -d`.
+
+- **Browsers now keep recent Messages on the device**, private Channels and DMs included, so that Confab
+  opens at once. Tell Members who share a computer to choose "Don't keep Messages on this device" when
+  they sign in. Sessions from before the upgrade keep a copy; sign out and in again to choose.
+
+### Security
+
+- With email on, a password reset that an Admin starts is emailed only to the Member and never shown to
+  the Admin, even when sending fails. Before, an Admin could use the link to take over the account and
+  read its private Channels and DMs.
+- Caddy runs without root and with no Linux capabilities. Both production containers have memory and
+  process limits. A restore refuses a snapshot that drops any of these settings.
+- The Node, workerd, and Caddy images are pinned by digest as well as version, and Dependabot proposes
+  updates. The backup helper images are pinned the same way.
+
 ### Added
 
+- **Two-factor sign-in.** A Member can turn it on in their profile, on the **Password** tab. Signing in
+  then also needs a code from an authenticator app, or one of ten recovery codes. No password reset and
+  no Admin gets past it. Their other devices are told when it is turned on or off, and when a recovery
+  code is used. `TWO_FACTOR_CODE_RATE_LIMIT_MAX` (10) and `TWO_FACTOR_CODE_RATE_LIMIT_WINDOW_SECONDS`
+  (3600) limit wrong codes.
+- Whoever runs the server can turn it off for a Member who lost the app and the recovery codes: set
+  `TURN_OFF_TWO_FACTOR_FOR` to their Handle and restart (`docs/deployment.md`, "Turning off someone's
+  two-factor sign-in"). It works once.
+- **Confab opens at once.** It shows the sidebar and the newest Messages from a copy on the device, then
+  updates them in place when the server answers. The copy holds at most 50 Messages of each of the 30
+  Conversations opened last. Signing out wipes it, and `docs/security-model.md` has all the limits.
+- Opening Confab and switching between Conversations take much less work, which shows most on a phone.
+- The sign-in page offers **Don't keep Messages on this device**, for a shared computer.
+- When the server can't be reached, Confab opens anyway, says "Not connected", and shows what the device
+  has. Nothing can be sent until the server is back; then Confab updates by itself. Signing out works
+  without a connection too.
+- When an Admin makes a password reset link for a Member, every device where that Member is signed in
+  shows who made it and when, until it is used, cancelled, or expired. The Member can cancel it there.
+  `ADMIN_RESET_CANCEL_RATE_LIMIT_MAX` (20) and `ADMIN_RESET_CANCEL_RATE_LIMIT_WINDOW_SECONDS` (900)
+  limit how often a Member can try.
+- Admins can cancel a pending password reset link on the Members screen.
+- **Where you're signed in**: the profile has a **Devices** tab that lists each browser a Member is signed
+  in with, when they signed in there, and when it was last used, with a button to sign it out. That ends
+  it at once, closes its connections, and stops its push notifications. Confab stores only the names of
+  the browser and system for this, and no IP address. A device that signed in before the upgrade shows
+  as "Unknown device" until it is next used. `SESSION_END_RATE_LIMIT_MAX` and
+  `SESSION_END_RATE_LIMIT_WINDOW_SECONDS` limit how often a Member can do it.
 - The Account menu (**You** on a phone) has a **Notifications** item, which opens the push and other
   alert settings directly.
+- For contributors: `pnpm check:speed` times opening, switching, sending, and typing in a browser. It
+  runs on every pull request and fails one that makes them slower (`docs/performance.md`).
+- Every request that changes something, except signing out, now has a rate limit. New per-Member
+  settings, each with `_WINDOW_SECONDS` (60) beside `_MAX`: `CHANNEL_MEMBERSHIP_RATE_LIMIT_*` (60:
+  joining, leaving, and adding or removing a member), `READ_MARK_RATE_LIMIT_*` (1200),
+  `NOTIFICATION_PREFERENCE_RATE_LIMIT_*` (60), `MESSAGE_DELETE_RATE_LIMIT_*` (60), and
+  `PUSH_SUBSCRIPTION_RATE_LIMIT_*` (60). Removing an Avatar counts against `AVATAR_UPLOAD_RATE_LIMIT_*`.
+  Normal use does not reach them; a script that adds many members to Channels may need a higher
+  `CHANNEL_MEMBERSHIP_RATE_LIMIT_MAX`.
+
+### Changed
+
+- Opening Confab takes one request instead of a chain of four, so Messages show sooner after a reload or
+  a sign-in, above all on a slow connection. Tabs from before the upgrade keep working.
+- Going back to a Conversation opened earlier in the same tab shows it at once, where you left it, with
+  what happened meanwhile already in it. It no longer waits for the server. The last 30 opened
+  Conversations are kept in the tab's memory until you sign out, reload, or lose access to them.
+- A session ends 90 days after sign-in, however often it is used. It still ends after 30 days without
+  use. Changing the password does not start the 90 days again.
 
 ### Fixed
 
+- A Message, a password reset warning, or any other change that arrives just after Confab was opened, before
+  its live connection is up, no longer stays hidden until the next reload or reconnect.
 - Switching between a Channel's Notes, Projects, and Whiteboards no longer flashes "Loading…". The
   lists stay loaded and live while the Channel is open.
 - In the Home Screen app on an iPhone, the message box, tab bar, menus, and dialogs no longer run into

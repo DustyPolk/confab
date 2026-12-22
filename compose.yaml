@@ -33,6 +33,11 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+    # A fault here can't take the whole server down. 2 GiB is well above the
+    # 1,134 MiB measured with 2,000 connected Members (docs/capacity.md).
+    # Change it with CONFAB_WORKERD_MEMORY in env/production.env.
+    mem_limit: ${CONFAB_WORKERD_MEMORY:-2g}
+    pids_limit: 256
     # SIGTERM drains requests and closes SQLite cleanly before SIGKILL.
     stop_grace_period: 30s
     expose:
@@ -51,17 +56,26 @@ services:
       - backend
 
   caddy:
-    image: caddy:2.11.9
+    image: caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7
     restart: unless-stopped
+    # Not root, and not workerd's account either. The image lets any account
+    # write in /data/caddy and /config/caddy, so new volumes need no setup.
+    user: "65533:65533"
     # Caddy keeps its certificate/data storage and config in named volumes, so
-    # its root filesystem can stay read-only too. It only needs to bind 80/443.
+    # its root filesystem can stay read-only too.
     read_only: true
     cap_drop:
       - ALL
-    cap_add:
-      - NET_BIND_SERVICE
+    # Lets an account without capabilities bind ports 80 and 443, in this
+    # container's own network namespace only.
+    sysctls:
+      net.ipv4.ip_unprivileged_port_start: 0
     security_opt:
       - no-new-privileges:true
+    # Caddy used about 330 MiB with 2,000 open WebSockets. Change the limit with
+    # CONFAB_CADDY_MEMORY in env/production.env.
+    mem_limit: ${CONFAB_CADDY_MEMORY:-1g}
+    pids_limit: 256
     stop_grace_period: 10s
     depends_on:
       - workerd
@@ -78,8 +92,8 @@ services:
       - "${CONFAB_HTTPS_BIND:-0.0.0.0}:443:443/udp"
     volumes:
       - ./docker/Caddyfile:/etc/caddy/Caddyfile:ro
-      - caddy-data:/data
-      - caddy-config:/config
+      - proxy-data:/data
+      - proxy-config:/config
     networks:
       - edge
       - backend
@@ -98,5 +112,7 @@ volumes:
   # Workspace DO SQLite state and local R2 Attachment bytes live here together.
   data:
   # Caddy certificates and ACME account state (reissuable; excluded from backups).
-  caddy-data:
-  caddy-config:
+  # Releases before Caddy ran without root kept them in caddy-data and
+  # caddy-config, which belong to root; docs/deployment.md, "Upgrade steps".
+  proxy-data:
+  proxy-config:

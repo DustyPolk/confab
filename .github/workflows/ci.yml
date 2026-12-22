@@ -12,6 +12,11 @@ on:
       - ".scratch/**"
       - "LICENSE"
   workflow_dispatch:
+    inputs:
+      speed_runs:
+        description: Runs of the speed check, each on its own runner, such as [1,2,3,4,5]
+        type: string
+        default: "[1]"
 
 permissions:
   contents: read
@@ -21,6 +26,35 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # The limits in docs/performance.md. A job of its own, because the other tests
+  # would slow the browser it times. More than one run is for choosing the
+  # allowances. Each gets its own runner, because some are faster than others.
+  speed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        run: ${{ fromJSON(inputs.speed_runs || '[1]') }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26.12.1
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Chromium
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Speed check
+        run: pnpm check:speed
+
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 25

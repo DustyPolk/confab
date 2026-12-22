@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { AuthSessionResponse, MemberDirectoryEntry } from "../shared/api";
 import { formatThreadReplyCount } from "../shared/threads";
+import { LoadingNote, useConnection } from "./connection";
 import { useAppMenuActions } from "./context-menu/app-actions";
 import { findSentMessage, resolveMessageRegionMenu } from "./context-menu/message-region";
 import { useContextMenuTargets } from "./context-menu/use-context-menu-targets";
@@ -63,6 +64,7 @@ export function ThreadPanel({
   onUnpinMessage,
   conversationPath,
 }: ThreadPanelProps): React.JSX.Element {
+  const { serverReached } = useConnection();
   const userId = session.user.id;
   const { resolveUser } = useUserIdentity();
   const resetKey = `thread:${conversationId}:${thread.rootMessageId}`;
@@ -178,7 +180,7 @@ export function ThreadPanel({
 
   const appActions = useAppMenuActions();
   const messageMenuTargets = useContextMenuTargets((target) =>
-    resolveMessageRegionMenu(target, {
+    !serverReached ? null : resolveMessageRegionMenu(target, {
       viewerId: userId,
       canModeratePublicChannel,
       wired: {
@@ -237,9 +239,7 @@ export function ThreadPanel({
             </button>
           </div>
         ) : thread.loading ? (
-          <p className="muted timeline-loading" role="status">
-            Loading thread…
-          </p>
+          <LoadingNote className="timeline-loading">Loading thread…</LoadingNote>
         ) : root === null || rootEntry === null ? (
           <div className="channel-list-state">
             <div className="alert alert--error" role="alert">

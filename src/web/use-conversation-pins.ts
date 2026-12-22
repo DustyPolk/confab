@@ -1,17 +1,21 @@
-import { useCallback, useEffect, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 
 import type { ConversationPin } from "../shared/api";
-import type { RealtimeEvent } from "../shared/realtime";
 import {
   ApiRequestError,
-  fetchConversationPins,
   pinMessage as apiPinMessage,
   unpinMessage as apiUnpinMessage,
 } from "./api";
-import { applyPinEvent, withoutPin } from "./pin-state";
-import { useRealtime } from "./realtime";
-import type { AccessEndHandlers } from "./live-resource";
-import { useLiveResource } from "./use-live-resource";
+import type { AccessEndHandlers, LiveResourceSnapshot } from "./live-resource";
+import { useOpenedConversations } from "./opened-conversations-context";
+import { withoutPin } from "./pin-state";
+
+const NOTHING_OPEN: LiveResourceSnapshot<readonly ConversationPin[]> = {
+  value: null,
+  error: null,
+  gone: false,
+};
+const noSubscription = (): (() => void) => () => undefined;
 
 export interface ConversationPinsController {
   readonly pins: readonly ConversationPin[] | null;
@@ -24,46 +28,23 @@ export interface ConversationPinsController {
   readonly unpinMessage: (messageId: string) => Promise<void>;
 }
 
-/** Loads the Pins of one Conversation, or of none while its ID is null, and keeps them live. */
+/** The live Pins of the open Conversation, or of none while its ID is null. */
 export function useConversationPins(
   conversationId: string | null,
   handlers: AccessEndHandlers,
 ): ConversationPinsController {
   const { onSignedOut, onAccessLost } = handlers;
-  const { subscribe } = useRealtime();
-  const load = useMemo(
-    () =>
-      conversationId === null
-        ? null
-        : async (signal: AbortSignal): Promise<readonly ConversationPin[]> =>
-            (await fetchConversationPins(conversationId, signal)).pins,
-    [conversationId],
+  const opened = useOpenedConversations();
+  const store = conversationId === null ? null : opened.get(conversationId).pins;
+  useEffect(() => {
+    store?.resume();
+    return () => store?.pause();
+  }, [store]);
+  const { value: pins, error } = useSyncExternalStore(
+    store?.subscribe ?? noSubscription,
+    store?.getSnapshot ?? (() => NOTHING_OPEN),
   );
-  const applyEvent = useCallback(
-    (pins: readonly ConversationPin[], event: RealtimeEvent) =>
-      conversationId === null ? pins : applyPinEvent(pins, conversationId, event),
-    [conversationId],
-  );
-  const {
-    value: pins,
-    error,
-    retry,
-    refresh,
-    change,
-  } = useLiveResource(load, applyEvent, handlers, {
-    keepContent: true,
-  });
-
-  // The event says that a Pin was added, but does not carry it.
-  useEffect(
-    () =>
-      subscribe((event) => {
-        if (event.type === "pin.updated" && event.payload.conversationId === conversationId) {
-          refresh();
-        }
-      }),
-    [conversationId, refresh, subscribe],
-  );
+  const retry = useCallback((): void => store?.retry(), [store]);
 
   /** Ends the session or the access that a refused request says is lost. */
   const handleRefusal = useCallback(
@@ -74,7 +55,7 @@ export function useConversationPins(
           return;
         }
         if (caught.status === 403 || caught.status === 404) {
-          await onAccessLost();
+          await onAccessLost(caught);
         }
       }
       throw caught;
@@ -89,12 +70,12 @@ export function useConversationPins(
       }
       try {
         const { pin } = await apiPinMessage(conversationId, messageId);
-        change((current) => [pin, ...withoutPin(current, pin.message.id)], []);
+        store?.change((current) => [pin, ...withoutPin(current, pin.message.id)], []);
       } catch (caught) {
         await handleRefusal(caught);
       }
     },
-    [conversationId, change, handleRefusal],
+    [conversationId, store, handleRefusal],
   );
 
   const unpinMessage = useCallback(
@@ -104,12 +85,12 @@ export function useConversationPins(
       }
       try {
         await apiUnpinMessage(conversationId, messageId);
-        change((current) => withoutPin(current, messageId));
+        store?.change((current) => withoutPin(current, messageId));
       } catch (caught) {
         await handleRefusal(caught);
       }
     },
-    [conversationId, change, handleRefusal],
+    [conversationId, store, handleRefusal],
   );
 
   const pinnedMessageIds = useMemo(

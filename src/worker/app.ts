@@ -45,6 +45,8 @@ import {
   handleAdminInvitesList,
   handleInviteAccept,
   handleInviteInspect,
+  handleAdminResetCancel,
+  handleAdminResetNoticeGet,
   handlePasswordResetAccept,
   handlePasswordResetInspect,
 } from "./routes/invites";
@@ -59,6 +61,7 @@ import {
   handleMessageReactionAdd,
   handleMessageReactionRemove,
 } from "./routes/messages";
+import { handleOpening } from "./routes/opening";
 import { handlePasswordResetRequest } from "./routes/password-reset-request";
 import { BACKUP_STATUS_POST_PATH, handleAdminBackupStatus, handleBackupStatusPost } from "./routes/backup-status";
 import {
@@ -96,10 +99,19 @@ import {
   handleWhiteboardSave,
   handleWhiteboardsList,
 } from "./routes/whiteboards";
+import { handleSessionEnd, handleSessionsList } from "./routes/sessions";
 import { handleHealth, handleRealtime } from "./routes/system";
+import {
+  handleTwoFactorConfirm,
+  handleTwoFactorGet,
+  handleTwoFactorNoticesDismiss,
+  handleTwoFactorOff,
+  handleTwoFactorStart,
+} from "./routes/two-factor";
 import {
   handleAdminEmailTest,
   handleAdminMemberPasswordReset,
+  handleAdminMemberPasswordResetCancel,
   handleAdminMemberUpdate,
   handleAdminMembersList,
   handleMembersList,
@@ -110,9 +122,12 @@ import {
 } from "./routes/workspace";
 import { handleSpaAsset, handleStaticAsset } from "./static-assets";
 
-const API_ROUTES = defineRoutes<Env, ExecutionContext, AuthContext>((r) => [
+export const API_ROUTES = defineRoutes<Env, ExecutionContext, AuthContext>((r) => [
   // Deployment health
   r.public("GET", "/api/health", handleHealth),
+
+  // Opening Confab
+  r.public("GET", "/api/opening", handleOpening),
 
   // Setup, Workspace & Members
   r.public("GET", "/api/setup", handleSetupStatus),
@@ -125,6 +140,11 @@ const API_ROUTES = defineRoutes<Env, ExecutionContext, AuthContext>((r) => [
   r.admin("GET", "/api/admin/members", handleAdminMembersList),
   r.admin("PATCH", "/api/admin/members/:userId", handleAdminMemberUpdate),
   r.admin("POST", "/api/admin/members/:userId/password-resets", handleAdminMemberPasswordReset),
+  r.admin(
+    "DELETE",
+    "/api/admin/members/:userId/password-resets/:resetId",
+    handleAdminMemberPasswordResetCancel,
+  ),
 
   // Auth, Profile & Avatars
   r.public("POST", "/api/auth/login", handleAuthLogin),
@@ -132,6 +152,13 @@ const API_ROUTES = defineRoutes<Env, ExecutionContext, AuthContext>((r) => [
   r.member("GET", "/api/auth/me", handleAuthMeGet),
   r.member("PATCH", "/api/auth/me", handleAuthMePatch),
   r.member("POST", "/api/auth/me/password", handleChangePassword),
+  r.member("GET", "/api/auth/sessions", handleSessionsList),
+  r.member("DELETE", "/api/auth/sessions/:sessionId", handleSessionEnd),
+  r.member("GET", "/api/auth/me/two-factor", handleTwoFactorGet),
+  r.member("POST", "/api/auth/me/two-factor", handleTwoFactorStart),
+  r.member("POST", "/api/auth/me/two-factor/confirm", handleTwoFactorConfirm),
+  r.member("POST", "/api/auth/me/two-factor/off", handleTwoFactorOff),
+  r.member("POST", "/api/auth/me/two-factor/notices", handleTwoFactorNoticesDismiss),
   r.member("PUT", "/api/auth/me/avatar", handleAvatarUpload),
   r.member("DELETE", "/api/auth/me/avatar", handleAvatarRemove),
   r.member("GET", "/api/avatars/:avatarId", handleAvatarDownload),
@@ -142,6 +169,8 @@ const API_ROUTES = defineRoutes<Env, ExecutionContext, AuthContext>((r) => [
   r.public("POST", "/api/password-resets/request", handlePasswordResetRequest),
   r.public("POST", "/api/password-resets/inspect", handlePasswordResetInspect),
   r.public("POST", "/api/password-resets/accept", handlePasswordResetAccept),
+  r.member("GET", "/api/auth/me/admin-reset", handleAdminResetNoticeGet),
+  r.member("DELETE", "/api/auth/me/admin-reset/:resetId", handleAdminResetCancel),
   r.admin("GET", "/api/admin/invites", handleAdminInvitesList),
   r.admin("POST", "/api/admin/invites", handleAdminInviteCreate),
   r.admin("POST", "/api/admin/invites/:inviteId/resend", handleAdminInviteResend),
@@ -245,7 +274,11 @@ const apiRouter = createRouter({
   onAuthenticatedResponse: (response, { env, auth }) =>
     attachRolledSessionCookie(
       response,
-      { token: auth.auth.sessionToken, rolled: auth.auth.rolled },
+      {
+        token: auth.auth.sessionToken,
+        createdAt: auth.auth.sessionCreatedAt,
+        rolled: auth.auth.rolled,
+      },
       { secure: resolveCookieSecure(env) },
     ),
 });

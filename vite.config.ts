@@ -8,7 +8,7 @@ import { defineConfig, type Plugin } from "vite";
 // In the development Compose stack, Vite proxies API and WebSocket traffic to
 // the workerd service. When Vite runs on the host, workerd listens on loopback.
 //
-// The proxy keys are anchored regexes (`/api` or `/api/...`, `/ws` or `/ws/...`)
+// The proxy keys are anchored regexes (`/api` or `/api/...`, `/ws`, `/ws?...` or `/ws/...`)
 // rather than plain `/api`/`/ws` prefixes: the SPA's own `src/web/api.ts` module
 // is served by Vite at `/api.ts` in dev, and a prefix match would forward that
 // module request (and any other `/api.*` Vite module) to workerd as a 404 JSON
@@ -117,7 +117,7 @@ export default defineConfig({
         target: workerdUrl,
         changeOrigin: false,
       },
-      "^/ws(?:/|$)": {
+      "^/ws(?:[/?]|$)": {
         target: workerdUrl,
         changeOrigin: false,
         ws: true,

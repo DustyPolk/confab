@@ -1,4 +1,5 @@
 import type { ApiErrorBody } from "../shared/api";
+import { readSessionDevice } from "./auth/device";
 import { readSessionToken } from "./auth/session";
 import { resolveCookieSecure } from "./config";
 import type { SessionIdentity } from "./domain/auth";
@@ -68,6 +69,8 @@ export interface AuthenticatedRequest {
   identity: SessionIdentity;
   /** Raw opaque session token from the cookie; used to re-issue the rolling cookie. */
   sessionToken: string;
+  /** When the session began, which bounds how long its cookie may last. */
+  sessionCreatedAt: string;
   /** Server-side session record id backing the cookie; used for logout and session retention. */
   sessionId: string;
   /** Whether this request rolled the server-side session expiry forward. */
@@ -225,7 +228,10 @@ export async function authenticateRequest(
 
   const tokenHash = await hashSessionToken(sessionToken);
   const workspace = getWorkspace(ctx);
-  const session = await workspace.authenticateSession({ tokenHash });
+  const session = await workspace.authenticateSession({
+    tokenHash,
+    device: readSessionDevice(request),
+  });
   if (session === null) {
     return { ok: false, response: unauthenticatedResponse() };
   }
@@ -235,6 +241,7 @@ export async function authenticateRequest(
     auth: {
       identity: session.identity,
       sessionToken,
+      sessionCreatedAt: session.sessionCreatedAt,
       sessionId: session.sessionId,
       rolled: session.rolled,
     },

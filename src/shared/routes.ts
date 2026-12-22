@@ -89,6 +89,26 @@ export type AppRoute =
   | { kind: "admin_workspace" }
   | { kind: "unknown" };
 
+/** The routes that show a Conversation, or something in one. */
+export type ConversationRoute = Extract<
+  AppRoute,
+  { kind: "home" | "channel" | "channel_projects" | "channel_whiteboards" | "channel_notes" | "dm" }
+>;
+
+export function isConversationRoute(route: AppRoute): route is ConversationRoute {
+  switch (route.kind) {
+    case "home":
+    case "channel":
+    case "channel_projects":
+    case "channel_whiteboards":
+    case "channel_notes":
+    case "dm":
+      return true;
+    default:
+      return false;
+  }
+}
+
 /** Builds the SPA path for one Channel from its immutable slug. */
 export function channelPath(slug: string): string {
   return `${CHANNEL_DIRECTORY_PATH}/${encodeURIComponent(slug)}`;

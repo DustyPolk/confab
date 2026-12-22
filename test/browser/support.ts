@@ -12,14 +12,15 @@ export interface BrowserMonitor {
  * Records every failed request except the SPA's own cancellations.
  *
  * The SPA cancels its in-flight requests with AbortController when a view
- * changes, and Chromium reports that as ERR_ABORTED. Whether a request is still
+ * changes, and Chromium reports that as ERR_ABORTED (WebKit: "Load request
+ * cancelled"). Whether a request is still
  * in flight at that moment depends on machine speed, so it is not a failure.
  * Network and server failures use other codes.
  */
 export function recordFailedRequests(page: Page, failedRequests: string[]): void {
   page.on("requestfailed", (request) => {
     const errorText = request.failure()?.errorText ?? "failed";
-    if (errorText === "net::ERR_ABORTED") {
+    if (errorText === "net::ERR_ABORTED" || errorText === "Load request cancelled") {
       return;
     }
     failedRequests.push(`${request.method()} ${request.url()}: ${errorText}`);
@@ -93,7 +94,7 @@ export async function waitForRealtimeConnected(page: Page): Promise<void> {
  */
 export async function controlRealtime(page: Page): Promise<{ reconnect(): Promise<void> }> {
   const connections: WebSocketRoute[] = [];
-  await page.routeWebSocket("**/ws", (connection) => {
+  await page.routeWebSocket(/\/ws(\?|$)/, (connection) => {
     connection.connectToServer();
     connections.push(connection);
   });
@@ -105,6 +106,25 @@ export async function controlRealtime(page: Page): Promise<{ reconnect(): Promis
       await waitForRealtimeConnected(page);
     },
   };
+}
+
+/**
+ * Keeps the page's next realtime connections from reaching the server until
+ * `release`. `requested` resolves when the page asks for the first one.
+ */
+export async function holdRealtime(
+  page: Page,
+): Promise<{ requested: Promise<void>; release(): void }> {
+  let onRequested = (): void => undefined;
+  let release = (): void => undefined;
+  const requested = new Promise<void>((resolve) => (onRequested = resolve));
+  const released = new Promise<void>((resolve) => (release = resolve));
+  await page.routeWebSocket(/\/ws(\?|$)/, async (connection) => {
+    onRequested();
+    await released;
+    connection.connectToServer();
+  });
+  return { requested, release: () => release() };
 }
 
 /** Signs a browser page in through the real /signin form and waits for the shell. */
@@ -119,12 +139,16 @@ export async function signInThroughUi(
   await page.getByLabel("Password").fill(password);
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page).toHaveURL(`${app.baseUrl}/`);
+  // The address changes before the answer that opens Confab arrives.
+  await expect(page.locator(".shell")).toBeVisible();
 }
 
 /** On a phone (`<= 760px`), goes to the Home screen, where the Channels and DMs are. */
 export async function openPhoneHome(page: Page): Promise<void> {
   const tabs = page.getByRole("navigation", { name: "Main" });
   const back = page.getByTestId("phone-back");
+  // Which of the two shows can only be told once Confab has opened.
+  await expect(page.locator(".shell")).toBeVisible();
   if (await tabs.isVisible()) {
     await tabs.getByRole("link", { name: "Home" }).click();
   } else if (await back.isVisible()) {

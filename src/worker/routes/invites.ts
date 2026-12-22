@@ -3,6 +3,8 @@
  * one-time Invite and password-reset inspection and acceptance.
  */
 import type {
+  AdminResetNoticeResponse,
+  CancelAdminResetResponse,
   CreateInviteResponse,
   InviteInspectResponse,
   InviteListResponse,
@@ -19,6 +21,7 @@ import {
   validateResetTokenInput,
 } from "../../shared/validation";
 import { toAuthSessionResponse } from "../auth/presentation";
+import { readSessionDevice } from "../auth/device";
 import {
   buildClearSessionCookie,
   buildSessionCookie,
@@ -393,6 +396,7 @@ export async function handleInviteAccept({
     sessionTokenHash: session.tokenHash,
     previousSessionTokenHash:
       previousToken === null ? null : await hashSessionToken(previousToken),
+    device: readSessionDevice(request),
   });
 
   switch (completion.status) {
@@ -400,7 +404,7 @@ export async function handleInviteAccept({
       return jsonResponse(toAuthSessionResponse(completion.identity, env), {
         status: 201,
         headers: {
-          "set-cookie": buildSessionCookie(session.token, {
+          "set-cookie": buildSessionCookie(session, {
             secure: resolveCookieSecure(env),
           }),
         },
@@ -532,5 +536,49 @@ export async function handlePasswordResetAccept({
       }
       return jsonResponse(responseBody, { headers });
     }
+  }
+}
+
+/** GET /api/auth/me/admin-reset — the pending reset link an Admin made for the signed-in Member. */
+export async function handleAdminResetNoticeGet({
+  auth,
+  workspace,
+}: ApiAuthContext): Promise<Response> {
+  const body: AdminResetNoticeResponse = {
+    reset: await workspace.readAdminResetNotice(auth.identity.user.id),
+  };
+  return jsonResponse(body);
+}
+
+/**
+ * DELETE /api/auth/me/admin-reset/:resetId — the Member cancels a reset link an
+ * Admin made for them. Any id that is not that pending link answers 404 alike.
+ */
+export async function handleAdminResetCancel({
+  env,
+  auth,
+  workspace,
+  params,
+}: ApiAuthContext<{ readonly resetId: string }>): Promise<Response> {
+  const limits = resolveRateLimit(env, "adminResetCancel");
+  const result = await workspace.cancelOwnAdminReset({
+    userId: auth.identity.user.id,
+    resetId: params.resetId,
+    maxAttempts: limits.maxAttempts,
+    windowSeconds: limits.windowSeconds,
+  });
+  switch (result.status) {
+    case "cancelled": {
+      const body: CancelAdminResetResponse = { cancelled: true };
+      return jsonResponse(body);
+    }
+    case "not_found":
+      return errorResponse(
+        404,
+        "password_reset_not_found",
+        "This password reset link no longer works.",
+      );
+    case "rate_limited":
+      return rateLimitedResponse(result.retryAfterSeconds, "Too many changes. Try again later.");
   }
 }

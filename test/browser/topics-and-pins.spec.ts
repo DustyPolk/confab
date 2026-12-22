@@ -291,11 +291,12 @@ test("shows a pinned Message's new text when it is edited while the Pins load", 
       password,
     });
     expect(setup.response.status).toBe(201);
-    const generalId = setup.response.json<AuthSessionResponse>().generalChannel.id;
-    const { message } = await sendMessage(setup.client, generalId, { body: "Old pinned text" });
+    // Not the Channel that Confab opens on: the opening answer brings those Pins along.
+    const { channel } = await createChannel(setup.client, { slug: "later", visibility: "public" });
+    const { message } = await sendMessage(setup.client, channel.id, { body: "Old pinned text" });
     expect(
       (
-        await setup.client.post(`/api/conversations/${generalId}/pins`, {
+        await setup.client.post(`/api/conversations/${channel.id}/pins`, {
           json: { messageId: message.id },
         })
       ).status,
@@ -306,7 +307,7 @@ test("shows a pinned Message's new text when it is edited while the Pins load", 
     const pinsAnswered = new Promise<void>((resolve) => (answered = resolve));
     let release = (): void => {};
     const released = new Promise<void>((resolve) => (release = resolve));
-    await page.route(`**/api/conversations/${generalId}/pins`, async (route) => {
+    await page.route(`**/api/conversations/${channel.id}/pins`, async (route) => {
       const response = await route.fetch();
       answered();
       await released;
@@ -315,6 +316,7 @@ test("shows a pinned Message's new text when it is edited while the Pins load", 
 
     await signInThroughUi(page, app, email, password);
     await waitForRealtimeConnected(page);
+    await page.getByRole("link", { name: "#later" }).click();
     await pinsAnswered;
     await expect(page.locator(`.message-item[data-message-id="${message.id}"]`)).toContainText(
       "Old pinned text",
@@ -394,12 +396,13 @@ test("shows a Message as pinned at once while the Pins load, and why the Pins ar
       password,
     });
     expect(setup.response.status).toBe(201);
-    const generalId = setup.response.json<AuthSessionResponse>().generalChannel.id;
-    const { message } = await sendMessage(setup.client, generalId, { body: "Pin me early" });
+    // Not the Channel that Confab opens on: the opening answer brings those Pins along.
+    const { channel } = await createChannel(setup.client, { slug: "later", visibility: "public" });
+    const { message } = await sendMessage(setup.client, channel.id, { body: "Pin me early" });
 
     let release = (): void => {};
     const released = new Promise<void>((resolve) => (release = resolve));
-    await page.route(`**/api/conversations/${generalId}/pins`, async (route) => {
+    await page.route(`**/api/conversations/${channel.id}/pins`, async (route) => {
       if (route.request().method() !== "GET") {
         await route.fallback();
         return;
@@ -413,6 +416,7 @@ test("shows a Message as pinned at once while the Pins load, and why the Pins ar
 
     await signInThroughUi(page, app, email, password);
     await waitForRealtimeConnected(page);
+    await page.getByRole("link", { name: "#later" }).click();
     const item = page.locator(`.message-item[data-message-id="${message.id}"]`);
     await clickMessageAction(item, item.getByRole("button", { name: "Pin message" }));
     await expect(page.getByTestId("conversation-pins-count")).toHaveText("1");

@@ -4,6 +4,7 @@
  */
 import type {
   AdminMemberListResponse,
+  CancelPasswordResetResponse,
   CreatePasswordResetResponse,
   MemberDirectoryResponse,
   SendTestEmailResponse,
@@ -18,6 +19,7 @@ import {
   validateWorkspaceUpdateInput,
 } from "../../shared/validation";
 import { toAuthSessionResponse } from "../auth/presentation";
+import { readSessionDevice } from "../auth/device";
 import { buildSessionCookie, issueSessionToken } from "../auth/session";
 import {
   resolveClientIpKey,
@@ -41,7 +43,13 @@ import {
   type ApiAuthContext,
   type ApiPublicContext,
 } from "../http";
-import { ADMIN_SEND_DEADLINE_MS, buildTestEmail, deliverEmail, isEmailEnabled } from "../mail";
+import {
+  ADMIN_SEND_DEADLINE_MS,
+  buildAdminPasswordResetEmail,
+  buildTestEmail,
+  deliverEmail,
+  isEmailEnabled,
+} from "../mail";
 import { hashPassword } from "../security/password";
 import {
   generateId,
@@ -147,6 +155,7 @@ export async function handleSetupComplete({
     passwordHash,
     sessionId: generateId("ses"),
     sessionTokenHash: session.tokenHash,
+    device: readSessionDevice(request),
     generalConversationId: generateId("cnv"),
   });
 
@@ -155,7 +164,7 @@ export async function handleSetupComplete({
       return jsonResponse(toAuthSessionResponse(completion.identity, env), {
         status: 201,
         headers: {
-          "set-cookie": buildSessionCookie(session.token, {
+          "set-cookie": buildSessionCookie(session, {
             secure: resolveCookieSecure(env),
           }),
         },
@@ -354,8 +363,10 @@ export async function handleAdminMemberUpdate({
 
 /**
  * POST /api/admin/members/:userId/password-resets — creates a single-use 7-day
- * reset link for an active Member. The response is the only place the raw
- * token appears: in the URL fragment of `resetUrl`, built from APP_URL.
+ * reset link for an active Member. With email on it goes only to the Member's
+ * address and the Admin never sees it, even when the send fails (ADR-0013).
+ * With email off the response is the only place the raw token appears: in the
+ * URL fragment of `resetUrl`, built from APP_URL.
  */
 export async function handleAdminMemberPasswordReset({
   env,
@@ -388,9 +399,21 @@ export async function handleAdminMemberPasswordReset({
 
   switch (result.status) {
     case "created": {
+      const delivery = await deliverEmail(env, "admin_password_reset", () =>
+        buildAdminPasswordResetEmail({
+          to: result.recipient.email,
+          workspaceName: auth.identity.workspace.name,
+          memberName: result.recipient.displayName,
+          adminName: auth.identity.user.displayName,
+          resetUrl,
+          expiresAt: result.reset.expiresAt,
+        }),
+        { deadlineMs: ADMIN_SEND_DEADLINE_MS },
+      );
       const responseBody: CreatePasswordResetResponse = {
         reset: result.reset,
-        resetUrl,
+        resetUrl: isEmailEnabled(env) ? null : resetUrl,
+        delivery,
       };
       return jsonResponse(responseBody, { status: 201 });
     }
@@ -408,6 +431,47 @@ export async function handleAdminMemberPasswordReset({
       return rateLimitedResponse(
         result.retryAfterSeconds,
         "Too many password reset requests. Try again later.",
+      );
+  }
+}
+
+/**
+ * DELETE /api/admin/members/:userId/password-resets/:resetId — cancels a
+ * pending reset link, so it stops working at once.
+ */
+export async function handleAdminMemberPasswordResetCancel({
+  env,
+  auth,
+  workspace,
+  params,
+}: ApiAuthContext<{ readonly userId: string; readonly resetId: string }>): Promise<Response> {
+  const limits = resolveRateLimit(env, "adminMember");
+  const result = await workspace.cancelPasswordReset({
+    actingUserId: auth.identity.user.id,
+    targetUserId: params.userId,
+    resetId: params.resetId,
+    maxAttempts: limits.maxAttempts,
+    windowSeconds: limits.windowSeconds,
+  });
+  switch (result.status) {
+    case "cancelled": {
+      const responseBody: CancelPasswordResetResponse = { member: result.member };
+      return jsonResponse(responseBody);
+    }
+    case "forbidden":
+      return adminRequiredResponse();
+    case "not_found":
+      return errorResponse(404, "password_reset_not_found", "Password reset link not found.");
+    case "not_pending":
+      return errorResponse(
+        409,
+        "password_reset_not_pending",
+        "Only pending password reset links can be cancelled.",
+      );
+    case "rate_limited":
+      return rateLimitedResponse(
+        result.retryAfterSeconds,
+        "Too many member changes. Try again later.",
       );
   }
 }

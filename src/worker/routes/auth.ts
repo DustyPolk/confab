@@ -1,7 +1,7 @@
 /**
  * Authentication, signed-in profile, password, and User Avatar routes.
  */
-import type { LogoutResponse, PasswordChangeResponse } from "../../shared/api";
+import type { AuthSessionResponse, LogoutResponse, PasswordChangeResponse } from "../../shared/api";
 import {
   MAX_AVATAR_BYTES,
   detectAvatarImageContentType,
@@ -12,11 +12,13 @@ import {
   validateSignInInput,
 } from "../../shared/validation";
 import { toAuthSessionResponse } from "../auth/presentation";
+import { readSessionDevice } from "../auth/device";
 import {
   buildClearSessionCookie,
   buildSessionCookie,
   issueSessionToken,
   readSessionToken,
+  type CookieSession,
 } from "../auth/session";
 import { resolveClientIpKey, resolveCookieSecure, resolveRateLimit } from "../config";
 import type { Env } from "../env";
@@ -45,6 +47,12 @@ import {
 } from "../storage/attachments";
 import type { Workspace } from "../workspace";
 import { workspaceStorageFullMessage } from "./attachments";
+import { TOO_MANY_CODES_MESSAGE, proveSecondStep, wrongCodeResponse } from "./two-factor";
+
+/** The current session, as its re-issued cookie needs it. */
+function cookieSession(auth: ApiAuthContext["auth"]): CookieSession {
+  return { token: auth.sessionToken, createdAt: auth.sessionCreatedAt };
+}
 
 function invalidCredentialsResponse(): Response {
   return errorResponse(401, "invalid_credentials", "Email or password is incorrect.");
@@ -142,6 +150,10 @@ function resolveAvatarUploadReservationSize(
  * Unknown emails, wrong passwords, and deactivated Memberships all return the
  * same generic 401 with no cookie. Unknown emails spend the same PBKDF2 work as
  * a real verification so timing does not reveal whether an account exists.
+ *
+ * With two-factor sign-in on, the same request needs a `code` too. Only a correct
+ * password gets an answer that says so (`two_factor_required`); with a wrong one,
+ * a code changes nothing. No half-finished sign-in is kept on the server.
  */
 export async function handleAuthLogin({
   request,
@@ -180,7 +192,7 @@ export async function handleAuthLogin({
     );
   }
 
-  const { password } = validation.values;
+  const { password, code } = validation.values;
   const candidate = attempt.candidate;
   if (candidate === null) {
     await performDummyPasswordVerification(password);
@@ -202,14 +214,31 @@ export async function handleAuthLogin({
     sessionTokenHash: session.tokenHash,
     previousSessionTokenHash:
       previousToken === null ? null : await hashSessionToken(previousToken),
+    device: readSessionDevice(request),
+    secondStep: await proveSecondStep(code, candidate.twoFactorSecret),
+    // Anything but a clear yes, or no answer at all, keeps nothing on the device.
+    keepsDeviceCopy: body.value.keepsDeviceCopy === undefined || body.value.keepsDeviceCopy === true,
   });
-  if (completion.status !== "created") {
-    return invalidCredentialsResponse();
+  switch (completion.status) {
+    case "created":
+      break;
+    case "invalid":
+      return invalidCredentialsResponse();
+    case "two_factor_required":
+      return errorResponse(
+        401,
+        "two_factor_required",
+        "Enter the code from your authenticator app.",
+      );
+    case "two_factor_wrong_code":
+      return wrongCodeResponse(401);
+    case "rate_limited":
+      return rateLimitedResponse(completion.retryAfterSeconds, TOO_MANY_CODES_MESSAGE);
   }
 
   return jsonResponse(toAuthSessionResponse(completion.identity, env), {
     headers: {
-      "set-cookie": buildSessionCookie(session.token, {
+      "set-cookie": buildSessionCookie(session, {
         secure: resolveCookieSecure(env),
       }),
     },
@@ -218,13 +247,17 @@ export async function handleAuthLogin({
 
 /**
  * GET /api/auth/me — returns the signed-in User, Membership, Workspace, the
- * joined `#general` Channel, and effective capabilities, and re-issues the
- * rolling 30-day session cookie.
+ * joined `#general` Channel, effective capabilities, and the pending reset link
+ * an Admin made for them, and re-issues the session cookie.
  */
-export function handleAuthMeGet({ env, auth }: ApiAuthContext): Response {
-  return jsonResponse(toAuthSessionResponse(auth.identity, env), {
+export async function handleAuthMeGet({ env, auth, workspace }: ApiAuthContext): Promise<Response> {
+  const body: AuthSessionResponse = {
+    ...toAuthSessionResponse(auth.identity, env),
+    adminReset: await workspace.readAdminResetNotice(auth.identity.user.id),
+  };
+  return jsonResponse(body, {
     headers: {
-      "set-cookie": buildSessionCookie(auth.sessionToken, {
+      "set-cookie": buildSessionCookie(cookieSession(auth), {
         secure: resolveCookieSecure(env),
       }),
     },
@@ -269,7 +302,7 @@ export async function handleAuthMePatch({
 
   return jsonResponse(toAuthSessionResponse(result.identity, env), {
     headers: {
-      "set-cookie": buildSessionCookie(auth.sessionToken, {
+      "set-cookie": buildSessionCookie(cookieSession(auth), {
         secure: resolveCookieSecure(env),
       }),
     },
@@ -353,6 +386,7 @@ export async function handleChangePassword({
     newPasswordHash,
     newSessionId: generateId("ses"),
     newSessionTokenHash: newSession.tokenHash,
+    device: readSessionDevice(request),
   });
   if (completion.status === "unauthenticated") {
     return unauthenticatedResponse();
@@ -364,7 +398,7 @@ export async function handleChangePassword({
   const responseBody: PasswordChangeResponse = { passwordChanged: true };
   return jsonResponse(responseBody, {
     headers: {
-      "set-cookie": buildSessionCookie(newSession.token, {
+      "set-cookie": buildSessionCookie({ token: newSession.token, createdAt: completion.signedInAt }, {
         secure: resolveCookieSecure(env),
       }),
     },
@@ -483,7 +517,7 @@ export async function handleAvatarUpload({
 
     return jsonResponse(toAuthSessionResponse(result.identity, env), {
       headers: {
-        "set-cookie": buildSessionCookie(auth.sessionToken, {
+        "set-cookie": buildSessionCookie(cookieSession(auth), {
           secure: resolveCookieSecure(env),
         }),
       },
@@ -503,13 +537,19 @@ export async function handleAvatarRemove({
   const result = await workspace.removeUserAvatar({
     userId: auth.identity.user.id,
   });
+  if (result.status === "rate_limited") {
+    return rateLimitedResponse(
+      result.retryAfterSeconds,
+      "Too many Avatar changes. Try again later.",
+    );
+  }
   if (result.status !== "updated") {
     return unauthenticatedResponse();
   }
 
   return jsonResponse(toAuthSessionResponse(result.identity, env), {
     headers: {
-      "set-cookie": buildSessionCookie(auth.sessionToken, {
+      "set-cookie": buildSessionCookie(cookieSession(auth), {
         secure: resolveCookieSecure(env),
       }),
     },

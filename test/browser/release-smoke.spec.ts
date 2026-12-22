@@ -857,10 +857,13 @@ test("keeps DM parity and Thread deep links working on /dm/:id and / with Mentio
       expect(generalDeepLinkHref).toBe(
         `/?thread=${encodeURIComponent(generalRoot.message.id)}&reply=${encodeURIComponent(generalReply.message.id)}`,
       );
+      // The Thread's own read. #general itself was read before, so it may need no request.
       const generalReadDone = page.waitForResponse(
         (response) =>
           response.request().method() === "POST" &&
-          response.url().endsWith(`/api/conversations/${generalId}/read`),
+          response
+            .url()
+            .endsWith(`/api/conversations/${generalId}/threads/${generalRoot.message.id}/read`),
       );
       await generalReplyItem.getByTestId("mention-open-link").click();
       await expect(page).toHaveURL(

@@ -244,7 +244,9 @@ Coverage in these tickets:
   derivation with injected time (pending/used/revoked/expired precedence, terminal used/revoked),
   use/pending checks, `/reset`, `/admin/members`, and `/admin/workspace` paths, and fragment link
   building/parsing.
-- `test/unit/session.test.ts` — 30-day rolling expiry, revocation/expiry checks with injected time,
+- `test/unit/session-device.test.ts` — browser and system names read from real `User-Agent` headers, and
+  nothing kept from an unrecognized one.
+- `test/unit/session.test.ts` — 30-day rolling expiry, the 90-day limit and its cookie `Max-Age`, revocation/expiry checks with injected time,
   cookie attributes, cookie parsing, and cookie-clearing header.
 - `test/unit/rate-limit.test.ts` — fixed-window allow/deny, Retry-After rounding, window reset, and
   invalid-limit rejection with injected time.
@@ -346,6 +348,10 @@ Coverage in these tickets:
   `Retry-After` and reset on success, production `Secure` cookies for sign-in and sign-out,
   sign-out revocation/cookie clearing/replay rejection/multi-session isolation, and no secret,
   email, or Workspace leakage in responses or logs.
+- `test/integration/sessions.test.ts` — rule S7: the list of a Member's own sessions, what is stored
+  about a device, ending one with its WebSocket and push notifications, the same 404 for another
+  Member's session as for an unknown one, the rate limit, and the 90-day end of a session in use
+  across HTTP, WebSocket, push, and cookie, counted from sign-in through a password change.
 - `test/integration/profile.test.ts` — display-name updates with refreshed session/Avatar and
   immutable Handle/email rejection, boundary/unicode names, restart persistence, display-name
   validation, session/Origin/JSON bounds, password change with current-password verification,
@@ -629,6 +635,9 @@ Coverage in these tickets:
   bounds, identity-override rejection; configurable inspect/accept throttling with defaults,
   recovery, and reset on success; per-Admin creation throttling; and token absence from logs, GET
   paths, query strings, the address-bar fragment, and the data directory with hash-only storage.
+- `test/integration/admin-reset-links.test.ts` — who sees a reset link an Admin starts (rule S3): with
+  email on never the Admin, also when the send fails; with email off the warning on every device of the
+  Member and nobody else, and cancelling by the Member or an Admin.
 - `test/integration/logging.test.ts` — application JSON request logs on stdout with workerd runtime
   logs remaining plain text on stderr, and no query strings, cookies, Authorization headers, or
   request bodies (canary values) in any log stream.
@@ -666,6 +675,9 @@ Coverage in these tickets:
   token-less invite links show one generic unavailable state with no email/Workspace leak; mobile
   widths have no horizontal overflow and no third-party requests or unexpected console errors.
   Identity assertions on the home Channel are scoped to the header banner.
+- `test/browser/admin-reset-links.spec.ts` — the Member's warning on two devices (after a reload, on a
+  phone, on expiry), cancelling from it and from the Members screen, and an emailed or failed reset that
+  shows the Admin no link.
 - `test/browser/members-and-reset.spec.ts` — Admin Members screen with emails/roles/statuses/
   timestamps, pending invitation metadata, and Administration navigation (`Members`, `Invites`,
   `Workspace`); reusable MemberPicker search by Handle and display name (Avatar shown, no emails),
@@ -873,6 +885,9 @@ Presence, jump-to-message). Run them with `pnpm test` (Vitest) or `pnpm test:e2e
 | `channel-members.test.ts` | The open Channel's member list: load, retry, add, remove, live changes |
 | `live-resource.test.ts` | Live loading behind the lists, Pins, Member picker, and Admin Members page: load, events, refresh, reconnect, lost access |
 | `conversation-sync.test.ts` | Conversation sync engine |
+| `web/opening.test.ts` | The opening answer fills the Conversations kept in memory, once, and not after access is lost or for the next Member |
+| `web/user-avatar.test.ts` | An Avatar image waits until the server said who is signed in |
+| `opened-conversations.test.ts` | Conversations kept in the tab's memory: going back, catching up, limits, and forgetting |
 | `router.test.ts` | Worker router path matching, decoding, and 405 allowlists |
 | `browser-alerts.test.ts` | Document title formatting, device alert settings, alert controller |
 | `composer-media.test.ts` | Pasted-image names, clipboard and drag-and-drop file extraction |
@@ -904,6 +919,7 @@ Presence, jump-to-message). Run them with `pnpm test` (Vitest) or `pnpm test:e2e
 | `avatars.test.ts` | User Avatars API |
 | `http-hardening.test.ts` | Request hardening, byte-capped JSON, opaque private-Conversation 404s |
 | `channel-content-access.test.ts` | Access, delete rule, limits, and write throttle for every kind of Channel content |
+| `route-rate-limits.test.ts` | Every route that changes something or searches is refused over its limit, from the list in `test/harness/write-routes.ts` |
 | `stack-client-and-seed.test.ts` | `StackClient` and `scripts/seed-dev.mjs` against real workerd |
 
 ### Browser (`test/browser/`)

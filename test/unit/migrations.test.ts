@@ -2,6 +2,7 @@ import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 
 import { describe, expect, it } from "vitest";
 
+import { openMigrated } from "./support/migrated-sqlite";
 import { isProjectChart } from "../../src/shared/project-charts";
 import { parseSearchCursor, parseSearchQuery, type SearchCursor } from "../../src/shared/search";
 import { searchMessages } from "../../src/worker/domain/search";
@@ -978,5 +979,39 @@ describe("application migrations", () => {
       expect(() => assertMigration18Schema(sql)).toThrow(/unreleased form of Migration 18.*reset the development database/);
       db.close();
     });
+  });
+
+  it("ends sessions 90 days after sign-in and leaves shorter ones alone (Migration 30)", () => {
+    const db = openMigrated(29);
+    db.exec(`
+      INSERT INTO users (id, email, handle, display_name, password_hash, created_at, updated_at)
+      VALUES ('usr_a', 'ada@example.test', 'ada', 'Ada', 'hash', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+      INSERT INTO sessions (id, user_id, token_hash, created_at, last_used_at, expires_at) VALUES
+        ('ses_old', 'usr_a', 'h1', '2026-01-01T00:00:00.123Z', '2026-12-01T00:00:00.000Z', '2026-12-31T00:00:00.000Z'),
+        ('ses_new', 'usr_a', 'h2', '2026-11-20T00:00:00.000Z', '2026-12-01T00:00:00.000Z', '2026-12-31T00:00:00.000Z');
+    `);
+    const migration = MIGRATIONS.find((entry) => entry.name === "session_devices_and_maximum_age")!;
+    for (const statement of migration.statements) db.exec(statement);
+    const rows = db.prepare("SELECT id, expires_at, browser, system FROM sessions ORDER BY id").all();
+    expect(rows.map((row) => ({ ...row }))).toEqual([
+      { id: "ses_new", expires_at: "2026-12-31T00:00:00.000Z", browser: null, system: null },
+      { id: "ses_old", expires_at: "2026-04-01T00:00:00.123Z", browser: null, system: null },
+    ]);
+    db.close();
+  });
+
+  it("lets the sessions from before keep a Device copy (Migration 31)", () => {
+    const db = openMigrated(30);
+    db.exec(`
+      INSERT INTO users (id, email, handle, display_name, password_hash, created_at, updated_at)
+      VALUES ('usr_a', 'ada@example.test', 'ada', 'Ada', 'hash', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+      INSERT INTO sessions (id, user_id, token_hash, created_at, last_used_at, expires_at)
+      VALUES ('ses_a', 'usr_a', 'h1', '2026-11-20T00:00:00.000Z', '2026-12-01T00:00:00.000Z', '2026-12-31T00:00:00.000Z');
+    `);
+    const migration = MIGRATIONS.find((entry) => entry.name === "session_device_copy_choice")!;
+    for (const statement of migration.statements) db.exec(statement);
+    expect({ ...db.prepare("SELECT keeps_device_copy FROM sessions").get() }).toEqual({ keeps_device_copy: 1 });
+    expect(() => db.exec("UPDATE sessions SET keeps_device_copy = 2")).toThrow();
+    db.close();
   });
 });

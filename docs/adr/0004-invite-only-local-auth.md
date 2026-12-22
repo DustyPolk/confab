@@ -17,4 +17,4 @@ Accounts use email and password plus a unique handle; there is no self-signup, e
 
 > Partly superseded by [ADR-0008](0008-optional-outbound-email.md): a deployment may now opt in to sending Invites and password resets by email. Without mail settings, everything above still holds.
 >
-> [ADR-0013](0013-admins-do-not-see-reset-links-when-email-is-on.md) decides that an Admin no longer sees a password reset link when email is on, and that sessions also end 90 days after sign-in is a rule of [the security model](../security-model.md). Neither is built yet.
+> [ADR-0013](0013-admins-do-not-see-reset-links-when-email-is-on.md) decides that an Admin no longer sees a password reset link when email is on, and that sessions also end 90 days after sign-in is a rule of [the security model](../security-model.md).

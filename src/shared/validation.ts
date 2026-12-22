@@ -14,6 +14,7 @@ import {
   ATTACHMENT_ID_PATTERN,
   MAX_ATTACHMENTS_PER_MESSAGE,
 } from "./attachments";
+import { parseSecondStepCode, type SecondStepCode } from "./two-factor";
 
 export const WORKSPACE_NAME_MIN_LENGTH = 1;
 export const WORKSPACE_NAME_MAX_LENGTH = 80;
@@ -271,10 +272,14 @@ export interface SignInFormValues {
   password: string;
 }
 
-export type SignInFieldErrors = Partial<Record<keyof SignInFormValues, string>>;
+export type SignInFieldErrors = Partial<Record<keyof SignInFormValues | "code", string>>;
 
 export type SignInValidationResult =
-  | { ok: true; values: SignInFormValues }
+  | {
+      ok: true;
+      /** `code` is null when none was given. Whether one is needed only the server knows. */
+      values: SignInFormValues & { code: SecondStepCode | null };
+    }
   | { ok: false; fields: SignInFieldErrors };
 
 /**
@@ -284,7 +289,7 @@ export type SignInValidationResult =
  * as every other bad credential, rather than leaking policy-driven differences.
  */
 export function validateSignInInput(
-  raw: Record<string, unknown> | SignInFormValues,
+  raw: Record<string, unknown> | (SignInFormValues & { code?: string }),
 ): SignInValidationResult {
   const record = raw as Record<string, unknown>;
   const fields: SignInFieldErrors = {};
@@ -299,10 +304,45 @@ export function validateSignInInput(
     fields.password = "Password is required.";
   }
 
-  if (email.ok && !fields.password) {
-    return { ok: true, values: { email: email.value, password } };
+  const code =
+    record.code === undefined || record.code === null
+      ? ({ ok: true, code: null } as const)
+      : validateTwoFactorCode(record);
+  if (!code.ok) {
+    Object.assign(fields, code.fields);
+  }
+
+  if (email.ok && !fields.password && code.ok) {
+    return { ok: true, values: { email: email.value, password, code: code.code } };
   }
   return { ok: false, fields };
+}
+
+export interface TwoFactorFormValues {
+  password: string;
+  code: string;
+}
+
+export type TwoFactorFieldErrors = Partial<Record<keyof TwoFactorFormValues, string>>;
+
+const CODE_MESSAGE = "Enter the 6-digit code from your app, or a recovery code.";
+
+/** Validates the password that turning two-factor sign-in on starts with. */
+export function validateTwoFactorPassword(
+  raw: Record<string, unknown>,
+): { ok: true; password: string } | { ok: false; fields: TwoFactorFieldErrors } {
+  const password = readStringField(raw, "password");
+  return password.length === 0
+    ? { ok: false, fields: { password: "Password is required." } }
+    : { ok: true, password };
+}
+
+/** Validates the shape of a code, whichever kind. */
+export function validateTwoFactorCode(
+  raw: Record<string, unknown>,
+): { ok: true; code: SecondStepCode } | { ok: false; fields: TwoFactorFieldErrors } {
+  const code = parseSecondStepCode(raw.code);
+  return code === null ? { ok: false, fields: { code: CODE_MESSAGE } } : { ok: true, code };
 }
 
 export interface ProfileUpdateFormValues {

@@ -11,8 +11,9 @@ import {
   type RefObject,
 } from "react";
 
-import type { AuthSessionResponse, MemberDirectoryEntry } from "../shared/api";
+import type { AuthSessionResponse, MemberDirectoryEntry, MessageAuthor } from "../shared/api";
 import { validateMessageComposition } from "../shared/validation";
+import { useConnection } from "./connection";
 import { AttachmentDraftList, AttachmentPickerButton } from "./AttachmentComposer";
 import {
   applyMarkdownFormat,
@@ -48,6 +49,8 @@ import {
   TitleIcon,
 } from "./Icons";
 import { MentionSuggestions, useMentionAutocomplete } from "./MentionAutocomplete";
+import type { OpenedConversation } from "./opened-conversations";
+import { useOpenedConversations } from "./opened-conversations-context";
 import { useWebTransport } from "./realtime";
 import { formatShortcut } from "./shortcuts";
 import {
@@ -55,6 +58,15 @@ import {
   type AttachmentDraftController,
 } from "./use-attachment-drafts";
 import { isTouchPrimary } from "./touch";
+
+function authorOf({ user }: AuthSessionResponse): MessageAuthor {
+  return {
+    id: user.id,
+    handle: user.handle,
+    displayName: user.displayName,
+    avatar: user.avatar,
+  };
+}
 
 /** Duration (ms) to highlight an anchored root Message or Thread Reply after jumping to it. */
 export const HIGHLIGHT_DURATION_MS = 2800;
@@ -70,11 +82,13 @@ export interface UseConversationSyncOptions {
 export interface ConversationSyncBinding {
   readonly engine: ConversationSyncEngine;
   readonly snapshot: ConversationSyncSnapshot;
+  /** The kept Conversation; null for a DM that does not exist yet. */
+  readonly conversation: OpenedConversation | null;
 }
 
 /**
- * Thin React bridge connecting a presentation-free `ConversationSyncEngine`
- * to the shared `WebTransportPort` via `useSyncExternalStore`.
+ * Thin React bridge to a presentation-free `ConversationSyncEngine`: the one kept
+ * for an opened Conversation, or a new one for a DM that does not exist yet.
  */
 export function useConversationSync({
   target,
@@ -87,35 +101,32 @@ export function useConversationSync({
   const targetKind = target.kind;
   const targetId = target.kind === "conversation" ? target.conversationId : target.recipient.id;
 
-  const targetRef = useRef(target);
-  targetRef.current = target;
-  const userRef = useRef(session.user);
-  userRef.current = session.user;
-  const initialThreadRef = useRef(selectedThreadRootId);
-  initialThreadRef.current = selectedThreadRootId;
-  const initialAnchorRef = useRef(targetMessageSequence);
-  initialAnchorRef.current = targetMessageSequence;
+  const sessionRef = useRef(session);
+  sessionRef.current = session;
+  const recipientRef = useRef(target.kind === "new_dm" ? target.recipient : null);
+  recipientRef.current = target.kind === "new_dm" ? target.recipient : null;
+  const anchorRef = useRef(targetMessageSequence);
+  anchorRef.current = targetMessageSequence;
   const callbacksRef = useRef(callbacks);
   callbacksRef.current = callbacks;
 
-  const engine = useMemo(
+  const opened = useOpenedConversations();
+  const conversation = targetKind === "conversation" ? opened.get(targetId) : null;
+  const newDmEngine = useMemo(
     () =>
-      createConversationSyncEngine({
-        target: targetRef.current,
-        currentUser: {
-          id: userRef.current.id,
-          handle: userRef.current.handle,
-          displayName: userRef.current.displayName,
-          avatar: userRef.current.avatar,
-        },
-        transport,
-        callbacks: callbacksRef.current,
-        initialThreadRootId: initialThreadRef.current,
-        initialAnchorSequence: initialAnchorRef.current,
-        deferConnect: true,
-      }),
+      targetKind === "new_dm" && recipientRef.current !== null
+        ? createConversationSyncEngine({
+            target: { kind: "new_dm", recipient: recipientRef.current },
+            currentUser: authorOf(sessionRef.current),
+            transport,
+            callbacks: callbacksRef.current,
+            deferConnect: true,
+          })
+        : null,
     [transport, targetKind, targetId],
   );
+  const engine = (conversation?.timeline(authorOf(session), targetMessageSequence) ??
+    newDmEngine) as ConversationSyncEngine;
 
   const lastEngineRef = useRef<ConversationSyncEngine | null>(null);
   const lastTargetSequenceRef = useRef<number | null>(targetMessageSequence);
@@ -125,13 +136,8 @@ export function useConversationSync({
   }, [engine, callbacks]);
 
   useEffect(() => {
-    engine.setCurrentUser({
-      id: session.user.id,
-      handle: session.user.handle,
-      displayName: session.user.displayName,
-      avatar: session.user.avatar,
-    });
-  }, [engine, session.user]);
+    engine.setCurrentUser(authorOf(session));
+  }, [engine, session]);
 
   useEffect(() => {
     if (selectedThreadRootId !== null) {
@@ -142,11 +148,13 @@ export function useConversationSync({
   }, [engine, selectedThreadRootId]);
 
   useEffect(() => {
-    engine.connect();
-    return () => {
-      engine.dispose();
-    };
-  }, [engine]);
+    if (conversation === null) {
+      engine.connect();
+      return () => engine.dispose();
+    }
+    conversation.showTimeline(anchorRef.current);
+    return () => conversation.leaveTimeline();
+  }, [conversation, engine]);
 
   useEffect(() => {
     if (lastEngineRef.current !== engine) {
@@ -173,7 +181,7 @@ export function useConversationSync({
     engine.getSnapshot,
   );
 
-  return { engine, snapshot };
+  return { engine, snapshot, conversation };
 }
 
 export interface UseMessageComposerOptions {
@@ -231,10 +239,12 @@ export function useMessageComposer({
   }, [resetKey]);
 
   const composerDisabled = sending || disabled;
-  const sendDisabled = composerDisabled || attachmentDrafts.uploading || attachmentDrafts.hasFailed;
+  // Without the server, a Message can be written but not sent.
+  const { serverReached } = useConnection();
+  const sendDisabled = composerDisabled || !serverReached || attachmentDrafts.uploading || attachmentDrafts.hasFailed;
 
   const handleSend = useCallback(async (): Promise<void> => {
-    if (composerDisabled || attachmentDrafts.uploading || attachmentDrafts.hasFailed) {
+    if (sendDisabled) {
       return;
     }
     const uploadedAttachments = attachmentDrafts.attachments.flatMap((item) =>
@@ -250,7 +260,7 @@ export function useMessageComposer({
     setDraft("");
     attachmentDrafts.clear();
     await onSend({ body: validation.value, attachments: uploadedAttachments });
-  }, [composerDisabled, attachmentDrafts, draft, onSend]);
+  }, [sendDisabled, attachmentDrafts, draft, onSend]);
 
   const mention = useMentionAutocomplete({
     listboxId: mentionListboxId,
@@ -403,11 +413,12 @@ export function MessageStreamOlderPagination({
   onLoad,
   noun,
 }: MessageStreamOlderPaginationProps): React.JSX.Element | null {
+  const { serverReached } = useConnection();
   if (!older.hasMore && !older.loading && older.error === null) {
     return null;
   }
   return (
-    <div className="timeline-older">
+    <div className="timeline-older" inert={!serverReached}>
       {older.error !== null ? (
         <>
           <div className="alert alert--error" role="alert">
@@ -445,11 +456,12 @@ export function MessageStreamNewerPagination({
   newer,
   onLoad,
 }: MessageStreamNewerPaginationProps): React.JSX.Element | null {
+  const { serverReached } = useConnection();
   if (!newer.hasMore && !newer.loading && newer.error === null) {
     return null;
   }
   return (
-    <div className="timeline-newer" data-testid="timeline-newer">
+    <div className="timeline-newer" inert={!serverReached} data-testid="timeline-newer">
       {newer.error !== null ? (
         <>
           <div className="alert alert--error" role="alert">
@@ -525,6 +537,7 @@ export function MessageStreamComposer({
     handleKeyDown,
     handlePaste,
   } = controller;
+  const { serverReached } = useConnection();
 
   /** Phones show the formatting buttons only when asked, so the composer keeps one height. */
   const [formatting, setFormatting] = useState(false);
@@ -767,7 +780,7 @@ export function MessageStreamComposer({
               <AttachmentPickerButton
                 controller={attachmentDrafts}
                 inputId={attachmentsInputId}
-                disabled={composerDisabled}
+                disabled={composerDisabled || !serverReached}
               />
               <button
                 type="button"

@@ -78,14 +78,18 @@ export const DATA_HELPER_LABEL = "org.confab.data-helper";
 /** Docker image label carrying the pinned workerd version baked into the app image. */
 export const WORKERD_VERSION_LABEL = "org.confab.workerd-version";
 
-/** Pinned production container image references and versions. */
+/**
+ * Pinned production container image references and versions. The digests are
+ * the multi-platform index's (amd64 and arm64), the same as in compose.yaml and
+ * the Dockerfiles; test/unit/container-hardening.test.ts fails when they differ.
+ */
 export const PINNED_IMAGES = Object.freeze({
   app: "ghcr.io/dustypolk/confab:0.4.0-beta.1",
   workerdVersion: "1.20261217.1",
-  workerd: "cloudflare/workerd:1.20261217.1",
+  workerd: "cloudflare/workerd:1.20261217.1@sha256:21173d88ca2c990bfc90e8fa5e3d12ce9d782d6af1811f0a4e5f262adf6d622d",
   caddyVersion: "2.11.9",
-  caddy: "caddy:2.11.9",
-  nodeBuild: "node:26.12.1-trixie-slim",
+  caddy: "caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7",
+  nodeBuild: "node:26.12.1-trixie-slim@sha256:94816674c62774da0d099a947bf4613b9e1972a2733abd0d0cd80e795f8411d0",
   resticVersion: "0.20.0",
   restic: "restic/restic:0.20.0@sha256:93999df80d4ac6cb148e82d2ef1fe6a81996f17ff535e772723538211b31555a",
 });

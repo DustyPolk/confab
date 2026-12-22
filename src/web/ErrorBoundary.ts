@@ -2,6 +2,7 @@ import { Component, createElement, type ErrorInfo, type ReactNode } from "react"
 
 interface ErrorBoundaryProps {
   children: ReactNode;
+  onCrash?: () => void;
 }
 
 interface ErrorBoundaryState {
@@ -47,6 +48,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
 
   override componentDidCatch(error: Error, info: ErrorInfo): void {
     console.error("Unhandled render error", error, info.componentStack);
+    this.props.onCrash?.();
   }
 
   override render(): ReactNode {

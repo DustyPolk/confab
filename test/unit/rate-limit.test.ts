@@ -21,6 +21,7 @@ import {
   inviteInspectRateLimitBucket,
   isRateLimitBucketExpired,
   messageEditRateLimitBucket,
+  memberRateLimitBucket,
   messageSendRateLimitBucket,
   passwordChangeRateLimitBucket,
   passwordResetAcceptRateLimitBucket,
@@ -159,6 +160,7 @@ describe("partitioned rate-limit bucket keys and expiry math", () => {
     expect(messageEditRateLimitBucket("usr_123")).toBe("message_edit:usr_123");
     expect(reactionToggleRateLimitBucket("usr_123")).toBe("reaction_toggle:usr_123");
     expect(profileUpdateRateLimitBucket("usr_123")).toBe("profile_update:usr_123");
+    expect(memberRateLimitBucket("sessionEnd", "usr_123")).toBe("session_end:usr_123");
     expect(realtimeUpgradeRateLimitBucket("usr_123")).toBe("realtime_upgrade:usr_123");
     expect(realtimeUpgradeIpRateLimitBucket("203.0.113.10")).toBe(
       "realtime_upgrade_ip:203.0.113.10",
@@ -190,6 +192,7 @@ describe("partitioned rate-limit bucket keys and expiry math", () => {
       PASSWORD_RESET_REQUEST_EMAIL_RATE_LIMIT_WINDOW_SECONDS: "96",
       PASSWORD_RESET_REQUEST_GLOBAL_RATE_LIMIT_WINDOW_SECONDS: "97",
       BACKUP_STATUS_RATE_LIMIT_WINDOW_SECONDS: "98",
+      TWO_FACTOR_CODE_RATE_LIMIT_WINDOW_SECONDS: "99",
     };
 
     expect(resolveRateLimitBucketWindowSeconds("setup:203.0.113.1", env)).toBe(120);
@@ -211,6 +214,7 @@ describe("partitioned rate-limit bucket keys and expiry math", () => {
     expect(resolveRateLimitBucketWindowSeconds("channel_topic:usr_1", env)).toBe(320);
     expect(resolveRateLimitBucketWindowSeconds("pin_toggle:usr_1", env)).toBe(85);
     expect(resolveRateLimitBucketWindowSeconds("backup_status:all", env)).toBe(98);
+    expect(resolveRateLimitBucketWindowSeconds("two_factor_code:usr_1", env)).toBe(99);
     expect(resolveRateLimitBucketWindowSeconds("password_reset_request_ip:203.0.113.1", env)).toBe(95);
     expect(resolveRateLimitBucketWindowSeconds("password_reset_request_email:0f3a", env)).toBe(96);
     expect(resolveRateLimitBucketWindowSeconds("password_reset_request_global:all", env)).toBe(97);
@@ -572,7 +576,11 @@ describe("sign-in three-bucket throttling isolation and global circuit breaker",
           sessionId: "ses_1",
           sessionTokenHash: "tok_hash_1",
           previousSessionTokenHash: null,
+          device: { browser: null, system: null },
+          keepsDeviceCopy: true,
+          secondStep: null,
         },
+        { maxAttempts: 10, windowSeconds: 3600 },
         WINDOW_START + 4_000,
       );
       expect(completed.status).toBe("created");

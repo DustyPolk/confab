@@ -85,7 +85,7 @@ describe("protected routes and session authentication", () => {
       expect(me.status).toBe(200);
       expect(me.headers.get("content-type")).toContain("application/json");
       expect(me.headers.get("cache-control")).toBe("no-store");
-      expect(me.json<AuthSessionResponse>()).toEqual(setupBody);
+      expect(me.json<AuthSessionResponse>()).toEqual({ ...setupBody, adminReset: null });
 
       // The rolling session cookie is re-issued with the same opaque token and
       // the same protective attributes.
@@ -201,7 +201,7 @@ describe("sign-in", () => {
       // The new session accesses the profile and survives as its own session.
       const me = await signInClient.get("/api/auth/me");
       expect(me.status).toBe(200);
-      expect(me.json<AuthSessionResponse>()).toEqual(setupBody);
+      expect(me.json<AuthSessionResponse>()).toEqual({ ...setupBody, adminReset: null });
       expect((await setup.client.get("/api/auth/me")).status).toBe(200);
 
       // Raw tokens and passwords never appear in JSON or logs.

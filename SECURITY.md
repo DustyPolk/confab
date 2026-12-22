@@ -37,15 +37,29 @@ operator runbook is in [docs/deployment.md](docs/deployment.md).
 
 - **Accounts:** there is no self-signup. The first Admin is created with a one-time setup token
   printed in the startup logs, and setup closes permanently once it is used. Other people join
-  through single-use, 7-day Invite links created by an Admin. Admins can issue 7-day password-reset
-  links.
+  through single-use, 7-day Invite links created by an Admin. Admins can start a password reset
+  (a 7-day link). With email on the link goes only to the Member's address, and Confab never shows it.
 - **Passwords and tokens:** passwords are hashed with salted PBKDF2-HMAC-SHA-256 (600,000
   iterations). Setup, session, Invite, and password-reset tokens are 256-bit random values stored
   only as SHA-256 hashes.
 - **Sessions:** server-side sessions in `HttpOnly; SameSite=Lax` cookies, marked `Secure` in
-  production. Changing a password revokes all other sessions and closes their WebSockets.
-- **Rate limiting:** sign-in, setup, Invite and reset links, uploads, message sends, search, and
-  WebSocket upgrades are rate limited. Limits are configurable through environment bindings.
+  production. A session ends after 30 days without use, and always 90 days after sign-in. A Member
+  can see where they are signed in and end any of those sessions (profile, **Devices**). For that list
+  Confab stores the browser's and system's names, such as "Firefox on Windows", and no IP address.
+  Changing a password revokes all other sessions and closes their WebSockets.
+- **Two-factor sign-in:** a Member can require a code from an authenticator app (TOTP) at sign-in, in
+  their profile under **Password**. No reset link and no Admin gets past it. Each code works once, and
+  wrong ones are limited to 10 an hour for each account. Recovery codes are stored only as hashes. The
+  authenticator key has to be stored readable, so the database and every backup contain it. Someone who
+  loses both the app and the recovery codes needs the operator, who turns it off with a server setting
+  and a restart ([ADR-0014](docs/adr/0014-two-factor-sign-in.md)).
+- **On the device:** the web app keeps the sidebar and recent Messages in the browser's storage, so that
+  it opens at once. Signing out wipes them, also without a connection, and so do 7 days without an
+  answer from the server. Someone who can use a Member's unlocked browser can read them. On a shared
+  computer, choose "Don't keep Messages on this device" when signing in. The exact limits are in
+  [the security model](docs/security-model.md#the-device-copy).
+- **Rate limiting:** every request that changes something except signing out, search, and WebSocket
+  upgrades are rate limited. Limits are configurable through environment bindings.
 - **Origin and headers:** every non-safe HTTP method and the `/ws` upgrade must come from the
   configured `APP_URL` origin. The Worker and Caddy set `Strict-Transport-Security` (on HTTPS),
   `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and a
@@ -84,8 +98,10 @@ operator runbook is in [docs/deployment.md](docs/deployment.md).
   render in the shell it runs in: a `COMPOSE_FILE` or bind setting exported in a different shell
   later is the operator's own choice and is not checked. The scripts never show Compose's own
   output, which can quote env file text.
-- **Production container:** the Compose stack runs workerd as a non-root user with a read-only root
-  filesystem and all Linux capabilities dropped. Caddy terminates TLS.
+- **Production containers:** the Compose stack runs workerd and Caddy as two different non-root users,
+  each with a read-only root filesystem, all Linux capabilities dropped, and memory and process
+  limits. Caddy terminates TLS. Images from a registry are pinned by digest,
+  except Confab's own, which is named by version (ADR-0010).
 - **Backups:** restores verify checksums, allowlisted file names, and a strict Compose structure
   before writing to disk. Each named volume stays with its own service, so Caddy cannot mount
   workerd's data volume, and volume and network names are left to Compose. The restore acts on the
@@ -194,12 +210,17 @@ Storage are documented by restic but were not run against those providers in thi
 - Known, accepted limitation: Channel slugs are unique across public and private Channels, so a
   Member who tries to create a Channel with a guessed slug learns whether a private Channel with
   that slug exists.
-- **An Admin can take over a Member's account with a password reset link.** Confab shows the link to the
-  Admin who creates it. An Admin who uses it signs in as that Member and can read their private
-  Channels and DMs. The Member is signed out everywhere, which is the only sign. A fix is planned
-  ([ADR-0013](docs/adr/0013-admins-do-not-see-reset-links-when-email-is-on.md)). Until then, give the
-  Admin role only to people you would trust with that.
-- A session that stays in use never ends on its own. A limit of 90 days is planned.
+- **With email off, an Admin can take over a Member's account with a password reset link.** Somebody has
+  to pass the link on, so Confab shows it to the Admin who creates it. An Admin who uses it signs in as
+  that Member and can read their private Channels and DMs. Every device where the Member is signed in
+  shows who made the link and when, at once and until it is used, cancelled, or expired, and the Member
+  can cancel it there. A Member who isn't looking at Confab finds out only afterwards, because using the
+  link signs them out everywhere. Two-factor sign-in stops this for each
+  Member who turns it on. Give the Admin role only to people you would trust with that, or turn
+  email on: the link then goes only to the Member's address
+  ([ADR-0013](docs/adr/0013-admins-do-not-see-reset-links-when-email-is-on.md)). A link made while email
+  was off, or before the upgrade that added this, keeps working for up to 7 days after email is turned
+  on, unless it is cancelled.
 - Private Channels have no owner or moderator. Any member can add or remove any other member,
   including whoever created the Channel, and removals are not announced. Because Admins cannot
   reach private Channels, an Admin cannot undo a hostile removal; only a remaining member can add

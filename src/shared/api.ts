@@ -4,6 +4,7 @@
  */
 import type { Avatar } from "./avatar";
 import type { BackupStatus } from "./backup-status";
+import type { TwoFactorState } from "./two-factor";
 
 export type { Avatar };
 
@@ -646,6 +647,11 @@ export interface AuthSessionResponse {
    * are never part of any response.
    */
   emailEnabled: boolean;
+  /**
+   * The pending reset link an Admin made for this Member. Only in GET
+   * /api/auth/me, so that opening Confab needs no request of its own for it.
+   */
+  adminReset?: AdminResetNotice | null;
 }
 
 export interface SetupStatusResponse {
@@ -659,6 +665,44 @@ export interface SetupStatusResponse {
   emailEnabled: boolean;
 }
 
+/**
+ * Response of GET /api/opening: everything the first screen needs, so that
+ * opening Confab waits for one answer. Each part is the whole body of the route
+ * it saves a request to, under that route's access rules.
+ */
+export interface OpeningResponse extends SetupStatusResponse {
+  /** Null for anyone without an active session. */
+  opened: OpenedConfab | null;
+}
+
+export interface OpenedConfab {
+  /**
+   * The moment of this answer, for the server only. The first WebSocket hands it
+   * back (`/ws?opened=`), and learns whether anything changed in between.
+   */
+  mark: string;
+  /** False when the Member chose at sign-in that this device keeps no Device copy. */
+  keepsDeviceCopy: boolean;
+  session: AuthSessionResponse;
+  twoFactor: TwoFactorState;
+  conversations: ConversationListResponse;
+  /** Only for the address of a Channel that the Member is not in, which has to be looked up. */
+  channels: ChannelDirectoryResponse | null;
+  /** The addressed Conversation; null when there is none that the Member is in. */
+  conversation: OpenedConversation | null;
+}
+
+export interface OpenedConversation {
+  id: string;
+  /** Null when the address shows the Channel's Projects, Whiteboards, or Notes instead. */
+  messages: MessageListResponse | null;
+  /** The Channel's members, or for a DM the Workspace's: whom its composer may suggest comes from there. */
+  members: ChannelMemberListResponse | MemberDirectoryResponse;
+  pins: ConversationPinsResponse;
+  /** The addressed Thread; null when there is none. */
+  thread: ThreadResponse | null;
+}
+
 /** Response of POST /api/password-resets/request, identical for every address and every outcome. */
 export interface PasswordResetRequestResponse {
   accepted: true;
@@ -666,6 +710,28 @@ export interface PasswordResetRequestResponse {
 
 export interface LogoutResponse {
   loggedOut: true;
+}
+
+/** One of the signed-in Member's own sessions, as "Where you're signed in" lists it. */
+export interface SignedInDevice {
+  id: string;
+  /** Browser name, or null when Confab did not recognize it. */
+  browser: string | null;
+  /** System name, or null when Confab did not recognize it. */
+  system: string | null;
+  createdAt: string;
+  /** At most an hour behind the actual last use. */
+  lastUsedAt: string;
+  /** Whether this is the session that asked. */
+  current: boolean;
+}
+
+export interface SignedInDevicesResponse {
+  sessions: SignedInDevice[];
+}
+
+export interface EndSessionResponse {
+  ended: true;
 }
 
 export interface PasswordChangeResponse {
@@ -817,7 +883,7 @@ export interface RemoveChannelMemberResponse {
 
 /**
  * Password-reset link metadata. Never includes raw reset tokens or token
- * hashes; the one-time reset URL is returned only by creation. Status is
+ * hashes; only creation returns the one-time URL, and only with email off. Status is
  * derived from the timestamps.
  */
 export interface PasswordResetSummary {
@@ -869,10 +935,38 @@ export interface UpdateMemberResponse {
   member: MemberSummary;
 }
 
-/** Response of POST /api/admin/members/:userId/password-resets; the only raw-token response. */
+/**
+ * Response of POST /api/admin/members/:userId/password-resets. With email on the
+ * link goes only to the Member's address, so `resetUrl` is null whether or not
+ * the send worked. With email off `resetUrl` carries it, for the Admin to pass on.
+ */
 export interface CreatePasswordResetResponse {
   reset: PasswordResetSummary;
-  resetUrl: string;
+  resetUrl: string | null;
+  delivery: EmailDelivery;
+}
+
+/** Response of DELETE /api/admin/members/:userId/password-resets/:resetId. */
+export interface CancelPasswordResetResponse {
+  member: MemberSummary;
+}
+
+/** The pending reset link an Admin made for the signed-in Member, as their warning shows it. */
+export interface AdminResetNotice {
+  id: string;
+  createdBy: AdminActor;
+  createdAt: string;
+  expiresAt: string;
+}
+
+/** Response of GET /api/auth/me/admin-reset. */
+export interface AdminResetNoticeResponse {
+  reset: AdminResetNotice | null;
+}
+
+/** Response of DELETE /api/auth/me/admin-reset/:resetId. */
+export interface CancelAdminResetResponse {
+  cancelled: true;
 }
 
 /** Response of POST /api/password-resets/inspect for a valid pending reset link. */

@@ -1364,8 +1364,8 @@ async function runRetentionPhase() {
     assert(manifest.config.files.some((file) => file.name === "env"), `${snapshot.id}: env config missing`);
     assert(manifest.config.files.some((file) => file.name === "wrangler"), `${snapshot.id}: wrangler config missing`);
     assert(
-      manifest.config.excludedVolumes.includes(`${projectName}_caddy-data`) &&
-        manifest.config.excludedVolumes.includes(`${projectName}_caddy-config`),
+      manifest.config.excludedVolumes.includes(`${projectName}_proxy-data`) &&
+        manifest.config.excludedVolumes.includes(`${projectName}_proxy-config`),
       `${snapshot.id}: Caddy certificate volumes were not recorded as excluded: ${JSON.stringify(manifest.config.excludedVolumes)}`,
     );
     assert(

@@ -2,6 +2,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 
 import { App } from "./App";
+import { deviceCopy } from "./device-copy";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { markHomeScreenApp, trackKeyboardInset, trackShortScreen } from "./keyboard-inset";
 import { initializeTheme } from "./theme";
@@ -19,7 +20,8 @@ if (container === null) {
 
 createRoot(container).render(
   <StrictMode>
-    <ErrorBoundary>
+    {/* In case something in the Device copy caused it, so that reloading helps. */}
+    <ErrorBoundary onCrash={() => void deviceCopy.wipe()}>
       <App />
     </ErrorBoundary>
   </StrictMode>,

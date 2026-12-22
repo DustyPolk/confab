@@ -1,7 +1,6 @@
-# syntax=docker/dockerfile:1
 # Development-only image: Node 26 LTS, pnpm, esbuild, and the pinned workerd
 # binary. The hardened production image is a separate multi-stage build.
-FROM node:26.12.1-trixie-slim
+FROM node:26.12.1-trixie-slim@sha256:94816674c62774da0d099a947bf4613b9e1972a2733abd0d0cd80e795f8411d0
 
 ENV PNPM_HOME=/pnpm \
     PATH=/pnpm:$PATH \

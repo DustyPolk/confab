@@ -219,21 +219,59 @@ export interface PasswordResetEmailInput {
  * Ignoring it is safe, and the only link is the one built from `APP_URL`.
  */
 export function buildPasswordResetEmail(input: PasswordResetEmailInput): OutboundMessage {
+  return buildResetEmail(input, {
+    asker: "Someone",
+    askerNote: " We do not know who asked.",
+    ifYours: "If it was you, choose a new password here:",
+    lifetime: `in ${String(SELF_SERVICE_RESET_TTL_MINUTES / 60)} hour`,
+    ifNotYours:
+      "If it was not you, you can ignore this email. Your password has not changed, and the link does nothing unless someone opens it.",
+  });
+}
+
+export interface AdminPasswordResetEmailInput extends PasswordResetEmailInput {
+  /** The display name of the Admin who started the reset. */
+  readonly adminName: string;
+  /** ISO timestamp the link expires at. */
+  readonly expiresAt: string;
+}
+
+/** The mail for a reset an Admin started. The Admin never sees the link in it. */
+export function buildAdminPasswordResetEmail(input: AdminPasswordResetEmailInput): OutboundMessage {
+  const expiry = formatExpiry(input.expiresAt);
+  return buildResetEmail(input, {
+    asker: defang(cleanName(input.adminName, "An Admin")),
+    askerNote: " Only you were sent this link.",
+    ifYours: "To choose a new password, open:",
+    lifetime: `in ${String(TOKEN_LINK_TTL_DAYS)} days${expiry === "" ? "" : ` (on ${expiry})`}`,
+    ifNotYours:
+      "If you did not ask for this, you can ignore this email, or cancel the link in Confab. Your password has not changed.",
+  });
+}
+
+interface ResetEmailWording {
+  readonly asker: string;
+  readonly askerNote: string;
+  readonly ifYours: string;
+  readonly lifetime: string;
+  readonly ifNotYours: string;
+}
+
+function buildResetEmail(input: PasswordResetEmailInput, wording: ResetEmailWording): OutboundMessage {
   const workspace = defang(cleanName(input.workspaceName, "your Workspace"));
   const member = defang(cleanName(input.memberName, "there"));
-  const lifetime = `${String(SELF_SERVICE_RESET_TTL_MINUTES / 60)} hour`;
 
   const text = [
     `Hi ${member},`,
     "",
-    `Someone asked to reset the password for your account in ${workspace} on ${PRODUCT}. We do not know who asked.`,
+    `${wording.asker} asked to reset the password for your account in ${workspace} on ${PRODUCT}.${wording.askerNote}`,
     "",
-    "If it was you, choose a new password here:",
+    wording.ifYours,
     input.resetUrl,
     "",
-    `This link works once and expires in ${lifetime}.`,
+    `This link works once and expires ${wording.lifetime}.`,
     "",
-    "If it was not you, you can ignore this email. Your password has not changed, and the link does nothing unless someone opens it.",
+    wording.ifNotYours,
     "",
   ].join("\n");
 
@@ -242,12 +280,12 @@ export function buildPasswordResetEmail(input: PasswordResetEmailInput): Outboun
     '<html lang="en"><body style="margin:0;padding:24px;background:#f4f4f5;color:#18181b;font-family:Arial,Helvetica,sans-serif;font-size:16px;line-height:1.5">',
     '<div style="max-width:520px;margin:0 auto;background:#ffffff;border:1px solid #d4d4d8;border-radius:8px;padding:24px">',
     `<p style="margin:0 0 16px">Hi <strong>${escapeHtml(member)}</strong>,</p>`,
-    `<p style="margin:0 0 16px">Someone asked to reset the password for your account in <strong>${escapeHtml(workspace)}</strong> on ${PRODUCT}. We do not know who asked.</p>`,
+    `<p style="margin:0 0 16px">${escapeHtml(wording.asker)} asked to reset the password for your account in <strong>${escapeHtml(workspace)}</strong> on ${PRODUCT}.${wording.askerNote}</p>`,
     `<p style="margin:0 0 24px"><a href="${escapeHtml(input.resetUrl)}" style="display:inline-block;background:#1d4ed8;color:#ffffff;text-decoration:none;font-weight:bold;padding:10px 18px;border-radius:6px">Choose a new password</a></p>`,
     `<p style="margin:0 0 8px;font-size:14px;color:#3f3f46">If the button does not work, copy this link into your browser:</p>`,
     `<p style="margin:0 0 16px;font-size:14px;word-break:break-all"><a href="${escapeHtml(input.resetUrl)}" style="color:#1d4ed8">${escapeHtml(input.resetUrl)}</a></p>`,
-    `<p style="margin:0 0 8px;font-size:14px;color:#3f3f46">This link works once and expires in ${lifetime}.</p>`,
-    '<p style="margin:0;font-size:14px;color:#3f3f46">If it was not you, you can ignore this email. Your password has not changed, and the link does nothing unless someone opens it.</p>',
+    `<p style="margin:0 0 8px;font-size:14px;color:#3f3f46">This link works once and expires ${wording.lifetime}.</p>`,
+    `<p style="margin:0;font-size:14px;color:#3f3f46">${wording.ifNotYours}</p>`,
     "</div>",
     "</body></html>",
     "",
