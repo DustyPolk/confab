@@ -18,6 +18,12 @@ export function heightAboveKeyboard(input: {
     : null;
 }
 
+/** An iPhone with a home button has a 16:9 display with square corners. */
+export function hasHomeButton(screen: { width: number; height: number }): boolean {
+  const ratio = Math.max(screen.width, screen.height) / Math.min(screen.width, screen.height);
+  return Math.abs(ratio - 16 / 9) < 0.01;
+}
+
 /** How close to an edge the finger must be before the board scrolls, in CSS pixels. */
 const EDGE = 56;
 const MAX_SCROLL_PER_FRAME = 14;

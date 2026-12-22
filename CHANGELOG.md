@@ -13,6 +13,8 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 
 - Switching between a Channel's Notes, Projects, and Whiteboards no longer flashes "Loading…". The
   lists stay loaded and live while the Channel is open.
+- In the Home Screen app on an iPhone, the message box, tab bar, menus, and dialogs no longer run into
+  the rounded corners at the bottom of the display.
 
 ## [0.4.0-beta.1] - 2026-12-22
 
