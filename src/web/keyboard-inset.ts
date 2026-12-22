@@ -4,11 +4,11 @@ import { heightAboveKeyboard } from "./touch-geometry";
  * Makes room for an on-screen keyboard where the browser does not.
  *
  * Safari 27.3 and Android browsers shrink the page themselves, because of
- * `interactive-widget=resizes-content` in index.html, and nothing here acts.
- * Older Safari covers the page instead, and pushes all of it up to show the
- * focused field, header included. There this stops the push for the Message
- * composer, which sits right above the keyboard anyway, and publishes the
- * height left as `--visible-height` for the shell to use.
+ * `interactive-widget=resizes-content` in index.html. Older Safari covers the
+ * page instead, and pushes all of it up to show the focused field, header
+ * included. There this stops the push, publishes the height left as
+ * `--visible-height` for the shell to use, and scrolls the field into view
+ * inside the shell. Dialogs lie outside the shell's layout and keep Safari's way.
  */
 export function trackKeyboardInset(): void {
   const viewport = window.visualViewport;
@@ -18,8 +18,9 @@ export function trackKeyboardInset(): void {
   const root = document.documentElement;
 
   const update = (): void => {
+    const field = shellField(document.activeElement);
     const height =
-      composerWithFocus() === null
+      field === null
         ? null
         : heightAboveKeyboard({
             layoutHeight: root.clientHeight,
@@ -28,12 +29,13 @@ export function trackKeyboardInset(): void {
           });
     if (height === null) {
       root.style.removeProperty("--visible-height");
-      return;
+    } else {
+      root.style.setProperty("--visible-height", `${height}px`);
+      if (viewport.offsetTop > 0 || window.scrollY > 0) {
+        window.scrollTo(0, 0);
+      }
     }
-    root.style.setProperty("--visible-height", `${height}px`);
-    if (viewport.offsetTop > 0 || window.scrollY > 0) {
-      window.scrollTo(0, 0);
-    }
+    field?.scrollIntoView({ block: "nearest" });
   };
   viewport.addEventListener("resize", update);
   document.addEventListener("focusout", () => {
@@ -41,15 +43,57 @@ export function trackKeyboardInset(): void {
     setTimeout(update);
   });
 
-  // Only iOS has this property. Safari does not push the page up for a field it cannot see.
-  if (!CSS.supports("-webkit-touch-callout", "none")) {
-    return;
+  // Only iOS has this property.
+  if (CSS.supports("-webkit-touch-callout", "none")) {
+    stopFocusPush();
   }
-  document.addEventListener("focusin", () => {
-    const composer = composerWithFocus();
-    if (composer !== null) {
-      composer.style.opacity = "0";
-      setTimeout(() => composer.style.removeProperty("opacity"));
+}
+
+/**
+ * Safari decides whether to push the page up at the moment a field takes focus.
+ * It does not for a focus that asks it not to, nor for a field it cannot see.
+ * A tap can only do the first when it is handled here, and a focus from
+ * elsewhere, such as the keyboard's own arrows, only the second.
+ */
+function stopFocusPush(): void {
+  const root = document.documentElement;
+  let tap: { field: HTMLElement; x: number; y: number; at: number } | null = null;
+  document.addEventListener(
+    "touchstart",
+    (event) => {
+      const touch = event.touches[0];
+      const field = event.touches.length === 1 ? shellField(event.target) : null;
+      tap =
+        field === null || touch === undefined || field === document.activeElement
+          ? null
+          : { field, x: touch.clientX, y: touch.clientY, at: event.timeStamp };
+    },
+    { passive: true },
+  );
+  document.addEventListener(
+    "touchend",
+    (event) => {
+      const touch = event.changedTouches[0];
+      const started = tap;
+      tap = null;
+      if (
+        started === null ||
+        touch === undefined ||
+        event.timeStamp - started.at > 400 ||
+        Math.hypot(touch.clientX - started.x, touch.clientY - started.y) > 10
+      ) {
+        return;
+      }
+      event.preventDefault();
+      started.field.focus({ preventScroll: true });
+    },
+    { passive: false },
+  );
+  document.addEventListener("focusin", (event) => {
+    const field = shellField(event.target);
+    if (field !== null) {
+      field.style.opacity = "0";
+      setTimeout(() => field.style.removeProperty("opacity"));
     }
   });
   // With the shell shrunk, a drag on anything that does not scroll would move the page itself.
@@ -84,10 +128,13 @@ export function trackShortScreen(): void {
   window.addEventListener("resize", update);
 }
 
-function composerWithFocus(): HTMLTextAreaElement | null {
-  const focused = document.activeElement;
-  return focused instanceof HTMLTextAreaElement && focused.closest(".composer-dock") !== null
-    ? focused
+/** The text field at `target`, if it is part of the shell's own layout. */
+function shellField(target: EventTarget | null): HTMLElement | null {
+  return target instanceof HTMLElement &&
+    target.matches("textarea, input:not([type]), input:is([type=text], [type=search], [type=email])") &&
+    target.closest(".shell") !== null &&
+    target.closest("[role=dialog]:not(.task-page), .excalidraw") === null
+    ? target
     : null;
 }
 

@@ -132,6 +132,24 @@ test("uses the whole app by touch on a phone", async ({ page }) => {
 
     // Playwright can only tap in WebKit, so these touches go straight to the page.
     await tap(page, page.getByRole("button", { name: "Board" }));
+    const board = page.locator(".task-board");
+    await tap(page, page.getByRole("button", { name: "Move Pick a font: To do" }));
+    await expect(popup).toBeInViewport({ ratio: 1 });
+    await tap(page, page.getByRole("option", { name: "Done" }));
+    const done = page.getByRole("region", { name: "Done" });
+    await expect(done.getByTestId("task-card")).toHaveText([/Pick a font/]);
+    await expect(page.getByTestId("task-page")).toHaveCount(0);
+    // The round button adds to the column on the screen.
+    await board.evaluate((element) => element.scrollTo(element.scrollWidth, 0));
+    await expect(done).toBeInViewport({ ratio: 0.9 });
+    await tap(page, page.getByRole("button", { name: "New task" }));
+    await expect(done.getByRole("textbox")).toBeFocused();
+    await done.getByRole("textbox").blur();
+    await tap(page, page.getByRole("button", { name: "Move Pick a font: Done" }));
+    await tap(page, page.getByRole("option", { name: "To do" }));
+    await board.evaluate((element) => element.scrollTo(0, 0));
+    await expect(page.getByRole("region", { name: "To do" })).toBeInViewport({ ratio: 0.9 });
+
     const card = page.getByTestId("task-card").filter({ hasText: "Pick a font" });
     const from = (await card.boundingBox())!;
     const touch = (type: string, x: number, y: number): Promise<void> =>
@@ -175,6 +193,7 @@ test("uses the whole app by touch on a phone", async ({ page }) => {
     await expect(canvas).toBeVisible();
     await tap(page, page.locator("label:has([data-testid='toolbar-rectangle'])"));
     const drawing = (await canvas.boundingBox())!;
+    expect(drawing).toEqual({ x: 0, y: 0, ...full });
     const at = { x: drawing.x + 120, y: drawing.y + 200 };
     await page.mouse.move(at.x, at.y);
     await page.mouse.down();

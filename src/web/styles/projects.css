@@ -186,6 +186,12 @@ h3#content-heading {
   padding: 0 var(--space-3);
 }
 
+@media (min-width: 761px) {
+  .project-new svg {
+    display: none;
+  }
+}
+
 .project-alert {
   flex: 0 0 auto;
   margin-bottom: var(--space-2);

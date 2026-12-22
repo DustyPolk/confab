@@ -70,6 +70,13 @@ test("chats and runs a board by touch on phones, a foldable, and a tablet", asyn
     }
 
     const context = await browser.newContext({ viewport: DUO_CLOSED, hasTouch: true, isMobile: true });
+    // Safari before 27.3 covers the page with the keyboard, so there the app makes the room.
+    await context.addInitScript(() => {
+      const supports = CSS.supports.bind(CSS) as (property: string, value?: string) => boolean;
+      CSS.supports = (property: string, value?: string) =>
+        property === "-webkit-touch-callout" ||
+        (value === undefined ? supports(property) : supports(property, value));
+    });
     const page = await context.newPage();
     const monitor = monitorPage(page, app, [401]);
     try {
@@ -119,6 +126,8 @@ test("chats and runs a board by touch on phones, a foldable, and a tablet", asyn
       // An on-screen keyboard has no Shift+Enter, so Enter starts a new line and Send sends.
       const composer = page.getByLabel("Message text");
       await composer.tap();
+      await expect(composer).toBeFocused();
+      await expect(composer).toHaveCSS("opacity", "1");
       await composer.pressSequentially("First line");
       await composer.press("Enter");
       await composer.pressSequentially("second line");
@@ -143,6 +152,17 @@ test("chats and runs a board by touch on phones, a foldable, and a tablet", asyn
       await expect(page.locator(".shell")).toHaveCSS("height", `${DUO_CLOSED.height}px`);
       await page.getByRole("button", { name: "Send" }).tap();
       await expect(messages.getByRole("listitem").filter({ hasText: "second line" })).toBeVisible();
+
+      // A field further up the page stays in view as well, with the way back above it.
+      await page.goto(`${app.baseUrl}/channels/${channel.slug}/projects/${projectId}`);
+      const newTask = page.getByRole("textbox", { name: "Add a task to To do" });
+      await newTask.tap();
+      await expect(newTask).toBeFocused();
+      await keyboard(220);
+      const field = (await newTask.boundingBox())!;
+      expect(field.y + field.height).toBeLessThanOrEqual(220);
+      await expect(page.getByRole("link", { name: "All projects" })).toBeInViewport({ ratio: 1 });
+      await keyboard(null);
 
       // Press and hold a card, then drag it; the board scrolls to the next column.
       await page.goto(`${app.baseUrl}/channels/${channel.slug}/projects/${projectId}?view=board`);
@@ -181,7 +201,7 @@ test("chats and runs a board by touch on phones, a foldable, and a tablet", asyn
       const canvas = page.locator("canvas.interactive");
       await expect(canvas).toBeVisible();
       await expect(page.locator(".channel-tabs")).toBeHidden();
-      expect((await canvas.boundingBox())!.height).toBeGreaterThan(260);
+      expect((await canvas.boundingBox())!.height).toBe(368);
       expect(await horizontalOverflow(page)).toBe(0);
       await page.getByRole("link", { name: "All whiteboards" }).tap();
       await expect(page.locator(".channel-tabs")).toBeVisible();

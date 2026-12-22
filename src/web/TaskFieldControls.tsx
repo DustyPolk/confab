@@ -280,6 +280,13 @@ export function StatusField(
   return <OptionField {...props} options={STATUS_OPTIONS} isSet />;
 }
 
+/** Also changes the status, for a board card, whose column already shows it. */
+export function MoveField(
+  props: FieldProps & { value: TaskStatus; onChange: (value: TaskStatus) => void },
+): React.JSX.Element {
+  return <OptionField {...props} options={STATUS_OPTIONS} empty="Move" isSet={false} />;
+}
+
 const PRIORITY_OPTIONS = TASK_PRIORITIES.map((priority) => ({
   value: priority,
   text: TASK_PRIORITY_LABELS[priority],
