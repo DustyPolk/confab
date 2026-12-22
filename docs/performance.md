@@ -10,10 +10,10 @@ Times are medians, from the action until the first frame that shows the result h
 
 | Action | Laptop | Slow phone | Laptop, today | Slow phone, today |
 | --- | --- | --- | --- | --- |
-| Switch to a Conversation opened before | 50 ms | 100 ms | 95 ms | 335 ms |
-| Reopen Confab until Messages show | 150 ms | 300 ms | 354 ms | 944 ms |
-| Your own Message shows after Enter | next frame | next frame | 21 ms | 79 ms |
-| A typed character shows | next frame | next frame | 8 ms | 44 ms |
+| Switch to a Conversation opened before | 50 ms | 100 ms | 11 ms | 43 ms |
+| Reopen Confab until Messages show | 150 ms | 300 ms | 90 ms | 226 ms |
+| Your own Message shows after Enter | next frame | next frame | 17 ms | 44 ms |
+| A typed character shows | next frame | next frame | 5 ms | 22 ms |
 
 "Next frame" means within 16 ms on the laptop and 33 ms on the slow phone.
 
@@ -22,13 +22,17 @@ Times are medians, from the action until the first frame that shows the result h
 slower. The slow phone is a stand-in, not a real one. Check a real iPhone before you call the phone
 limits met.
 
-An earlier measurement gave 7 ms and 32 ms for sending. It stopped just before the frame was painted.
-A sent Message already shows in the very next frame, and the rest of the time is spent painting it.
+"Today" is the middle of ten runs on the CI runner (2026-12-22, see [the speed check](#the-speed-check)).
+**Every limit is met there except the one for sending.** On the laptop, sending reads 17 ms, which is one
+frame at 60 Hz, because the time now includes painting that frame. On the slow phone it reads 44 ms, over
+the 33 ms, for the same reason. An earlier measurement gave 7 ms and 32 ms: it stopped just before the
+frame was painted. A sent Message shows in the very next frame, and the rest of the time is spent
+painting it.
 
 **Where the time goes today**
 
 - Reopening shows the Device copy (`src/web/device-copy.ts`) and waits for no answer from the server.
-  The times above are from before that. On the development machine the median went from 176 ms to 141
+  On the development machine the median went from 176 ms to 141
   and 131 ms on the laptop, and from 734 ms to 453 and 461 ms on the slow phone (one run before, two
   after, 2026-12-22).
 - Switching to a Conversation opened before waits for no request: the tab keeps the last 30 in memory
@@ -75,24 +79,23 @@ limit is lowered with it.
 | Switch to a Conversation opened before | 0 | 0 |
 
 Times vary from run to run and from machine to machine, so each has an allowance on top of its limit.
-The limit is the middle of the medians of the runs. The allowance is twice the distance from there to
+The limit is the middle of the medians of the runs, rounded up. The allowance is twice the distance from there to
 the slowest run, rounded up to 5 ms.
 
-**The times on this page are provisional.** They come from 20 runs on a shared development machine
-with four processors on 2026-12-22, and still have to be replaced by runs on the CI runners. The
-machine was slower during the second ten runs: with allowances from the first ten alone, five of the
-second ten failed.
+The limits come from ten runs on the CI runner on 2026-12-22, each on its own runner. All ten pass
+with them. On the slow phone, reopening may take up to 316 ms before the check fails, because the
+runners differ that much. That is a little over the 300 ms wanted, so watch the median too.
 
 | Journey | Medians of the runs | Limit | Allowance |
 | --- | --- | --- | --- |
-| Reopen, laptop | 329 to 364 ms | 354 ms | 20 ms |
-| Switch, laptop | 87 to 103 ms | 95 ms | 20 ms |
-| Send, laptop | 18 to 25 ms | 21 ms | 10 ms |
-| Type, laptop | 6 to 12 ms | 8 ms | 10 ms |
-| Reopen, slow phone | 862 to 1,081 ms | 944 ms | 275 ms |
-| Switch, slow phone | 274 to 395 ms | 335 ms | 125 ms |
-| Send, slow phone | 58 to 92 ms | 79 ms | 30 ms |
-| Type, slow phone | 33 to 54 ms | 44 ms | 25 ms |
+| Reopen, laptop | 81 to 98 ms | 90 ms | 20 ms |
+| Switch, laptop | 9 to 13 ms | 11 ms | 5 ms |
+| Send, laptop | 13 to 18 ms | 17 ms | 5 ms |
+| Type, laptop | 4 to 6 ms | 5 ms | 5 ms |
+| Reopen, slow phone | 207 to 270 ms | 226 ms | 90 ms |
+| Switch, slow phone | 34 to 59 ms | 43 ms | 35 ms |
+| Send, slow phone | 33 to 63 ms | 44 ms | 40 ms |
+| Type, slow phone | 15 to 28 ms | 22 ms | 15 ms |
 
 To set them again after a change that makes Confab faster, or on a new kind of runner:
 

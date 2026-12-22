@@ -1,7 +1,5 @@
 // The limits the speed check enforces. docs/performance.md explains them and
 // holds the runs that the allowances come from. Change both together.
-//
-// PROVISIONAL: the times come from a development machine, not from the CI runner.
 
 export interface TimeLimit {
   /** The median, in ms, when the limit was last set. */
@@ -15,16 +13,16 @@ export type Device = "laptop" | "slow phone";
 
 export const TIME_LIMITS: Record<Device, Record<Journey, TimeLimit>> = {
   laptop: {
-    reopen: { limit: 354, allowance: 20 },
-    switch: { limit: 95, allowance: 20 },
-    send: { limit: 21, allowance: 10 },
-    type: { limit: 8, allowance: 10 },
+    reopen: { limit: 90, allowance: 20 },
+    switch: { limit: 11, allowance: 5 },
+    send: { limit: 17, allowance: 5 },
+    type: { limit: 5, allowance: 5 },
   },
   "slow phone": {
-    reopen: { limit: 944, allowance: 275 },
-    switch: { limit: 335, allowance: 125 },
-    send: { limit: 79, allowance: 30 },
-    type: { limit: 44, allowance: 25 },
+    reopen: { limit: 226, allowance: 90 },
+    switch: { limit: 43, allowance: 35 },
+    send: { limit: 44, allowance: 40 },
+    type: { limit: 22, allowance: 15 },
   },
 };
 
