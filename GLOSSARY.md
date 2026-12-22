@@ -58,6 +58,17 @@ _Avoid_: Owner, sysadmin, host
 One sign-in of a **Member** in one browser. It ends at sign-out, when the Member ends it from another device, after 30 days without use, and always 90 days after sign-in.
 _Avoid_: Login, token
 
+**Two-factor sign-in**:
+An option that a Member turns on for themself, after which signing in also needs a code from their **Authenticator app** or a **Recovery code**. Only the Member, or the operator on the server, can turn it off.
+_Avoid_: 2FA, MFA, two-step verification
+
+**Authenticator app**:
+An app on the Member's phone or computer that shows a new 6-digit code every 30 seconds.
+
+**Recovery code**:
+One of ten codes, shown once when Two-factor sign-in is turned on. Each signs the Member in once without the Authenticator app.
+_Avoid_: Backup code
+
 **Password reset link**:
 A single-use link, bound to one Member, that lets them choose a new password. An Admin can issue one (valid 7 days): with Outbound email on it is emailed to the Member and the Admin never sees it, with email off the Admin passes it on. The Member is warned about it and can cancel it. Or, when Outbound email is on, the Member can request one for themself from the sign-in page (a **Self-service reset**, emailed and valid 1 hour). A Self-service reset link records the Member as its own creator and revokes no earlier link. Completing any reset revokes every other pending link and every session of that Member.
 _Avoid_: Reset token, recovery link

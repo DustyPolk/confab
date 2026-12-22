@@ -422,6 +422,15 @@ describe("RATE_LIMIT_POLICIES and resolveRateLimit", () => {
       resetOnSuccess: false,
     },
     {
+      policy: "twoFactorCode",
+      maxEnvVar: "TWO_FACTOR_CODE_RATE_LIMIT_MAX",
+      windowEnvVar: "TWO_FACTOR_CODE_RATE_LIMIT_WINDOW_SECONDS",
+      defaultMaxAttempts: 10,
+      defaultWindowSeconds: 3600,
+      partition: "user",
+      resetOnSuccess: true,
+    },
+    {
       policy: "passwordResetInspect",
       maxEnvVar: "PASSWORD_RESET_INSPECT_RATE_LIMIT_MAX",
       windowEnvVar: "PASSWORD_RESET_INSPECT_RATE_LIMIT_WINDOW_SECONDS",

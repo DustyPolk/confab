@@ -89,7 +89,7 @@ function PendingReset({
   });
   return (
     <div
-      className="shell-alert admin-reset-warning alert alert--warning"
+      className="shell-alert shell-warning alert alert--warning"
       role="alert"
       data-testid="admin-reset-warning"
     >

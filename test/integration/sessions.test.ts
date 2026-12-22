@@ -120,6 +120,7 @@ describe("a Member's signed-in devices", () => {
           "revoked_at",
           "system",
           "token_hash",
+          "two_factor_notice_seen",
           "user_id",
         ]);
         expect(JSON.stringify(row)).not.toContain("203.0.113.77");

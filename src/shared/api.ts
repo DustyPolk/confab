@@ -4,6 +4,7 @@
  */
 import type { Avatar } from "./avatar";
 import type { BackupStatus } from "./backup-status";
+import type { TwoFactorState } from "./two-factor";
 
 export type { Avatar };
 
@@ -683,6 +684,7 @@ export interface OpenedConfab {
   /** False when the Member chose at sign-in that this device keeps no Device copy. */
   keepsDeviceCopy: boolean;
   session: AuthSessionResponse;
+  twoFactor: TwoFactorState;
   conversations: ConversationListResponse;
   /** Only for the address of a Channel that the Member is not in, which has to be looked up. */
   channels: ChannelDirectoryResponse | null;

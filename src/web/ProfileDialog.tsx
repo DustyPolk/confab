@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
 import type { AuthSessionResponse } from "../shared/api";
 import {
@@ -30,6 +38,8 @@ import { SignedInDevices } from "./SignedInDevices";
 import { useUserIdentity } from "./user-identity";
 import { UserAvatar } from "./UserAvatar";
 import { isTouchPrimary } from "./touch";
+
+const TwoFactorSettings = lazy(() => import("./TwoFactorSettings"));
 
 export type ProfileTab = "profile" | "password" | "devices" | "notifications";
 
@@ -68,7 +78,7 @@ interface ProfileDialogProps {
  * tabs:
  * - Profile: 2-column layout with Display name + compact read-only identity on
  *   the left, and a 148x148 Avatar preview with upload/crop/remove on the right.
- * - Password: clean current/new password form.
+ * - Password: clean current/new password form, and two-factor sign-in.
  * - Devices: where the Member is signed in.
  * - Notifications: this browser's alert settings.
  */
@@ -113,6 +123,11 @@ export function ProfileDialog({
   const [passwordSuccess, setPasswordSuccess] = useState(false);
   const [changingPassword, setChangingPassword] = useState(false);
 
+  const holdOpenRef = useRef(false);
+  const handleHoldOpen = useCallback((hold: boolean): void => {
+    holdOpenRef.current = hold;
+  }, []);
+
   const nameInputRef = useRef<HTMLInputElement>(null);
   const avatarFileInputRef = useRef<HTMLInputElement>(null);
   const currentPasswordRef = useRef<HTMLInputElement>(null);
@@ -139,7 +154,9 @@ export function ProfileDialog({
           }
           return;
         }
-        onClose();
+        if (!holdOpenRef.current) {
+          onClose();
+        }
       }
     };
     document.addEventListener("keydown", onKeyDown);
@@ -471,7 +488,7 @@ export function ProfileDialog({
     <div
       className="modal-backdrop"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !avatarBusy) {
+        if (event.target === event.currentTarget && !avatarBusy && !holdOpenRef.current) {
           onClose();
         }
       }}
@@ -796,6 +813,13 @@ export function ProfileDialog({
                   </button>
                 </div>
               </form>
+              <Suspense fallback={null}>
+                <TwoFactorSettings
+                  session={session}
+                  onSignedOut={onSignedOut}
+                  onHoldOpen={handleHoldOpen}
+                />
+              </Suspense>
             </div>
           ) : activeTab === "devices" ? (
             <div

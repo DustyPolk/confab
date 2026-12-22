@@ -155,6 +155,34 @@ export interface BackupStatusTokenInvalidLogEvent {
   msg: "BACKUP_STATUS_TOKEN_SHA256 is not 64 hexadecimal characters; backup status posts are refused";
 }
 
+/** What a start did about `TURN_OFF_TWO_FACTOR_FOR`. Never the Handle in it, which may be a typo of anything. */
+export interface OperatorTwoFactorLogEvent {
+  ts: string;
+  level: LogLevel;
+  event: "config";
+  msg: (typeof OPERATOR_TWO_FACTOR_MESSAGES)[keyof typeof OPERATOR_TWO_FACTOR_MESSAGES]["msg"];
+  userId?: string;
+}
+
+const OPERATOR_TWO_FACTOR_MESSAGES = {
+  unknown_handle: {
+    level: "error",
+    msg: "TURN_OFF_TWO_FACTOR_FOR matches no Member's Handle; nobody's two-factor sign-in was turned off",
+  },
+  not_on: {
+    level: "warn",
+    msg: "TURN_OFF_TWO_FACTOR_FOR names a Member whose two-factor sign-in is not on; nothing was changed",
+  },
+  turned_off: {
+    level: "warn",
+    msg: "two-factor sign-in was turned off for the Member in TURN_OFF_TWO_FACTOR_FOR; remove the setting now",
+  },
+  already_done: {
+    level: "info",
+    msg: "TURN_OFF_TWO_FACTOR_FOR was already used and does nothing now; to use it again, start once without it",
+  },
+} as const;
+
 /**
  * An invalid email configuration. `problems` holds fixed sentences built from
  * setting names only, never from setting values.
@@ -230,7 +258,8 @@ export type AppLogEvent =
   | PasswordResetRequestLogEvent
   | StorageQuotaReachedLogEvent
   | R2DeleteGraceInvalidLogEvent
-  | BackupStatusTokenInvalidLogEvent;
+  | BackupStatusTokenInvalidLogEvent
+  | OperatorTwoFactorLogEvent;
 
 export type LogWriter = (event: AppLogEvent) => void;
 
@@ -622,6 +651,22 @@ export function logBackupStatusTokenInvalid(write: LogWriter = defaultLogWriter)
     },
     write,
   );
+}
+
+/** Logs what a start did about the operator's `TURN_OFF_TWO_FACTOR_FOR`. */
+export function logOperatorTwoFactor(
+  result: { status: keyof typeof OPERATOR_TWO_FACTOR_MESSAGES; userId?: string },
+  write: LogWriter = defaultLogWriter,
+): void {
+  const event: OperatorTwoFactorLogEvent = {
+    ts: new Date().toISOString(),
+    event: "config",
+    ...OPERATOR_TWO_FACTOR_MESSAGES[result.status],
+  };
+  if (result.userId !== undefined) {
+    event.userId = result.userId;
+  }
+  writeSafely(event, write);
 }
 
 /** Logs an invalid email configuration once per process. Names settings, never values. */

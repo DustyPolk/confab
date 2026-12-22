@@ -405,6 +405,60 @@
   color: var(--ok);
 }
 
+/* Two-factor sign-in, below the password form */
+
+.two-factor {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 14px;
+  margin-top: 24px;
+  padding-top: 20px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.two-factor p {
+  margin: 0;
+}
+
+.two-factor h3:focus {
+  outline: none;
+}
+
+.two-factor-open-app {
+  align-self: flex-start;
+}
+
+/* Scanners need dark on light, whatever the theme. */
+.two-factor-qr {
+  width: min(240px, 100%);
+  border-radius: 8px;
+  background: #fff;
+  fill: #000;
+}
+
+.two-factor-key {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.two-factor code {
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.two-factor-codes {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
 /* Profile Devices tab */
 
 .profile-devices-panel {

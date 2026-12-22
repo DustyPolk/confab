@@ -99,6 +99,7 @@ const POLICY_BUCKET_PREFIX: Readonly<Record<RateLimitPolicyName, string>> = {
   signInIp: "sign_in_ip:",
   signInEmailGlobal: "sign_in_email_global:",
   passwordChange: "password_change:",
+  twoFactorCode: "two_factor_code:",
   inviteInspect: "invite_inspect:",
   inviteAccept: "invite_accept:",
   adminInvite: "admin_invite:",

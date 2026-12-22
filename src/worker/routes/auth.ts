@@ -47,6 +47,7 @@ import {
 } from "../storage/attachments";
 import type { Workspace } from "../workspace";
 import { workspaceStorageFullMessage } from "./attachments";
+import { TOO_MANY_CODES_MESSAGE, proveSecondStep, wrongCodeResponse } from "./two-factor";
 
 /** The current session, as its re-issued cookie needs it. */
 function cookieSession(auth: ApiAuthContext["auth"]): CookieSession {
@@ -149,6 +150,10 @@ function resolveAvatarUploadReservationSize(
  * Unknown emails, wrong passwords, and deactivated Memberships all return the
  * same generic 401 with no cookie. Unknown emails spend the same PBKDF2 work as
  * a real verification so timing does not reveal whether an account exists.
+ *
+ * With two-factor sign-in on, the same request needs a `code` too. Only a correct
+ * password gets an answer that says so (`two_factor_required`); with a wrong one,
+ * a code changes nothing. No half-finished sign-in is kept on the server.
  */
 export async function handleAuthLogin({
   request,
@@ -187,7 +192,7 @@ export async function handleAuthLogin({
     );
   }
 
-  const { password } = validation.values;
+  const { password, code } = validation.values;
   const candidate = attempt.candidate;
   if (candidate === null) {
     await performDummyPasswordVerification(password);
@@ -210,11 +215,25 @@ export async function handleAuthLogin({
     previousSessionTokenHash:
       previousToken === null ? null : await hashSessionToken(previousToken),
     device: readSessionDevice(request),
+    secondStep: await proveSecondStep(code, candidate.twoFactorSecret),
     // Anything but a clear yes, or no answer at all, keeps nothing on the device.
     keepsDeviceCopy: body.value.keepsDeviceCopy === undefined || body.value.keepsDeviceCopy === true,
   });
-  if (completion.status !== "created") {
-    return invalidCredentialsResponse();
+  switch (completion.status) {
+    case "created":
+      break;
+    case "invalid":
+      return invalidCredentialsResponse();
+    case "two_factor_required":
+      return errorResponse(
+        401,
+        "two_factor_required",
+        "Enter the code from your authenticator app.",
+      );
+    case "two_factor_wrong_code":
+      return wrongCodeResponse(401);
+    case "rate_limited":
+      return rateLimitedResponse(completion.retryAfterSeconds, TOO_MANY_CODES_MESSAGE);
   }
 
   return jsonResponse(toAuthSessionResponse(completion.identity, env), {

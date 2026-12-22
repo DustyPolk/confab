@@ -119,6 +119,7 @@ describe("the opening answer", () => {
     expect(opened).toEqual({
       mark: expect.any(String),
       keepsDeviceCopy: true,
+      twoFactor: await bodyOf(alice.client, "/api/auth/me/two-factor"),
       session: await bodyOf(alice.client, "/api/auth/me"),
       conversations: await bodyOf(alice.client, "/api/conversations"),
       channels: null,

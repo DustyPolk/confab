@@ -317,6 +317,16 @@ export type SessionRevokedEvent = RealtimeEventEnvelope<"session.revoked", Sessi
 
 /** Event types known to this build. */
 /**
+ * `two-factor.updated` tells one Member's open sockets that something about their
+ * two-factor sign-in changed. What it means differs for each session, so each
+ * asks for its own state.
+ */
+export type TwoFactorUpdatedEvent = RealtimeEventEnvelope<
+  "two-factor.updated",
+  Record<string, never>
+>;
+
+/**
  * Sent once to a tab's first WebSocket when something may have changed since the
  * answer that opened Confab. The tab then loads again what is on screen.
  */
@@ -340,6 +350,7 @@ export type RealtimeEvent =
   | NotificationPreferenceUpdatedEvent
   | AdminResetUpdatedEvent
   | OpeningOutdatedEvent
+  | TwoFactorUpdatedEvent
   | SessionRevokedEvent;
 export type RealtimeEventType = RealtimeEvent["type"];
 
@@ -518,6 +529,10 @@ export function buildReadStateUpdatedEvent(
       threadReadState,
     },
   };
+}
+
+export function buildTwoFactorUpdatedEvent(): TwoFactorUpdatedEvent {
+  return { type: "two-factor.updated", payload: {} };
 }
 
 export function buildOpeningOutdatedEvent(): OpeningOutdatedEvent {
@@ -1161,6 +1176,10 @@ export function parseRealtimeEvent(raw: unknown): RealtimeEvent | null {
       (payload.reset === null || isAdminResetNotice(payload.reset))
       ? { type: "admin-reset.updated", payload: { reset: payload.reset } }
       : null;
+  }
+
+  if (raw.type === "two-factor.updated") {
+    return hasExactKeys(payload, []) ? buildTwoFactorUpdatedEvent() : null;
   }
 
   if (raw.type === "opening.outdated") {

@@ -77,6 +77,7 @@ import { createDefaultPushBrowser, listenForNotificationOpen, pushApi } from "./
 import { createPushStore } from "./push-store";
 import { ProfileDialog, type ProfileTab } from "./ProfileDialog";
 import { UserAvatar } from "./UserAvatar";
+import { TwoFactorNotices } from "./TwoFactorNotices";
 import { QuickSwitcher } from "./QuickSwitcher";
 import { usePhoneLayout } from "./phone-layout";
 import { usePresence } from "./presence";
@@ -944,6 +945,7 @@ export function AppShell({
       ) : null}
 
       <AdminResetWarning onSignedOut={onSignedOut} />
+      <TwoFactorNotices onSignedOut={onSignedOut} />
 
       <div className="slack-frame">
         {isTabScreen ? null : (

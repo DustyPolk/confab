@@ -350,6 +350,8 @@ the logs name the setting, because sending nothing silently would be worse.
 | `SIGN_IN_IP_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `50` / `900` | Sign-in attempts per client IP (not cleared on success). |
 | `SIGN_IN_EMAIL_GLOBAL_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `100` / `900` | High-threshold global per-email sign-in circuit breaker (not cleared on success). |
 | `PASSWORD_CHANGE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Password-change attempts per User (cleared on success). |
+| `TWO_FACTOR_CODE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `3600` | Wrong authenticator-app codes per User, from all IPs together (cleared on success). |
+| `TURN_OFF_TWO_FACTOR_FOR` | No | none | Handle of a Member who lost their authenticator app and recovery codes. Turns off their two-factor sign-in at the next start, once; see [docs/deployment.md](docs/deployment.md#turning-off-someones-two-factor-sign-in). |
 | `INVITE_INSPECT_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Invite inspection attempts per client IP. |
 | `INVITE_ACCEPT_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Invite acceptance attempts per client IP. |
 | `ADMIN_INVITE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Admin Invite create/revoke attempts per Admin (`resetOnSuccess: false`). |

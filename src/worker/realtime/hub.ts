@@ -39,6 +39,7 @@ import {
   buildAdminResetUpdatedEvent,
   buildNotificationPreferenceUpdatedEvent,
   buildOpeningOutdatedEvent,
+  buildTwoFactorUpdatedEvent,
   buildPinUpdatedEvent,
   buildPresenceSnapshotEvent,
   buildPresenceUpdatedEvent,
@@ -1122,6 +1123,14 @@ export function publishAdminResetUpdated(
   reset: AdminResetNotice | null,
 ): void {
   const payload = JSON.stringify(buildAdminResetUpdatedEvent(reset));
+  deliverToAudience(state, { kind: "users", userIds: [userId] }, () => (candidateUserId) =>
+    candidateUserId === userId ? [payload] : [],
+  );
+}
+
+/** Publishes `two-factor.updated` strictly to every active socket of one Member. */
+export function publishTwoFactorUpdated(state: DurableObjectState, userId: string): void {
+  const payload = JSON.stringify(buildTwoFactorUpdatedEvent());
   deliverToAudience(state, { kind: "users", userIds: [userId] }, () => (candidateUserId) =>
     candidateUserId === userId ? [payload] : [],
   );

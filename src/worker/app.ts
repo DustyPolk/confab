@@ -102,6 +102,13 @@ import {
 import { handleSessionEnd, handleSessionsList } from "./routes/sessions";
 import { handleHealth, handleRealtime } from "./routes/system";
 import {
+  handleTwoFactorConfirm,
+  handleTwoFactorGet,
+  handleTwoFactorNoticesDismiss,
+  handleTwoFactorOff,
+  handleTwoFactorStart,
+} from "./routes/two-factor";
+import {
   handleAdminEmailTest,
   handleAdminMemberPasswordReset,
   handleAdminMemberPasswordResetCancel,
@@ -147,6 +154,11 @@ export const API_ROUTES = defineRoutes<Env, ExecutionContext, AuthContext>((r) =
   r.member("POST", "/api/auth/me/password", handleChangePassword),
   r.member("GET", "/api/auth/sessions", handleSessionsList),
   r.member("DELETE", "/api/auth/sessions/:sessionId", handleSessionEnd),
+  r.member("GET", "/api/auth/me/two-factor", handleTwoFactorGet),
+  r.member("POST", "/api/auth/me/two-factor", handleTwoFactorStart),
+  r.member("POST", "/api/auth/me/two-factor/confirm", handleTwoFactorConfirm),
+  r.member("POST", "/api/auth/me/two-factor/off", handleTwoFactorOff),
+  r.member("POST", "/api/auth/me/two-factor/notices", handleTwoFactorNoticesDismiss),
   r.member("PUT", "/api/auth/me/avatar", handleAvatarUpload),
   r.member("DELETE", "/api/auth/me/avatar", handleAvatarRemove),
   r.member("GET", "/api/avatars/:avatarId", handleAvatarDownload),

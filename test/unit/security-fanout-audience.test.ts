@@ -340,6 +340,12 @@ const CASES: readonly AudienceCase[] = [
     staleCandidates: [],
   },
   {
+    name: "publishTwoFactorUpdated",
+    publish: ({ harness, id }) => hub.publishTwoFactorUpdated(harness.state, id.bob),
+    audience: { "two-factor.updated": ["bob"] },
+    staleCandidates: [],
+  },
+  {
     name: "publishUserUpdated",
     publish: ({ harness, id }) => hub.publishUserUpdated(harness.state, directoryEntry(id.pat)),
     audience: { "user.updated": USABLE },
