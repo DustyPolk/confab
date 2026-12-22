@@ -313,6 +313,16 @@ class Writer {
     }
   }
 
+  /** Stops the test at the first request the stack refused with a rate limit: a refused load proves nothing, whatever else passes. */
+  assertNotRateLimited() {
+    const refused = this.errors.filter((error) => /got 429\b/.test(error.message));
+    assert(
+      refused.length === 0,
+      `the stack refused the writer's load: ${refused.length} request(s) answered 429. ` +
+        `All ${this.clients.length} workers sign in as one Member, so startStack must raise the per-Member limit of every write they send. First refusal, a "${refused[0]?.kind}": ${refused[0]?.message}`,
+    );
+  }
+
   samplesBetween(from, to, { ok = null } = {}) {
     return this.samples.filter((sample) => sample.at >= from && sample.at < to && (ok === null || sample.ok === ok));
   }
@@ -325,7 +335,7 @@ class Writer {
 async function startStack() {
   fs.writeFileSync(
     envFile,
-    [`APP_URL=http://${LOCAL_HOST}`, `CONFAB_DOMAIN=http://${LOCAL_HOST}`, "CONFAB_ACME_EMAIL=ops@localhost.test", "ENVIRONMENT=production", `ATTACHMENT_R2_DELETE_GRACE_SECONDS=${GRACE_SECONDS}`, "MESSAGE_SEND_RATE_LIMIT_MAX=100000", "ATTACHMENT_UPLOAD_RATE_LIMIT_MAX=100000", "AVATAR_UPLOAD_RATE_LIMIT_MAX=100000", `BACKUP_STATUS_TOKEN_SHA256=${sha256(STATUS_TOKEN)}`, ""].join("\n"),
+    [`APP_URL=http://${LOCAL_HOST}`, `CONFAB_DOMAIN=http://${LOCAL_HOST}`, "CONFAB_ACME_EMAIL=ops@localhost.test", "ENVIRONMENT=production", `ATTACHMENT_R2_DELETE_GRACE_SECONDS=${GRACE_SECONDS}`, "MESSAGE_SEND_RATE_LIMIT_MAX=100000", "MESSAGE_DELETE_RATE_LIMIT_MAX=100000", "ATTACHMENT_UPLOAD_RATE_LIMIT_MAX=100000", "AVATAR_UPLOAD_RATE_LIMIT_MAX=100000", `BACKUP_STATUS_TOKEN_SHA256=${sha256(STATUS_TOKEN)}`, ""].join("\n"),
     { mode: 0o640 },
   );
   for (const port of [80, 443]) {
@@ -475,6 +485,7 @@ async function runLoadPhase(writer) {
     const idleStart = performance.now();
     await sleep(IDLE_WINDOW_MS);
     const idleEnd = performance.now();
+    writer.assertNotRateLimited();
     const run = startScript("backup.mjs", [], { CONFAB_BACKUP_DATE: dateOf(round), CONFAB_BACKUP_MODE: "online", CONFAB_BACKUP_ONLINE_FALLBACK: "fail" });
     const exit = await run.exited;
     assert(exit.code === 0, `online backup round ${round + 1} failed (exit ${exit.code}):\n${truncate(run.output())}`);
@@ -491,6 +502,7 @@ async function runLoadPhase(writer) {
     snapshots.push({ id: idOf(round), wallMs: exit.endedAt - exit.startedAt, copyElapsedMs: manifest.capture.copyElapsedMs, files: manifest.data.fileCount, bytes: manifest.data.totalBytes, objects: manifest.capture.objects });
     note(`round ${round + 1}: ${idOf(round)} online in ${((exit.endedAt - exit.startedAt) / 1000).toFixed(1)} s (copy ${manifest.capture.copyElapsedMs} ms, ${manifest.data.fileCount} files, ${manifest.data.totalBytes} bytes, ${manifest.capture.objects.required} required objects)`);
     await assertNothingLeftBehind(`round ${round + 1}`, { sameWorkerd: workerd });
+    writer.assertNotRateLimited();
   }
   return { windows, snapshots };
 }
@@ -534,6 +546,7 @@ async function runQuiescedComparison(writer, index) {
   const exit = await run.exited;
   assert(exit.code === 0, `the stop-and-copy comparison failed:\n${truncate(run.output())}`);
   assert(readManifest(idOf(index)).capture.mode === "quiesced", "the comparison snapshot is not quiesced");
+  writer.assertNotRateLimited();
   const failed = writer.errors.length - before;
   const worst = Math.max(...writer.samples.slice(samplesBefore).map((sample) => sample.ms), 0);
   note(`stop-and-copy comparison: ${((exit.endedAt - exit.startedAt) / 1000).toFixed(1)} s, ${failed} failed request(s), slowest request ${fixed(worst)} ms`);
@@ -988,15 +1001,21 @@ async function run() {
   let usedDates = 0;
   if (!ONLY_GUARDS) {
     step(`Taking ${ROUNDS} online snapshots while the writer sends Messages, uploads and deletes Attachments, and changes the Avatar`);
+    let snapshots;
     writer.start();
-    await sleep(3_000);
-    const { windows, snapshots } = await runLoadPhase(writer);
-    reportLatency(writer, windows);
-    usedDates = ROUNDS;
-    step("One stop-and-copy snapshot under the same writer, for comparison");
-    await runQuiescedComparison(writer, usedDates);
-    usedDates += 1;
-    await writer.stop();
+    try {
+      await sleep(3_000);
+      const load = await runLoadPhase(writer);
+      snapshots = load.snapshots;
+      reportLatency(writer, load.windows);
+      usedDates = ROUNDS;
+      step("One stop-and-copy snapshot under the same writer, for comparison");
+      await runQuiescedComparison(writer, usedDates);
+      usedDates += 1;
+    } finally {
+      // Also after a failure: workers that still run keep this process alive after it has reported FAIL.
+      await writer.stop();
+    }
     await sleep(500);
     summaries.push(`${snapshots.length} online snapshots under load, copy phase ${snapshots.map((entry) => entry.copyElapsedMs).join("/")} ms, helper-to-commit ${snapshots.map((entry) => Math.round(entry.wallMs)).join("/")} ms wall`);
 
