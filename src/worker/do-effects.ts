@@ -114,6 +114,10 @@ export type RealtimePublishEffect =
       readonly payload: PinUpdatedPayload;
     }
   | {
+      readonly kind: "channel-members.updated";
+      readonly channelId: string;
+    }
+  | {
       readonly kind: "project.updated";
       readonly payload: ProjectUpdatedPayload;
     }

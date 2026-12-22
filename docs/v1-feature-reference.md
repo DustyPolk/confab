@@ -1593,8 +1593,8 @@ replay log and mutations remain HTTP-only.
   server sends no replay of past events on connect or reconnect.
 - **Event envelope:** every frame is JSON `{ "type": "<event type>", "payload": { … } }`. The
   envelope is extensible: known types are `message.created`, `message.updated`, `message.deleted`,
-  `reaction.updated`, `conversation.updated`, `read-state.updated`, `user.updated`, and
-  `session.revoked`; ticket 17
+  `reaction.updated`, `conversation.updated`, `channel-members.updated`, `read-state.updated`,
+  `user.updated`, and `session.revoked`; ticket 17
   fills the reserved Mention counts and adds targeted Mention/participation read-state updates
   (Mention data already rides the Message payloads below).
   Ticket 13 adds no new event type: every Message payload carries the canonical Message DTO
@@ -1832,9 +1832,24 @@ replay log and mutations remain HTTP-only.
   go to all sockets of the affected active Member(s) only: both DM participants on DM creation
   (each receives their own counterpart summary), the creator's tabs on Channel creation, and the
   joining/leaving/added/removed Member on each Channel membership change. Idempotent joins, leaves,
-  adds, and removes that change nothing emit nothing; unaffected Members receive no event, and
+  adds, and removes that change nothing emit nothing; unaffected Members receive no
+  `conversation.updated`, and
   Channel creation is not broadcast as a global directory change. No emails appear in any event,
   and Message bodies or event frames are never written to logs.
+- **`channel-members.updated`:** sent after commit to every socket of the Channel's current members
+  when someone joins, leaves, is added, or is removed, when someone accepts an Invite (`#general`),
+  and when a Member is deactivated or reactivated (every Channel this affects, including the private
+  Channels that deactivation removes them from). A role change alone sends nothing. It carries only
+  the Channel's id, never who changed:
+
+  ```json
+  { "type": "channel-members.updated", "payload": { "conversationId": "cnv_…" } }
+  ```
+
+  A tab with that Channel open fetches `GET /api/channels/:channelId/members` again. Events close
+  together cause one fetch, and one that arrives during a fetch causes one more afterwards. Changes
+  that change nothing emit nothing, non-members receive nothing (ADR-0003), including Admins and the
+  Member who just left, was removed, or was deactivated, and no Message is posted.
 - **Session and access revocation:** every socket is closed when its session is no longer valid:
   logout closes the current session's sockets; password change closes the User's other sessions'
   sockets while retaining the changing session; password reset and Membership deactivation close all

@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 
+import type { AuthSessionResponse } from "../../src/shared/api";
 import {
   completeFirstRunSetup,
   createChannel,
@@ -401,5 +402,175 @@ test("manages a private Channel with the MemberPicker, updates sidebars, and den
     } finally {
       await bobContext.close();
     }
+  });
+});
+
+test("a Member added or removed in the Members panel changes the mention suggestions, Assignees, and delete options without a reload", async ({
+  page,
+}) => {
+  await withApp(async (app) => {
+    const email = "one-list-admin@example.test";
+    const password = uniquePassword("one-list-admin");
+    const setup = await completeFirstRunSetup(app, {
+      workspaceName: "One List Workspace",
+      email,
+      handle: "one-list-admin",
+      displayName: "List Admin",
+      password,
+    });
+    const bob = await joinViaInvite(app, setup.client, {
+      email: "bob-one-list@example.test",
+      handle: "bob-list",
+      displayName: "Bob List",
+    });
+    // Private, so the Admin role alone does not offer deletion (ADR-0003).
+    const { channel } = await createChannel(setup.client, {
+      slug: "one-list",
+      visibility: "private",
+    });
+
+    await signInThroughUi(page, app, email, password);
+    // The first load of the list fails; the rest of the Channel keeps working.
+    const membersUrl = `**/api/channels/${channel.id}/members`;
+    await page.route(membersUrl, (route) => route.abort());
+    await channelsNav(page).getByRole("link", { name: "#one-list" }).click();
+    const composer = page.getByLabel("Message text");
+    await composer.fill("Still writing");
+    await composer.press("Enter");
+    await expect(page.getByRole("list", { name: "Messages" })).toContainText("Still writing");
+    const panel = await openChannelMembers(page);
+    await expect(panel.getByRole("alert")).toBeVisible();
+    await page.unroute(membersUrl);
+    await panel.getByRole("button", { name: "Try again" }).click();
+    await expect(panel.getByRole("listitem")).toHaveCount(1);
+
+    const suggestions = page.getByRole("listbox", { name: "Mention suggestions" });
+    const toggle = page.getByTestId("channel-members-toggle");
+    const addBob = async (): Promise<void> => {
+      await openChannelMembers(page);
+      await panel.getByRole("combobox", { name: "Add a Member" }).fill("Bob");
+      await panel.getByRole("option", { name: /Bob List/ }).click();
+      await panel.getByRole("button", { name: "Add to Channel" }).click();
+      await expect(panel.getByRole("listitem").filter({ hasText: "Bob List" })).toBeVisible();
+    };
+
+    await composer.fill("@bob");
+    await expect(suggestions).toHaveCount(0);
+    await addBob();
+    await expect(toggle).toHaveAccessibleName("Members (2)");
+    await composer.fill("");
+    await composer.pressSequentially("@bob");
+    await expect(suggestions.getByRole("option")).toContainText("@bob-list");
+    await composer.fill("");
+
+    // Bob makes one of each kind of Channel content.
+    for (const kind of ["projects", "whiteboards", "notes"]) {
+      const made = await bob.client.post(`/api/channels/${channel.id}/${kind}`, {
+        json: { name: `Bob's ${kind}` },
+      });
+      expect(made.status).toBe(201);
+    }
+    const tabs = page.getByRole("navigation", { name: "#one-list sections" });
+    const expectDeleteOffered = async (offered: boolean): Promise<void> => {
+      for (const [tab, noun] of [
+        ["Projects", "project"],
+        ["Whiteboards", "whiteboard"],
+        ["Notes", "note"],
+      ] as const) {
+        await tabs.getByRole("link", { name: tab, exact: true }).click();
+        await page.getByRole("link", { name: `Bob's ${noun}s` }).click();
+        await expect(page.getByTestId(`${noun}-view`)).toBeVisible();
+        await expect(page.getByRole("heading", { name: `Bob's ${noun}s` })).toBeVisible();
+        await expect(page.getByRole("button", { name: `Delete ${noun}` })).toHaveCount(
+          offered ? 1 : 0,
+        );
+      }
+      await tabs.getByRole("link", { name: "Messages", exact: true }).click();
+    };
+    await expectDeleteOffered(false);
+
+    await openChannelMembers(page);
+    await panel.getByRole("button", { name: "Remove Bob List from #one-list" }).click();
+    await expect(toggle).toHaveAccessibleName("Members (1)");
+    await composer.pressSequentially("@bob");
+    await expect(suggestions).toHaveCount(0);
+    await composer.fill("");
+    await expectDeleteOffered(true);
+
+    await addBob();
+    await expectDeleteOffered(false);
+
+    // Bob can be given a Task.
+    await tabs.getByRole("link", { name: "Projects", exact: true }).click();
+    await page.getByRole("link", { name: "Bob's projects" }).click();
+    await page.getByLabel("Add a task to To do").fill("For Bob");
+    await page.keyboard.press("Enter");
+    await page.getByRole("button", { name: "Assignee of For Bob" }).click();
+    await expect(page.getByRole("option", { name: /Bob List/ })).toBeVisible();
+  });
+});
+
+test("another Member's open tab follows people being added, removed, joining, and leaving without a reload", async ({
+  page,
+}) => {
+  await withApp(async (app) => {
+    const setup = await completeFirstRunSetup(app, {
+      workspaceName: "Live List Workspace",
+      email: "live-list-admin@example.test",
+      handle: "live-list-admin",
+      displayName: "Live Admin",
+      password: uniquePassword("live-list-admin"),
+    });
+    const bob = await joinViaInvite(app, setup.client, {
+      email: "bob-live-list@example.test",
+      handle: "bob-live",
+      displayName: "Bob Live",
+    });
+    const carol = await joinViaInvite(app, setup.client, {
+      email: "carol-live-list@example.test",
+      handle: "carol-live",
+      displayName: "Carol Live",
+    });
+    const carolId = carol.response.json<AuthSessionResponse>().user.id;
+    const { channel } = await createChannel(setup.client, {
+      slug: "live-list",
+      visibility: "public",
+    });
+    expect((await bob.client.post(`/api/channels/${channel.id}/join`)).status).toBe(200);
+
+    const monitor = monitorPage(page, app, [401]);
+    await signInThroughUi(page, app, bob.email, bob.password);
+    await channelsNav(page).getByRole("link", { name: "#live-list" }).click();
+    const toggle = page.getByTestId("channel-members-toggle");
+    await expect(toggle).toHaveAccessibleName("Members (2)");
+    const panel = await openChannelMembers(page);
+    const carolRow = panel.getByRole("listitem").filter({ hasText: "Carol Live" });
+    await expect(panel.getByRole("listitem")).toHaveCount(2);
+
+    // Someone else adds and removes Carol, then she joins and leaves by herself.
+    const members = `/api/channels/${channel.id}/members`;
+    expect((await setup.client.post(members, { json: { userId: carolId } })).status).toBe(200);
+    await expect(carolRow).toBeVisible();
+    await expect(toggle).toHaveAccessibleName("Members (3)");
+    const composer = page.getByLabel("Message text");
+    await composer.pressSequentially("@carol");
+    const suggestions = page.getByRole("listbox", { name: "Mention suggestions" });
+    await expect(suggestions.getByRole("option")).toContainText("@carol-live");
+
+    // The suggestions that are open follow the change too.
+    expect((await setup.client.delete(`${members}/${carolId}`)).status).toBe(200);
+    await expect(suggestions).toHaveCount(0);
+    await expect(carolRow).toHaveCount(0);
+    await expect(toggle).toHaveAccessibleName("Members (2)");
+    await composer.fill("");
+
+    expect((await carol.client.post(`/api/channels/${channel.id}/join`)).status).toBe(200);
+    await expect(carolRow).toBeVisible();
+    expect((await carol.client.post(`/api/channels/${channel.id}/leave`)).status).toBe(200);
+    await expect(carolRow).toHaveCount(0);
+
+    await expect(page.getByRole("main").getByText("No messages yet")).toBeVisible();
+    expect(monitor.failedRequests).toEqual([]);
+    expect(monitor.consoleErrors).toEqual([]);
   });
 });

@@ -8,11 +8,14 @@
  * Vitest runs deterministic tests against an in-memory adapter.
  */
 import type {
+  AddChannelMemberResponse,
+  ChannelMemberListResponse,
   ConversationListResponse,
   ConversationReadResponse,
   MessageListResponse,
   MessageMutationResponse,
   ReactionMutationResponse,
+  RemoveChannelMemberResponse,
   SendDirectMessageResponse,
   SendMessageResponse,
   SendReplyResponse,
@@ -72,12 +75,15 @@ export interface MarkReadTransportInput {
 
 /**
  * Shared Web transport-and-realtime port seam backing User identity
- * projection, Sidebar Conversation synchronization, and Conversation/Thread
- * synchronization.
+ * projection, Sidebar Conversation synchronization, the open Channel's member
+ * list, and Conversation/Thread synchronization.
  */
 export interface WebTransportPort {
   readonly realtime: WebRealtimePort;
   fetchConversations(signal?: AbortSignal): Promise<ConversationListResponse>;
+  fetchChannelMembers(channelId: string, signal?: AbortSignal): Promise<ChannelMemberListResponse>;
+  addChannelMember(channelId: string, userId: string): Promise<AddChannelMemberResponse>;
+  removeChannelMember(channelId: string, userId: string): Promise<RemoveChannelMemberResponse>;
   fetchMessages(
     conversationId: string,
     options?: FetchMessagesTransportOptions,

@@ -1,9 +1,12 @@
 import type {
+  AddChannelMemberResponse,
+  ChannelMemberListResponse,
   ConversationListResponse,
   ConversationReadResponse,
   MessageListResponse,
   MessageMutationResponse,
   ReactionMutationResponse,
+  RemoveChannelMemberResponse,
   SendDirectMessageResponse,
   SendMessageResponse,
   SendReplyResponse,
@@ -48,6 +51,15 @@ export async function flushMicrotasks(turns = 4): Promise<void> {
 
 export interface InMemoryTransportHandlers {
   fetchConversations?: (signal?: AbortSignal) => Promise<ConversationListResponse>;
+  fetchChannelMembers?: (
+    channelId: string,
+    signal?: AbortSignal,
+  ) => Promise<ChannelMemberListResponse>;
+  addChannelMember?: (channelId: string, userId: string) => Promise<AddChannelMemberResponse>;
+  removeChannelMember?: (
+    channelId: string,
+    userId: string,
+  ) => Promise<RemoveChannelMemberResponse>;
   fetchMessages?: (
     conversationId: string,
     options?: FetchMessagesTransportOptions,
@@ -87,6 +99,9 @@ export interface InMemoryTransportHandlers {
 
 export interface InMemoryTransportCalls {
   readonly fetchConversations: Array<{ signal?: AbortSignal }>;
+  readonly fetchChannelMembers: Array<{ channelId: string; signal?: AbortSignal }>;
+  readonly addChannelMember: Array<{ channelId: string; userId: string }>;
+  readonly removeChannelMember: Array<{ channelId: string; userId: string }>;
   readonly fetchMessages: Array<{
     conversationId: string;
     options?: FetchMessagesTransportOptions;
@@ -145,6 +160,9 @@ export function createInMemoryWebTransport(
   const handlers: InMemoryTransportHandlers = { ...initialHandlers };
   const calls: InMemoryTransportCalls = {
     fetchConversations: [],
+    fetchChannelMembers: [],
+    addChannelMember: [],
+    removeChannelMember: [],
     fetchMessages: [],
     markConversationRead: [],
     sendMessage: [],
@@ -167,6 +185,24 @@ export function createInMemoryWebTransport(
       return handlers.fetchConversations !== undefined
         ? handlers.fetchConversations(signal)
         : unconfigured("fetchConversations");
+    },
+    fetchChannelMembers(channelId, signal) {
+      calls.fetchChannelMembers.push({ channelId, signal });
+      return handlers.fetchChannelMembers !== undefined
+        ? handlers.fetchChannelMembers(channelId, signal)
+        : unconfigured("fetchChannelMembers");
+    },
+    addChannelMember(channelId, userId) {
+      calls.addChannelMember.push({ channelId, userId });
+      return handlers.addChannelMember !== undefined
+        ? handlers.addChannelMember(channelId, userId)
+        : unconfigured("addChannelMember");
+    },
+    removeChannelMember(channelId, userId) {
+      calls.removeChannelMember.push({ channelId, userId });
+      return handlers.removeChannelMember !== undefined
+        ? handlers.removeChannelMember(channelId, userId)
+        : unconfigured("removeChannelMember");
     },
     fetchMessages(conversationId, options) {
       calls.fetchMessages.push({ conversationId, options });

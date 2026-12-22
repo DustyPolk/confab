@@ -11,6 +11,7 @@ import {
 } from "../shared/projects";
 import type { ProjectViewMode } from "../shared/routes";
 import { ApiRequestError } from "./api";
+import { canDeleteContent } from "./content-capabilities";
 import { ContentHeading } from "./ContentHeading";
 import {
   BoardIcon,
@@ -52,9 +53,12 @@ export interface ProjectViewProps extends ChannelContentHandlers {
   session: AuthSessionResponse;
   projectId: string;
   view: ProjectViewMode;
-  members: readonly MemberDirectoryEntry[];
+  /** The Channel's members, or null while they are not known. */
+  members: readonly MemberDirectoryEntry[] | null;
   onNavigate: (path: string, options?: { replace?: boolean }) => void;
 }
+
+const NO_MEMBERS: readonly MemberDirectoryEntry[] = [];
 
 const VIEWS: ReadonlyArray<{ mode: ProjectViewMode; label: string; icon: ReactNode }> = [
   { mode: "table", label: "Table", icon: <TableIcon size={16} /> },
@@ -73,7 +77,8 @@ export function ProjectView({
   onSignedOut,
   onAccessLost,
 }: ProjectViewProps): React.JSX.Element {
-  const open = useOpenProject(projectId, members, { onSignedOut, onAccessLost });
+  const assignees = members ?? NO_MEMBERS;
+  const open = useOpenProject(projectId, assignees, { onSignedOut, onAccessLost });
   const [actionError, setActionError] = useState<string | null>(null);
   const [openTaskId, setOpenTaskId] = useState<string | null>(null);
   const [editingChartId, setEditingChartId] = useState<string | null>(null);
@@ -143,10 +148,7 @@ export function ProjectView({
 
   const { project } = state;
   const openTask = state.tasks.find((task) => task.id === openTaskId) ?? null;
-  const canDelete =
-    project.createdBy.id === session.user.id ||
-    (channel.visibility === "public" && session.membership.role === "admin") ||
-    (members.length > 0 && !members.some((member) => member.id === project.createdBy.id));
+  const canDelete = canDeleteContent(project.createdBy, { session, channel, members });
   /** Adds a Chart and opens its settings. */
   function addChart(): void {
     void attempt(async () => {
@@ -170,7 +172,7 @@ export function ProjectView({
   }
   const viewProps: TaskViewProps = {
     state,
-    members,
+    members: assignees,
     openTaskId,
     newTask,
     onEdit: (taskId, input) => {
@@ -263,7 +265,7 @@ export function ProjectView({
         <TaskPage
           key={openTask.id}
           task={openTask}
-          members={members}
+          members={assignees}
           onEdit={(input) => attempt(() => open.editTask(openTask.id, input))}
           onDelete={() => attempt(() => open.removeTask(openTask.id))}
           onClose={() => setOpenTaskId(null)}

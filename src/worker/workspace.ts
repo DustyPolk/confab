@@ -400,6 +400,7 @@ import {
   closeSocketsForUser,
   closeUnauthorizedSockets,
   handleSocketDisconnected,
+  publishChannelMembersUpdated,
   publishConversationUpdated,
   publishMessageCreated,
   publishMessageDeleted,
@@ -470,6 +471,23 @@ const SEARCH_INDEX_REBUILD = {
   maxRetryMs: 300_000,
   progressLogMs: 10_000,
 } as const;
+
+/** Post-commit effects of one Member joining, leaving, being added to, or removed from a Channel. */
+function channelMembershipEffects(
+  channelId: string,
+  affectedUserId: string,
+): WorkspacePostCommitEffects {
+  return {
+    publishRealtime: [
+      {
+        kind: "conversation.updated",
+        conversationId: channelId,
+        affectedUserIds: [affectedUserId],
+      },
+      { kind: "channel-members.updated", channelId },
+    ],
+  };
+}
 
 /** Post-commit effects of a created or renamed Project, or of a change to its Charts. */
 function projectSavedEffects(
@@ -656,6 +674,9 @@ export class Workspace extends DurableObject<Env> {
         return;
       case "pin.updated":
         publishPinUpdated(this.ctx, effect.payload);
+        return;
+      case "channel-members.updated":
+        publishChannelMembersUpdated(this.ctx, effect.channelId);
         return;
       case "project.updated":
         publishChannelContentEvent(this.ctx, { type: "project.updated", payload: effect.payload });
@@ -1424,6 +1445,7 @@ export class Workspace extends DurableObject<Env> {
    * membership, and session, and consumes the invite. Accepting while
    * presenting an existing session rotates that session out; any socket
    * authenticated by it is closed so it stops receiving events.
+   * Members hear that #general's list changed.
    */
   async completeInviteAccept(
     input: CompleteInviteAcceptInput,
@@ -1441,6 +1463,12 @@ export class Workspace extends DurableObject<Env> {
                 result.revokedSessionId !== null
                   ? [{ kind: "session", sessionId: result.revokedSessionId }]
                   : undefined,
+              publishRealtime: [
+                {
+                  kind: "channel-members.updated",
+                  channelId: result.identity.generalChannel.id,
+                },
+              ],
               maintenance: "ensure_alarm",
             }
           : undefined,
@@ -2171,22 +2199,14 @@ export class Workspace extends DurableObject<Env> {
   /**
    * Idempotently joins a public Channel; refuses `#general` and non-member
    * private joins. A newly joined Member's sockets receive their updated
-   * Conversation summary.
+   * Conversation summary, and the Channel's members hear that its list changed.
    */
   async joinChannel(input: JoinChannelInput): Promise<JoinChannelResult> {
     return this.runner.run(
       (sql, nowMs) => joinChannelInTransaction(sql, input, nowMs),
       (result) =>
         result.status === "joined" && result.changed
-          ? {
-              publishRealtime: [
-                {
-                  kind: "conversation.updated",
-                  conversationId: input.channelId,
-                  affectedUserIds: [input.actingUserId],
-                },
-              ],
-            }
+          ? channelMembershipEffects(input.channelId, input.actingUserId)
           : undefined,
     );
   }
@@ -2194,22 +2214,14 @@ export class Workspace extends DurableObject<Env> {
   /**
    * Idempotently leaves a Channel; refuses `#general` and non-member private
    * leaves. A leaving Member's sockets receive a removal event so their sidebar
-   * drops the Conversation.
+   * drops the Conversation, and the remaining members hear that its list changed.
    */
   async leaveChannel(input: LeaveChannelInput): Promise<LeaveChannelResult> {
     return this.runner.run(
       (sql) => leaveChannelInTransaction(sql, input),
       (result) =>
         result.status === "left" && result.changed
-          ? {
-              publishRealtime: [
-                {
-                  kind: "conversation.updated",
-                  conversationId: input.channelId,
-                  affectedUserIds: [input.actingUserId],
-                },
-              ],
-            }
+          ? channelMembershipEffects(input.channelId, input.actingUserId)
           : undefined,
     );
   }
@@ -2222,22 +2234,15 @@ export class Workspace extends DurableObject<Env> {
   /**
    * Idempotently adds an active Member to a Channel for a Channel member. A
    * newly added Member's sockets receive their updated Conversation summary so
-   * the Channel appears in their sidebar live.
+   * the Channel appears in their sidebar live, and the Channel's members hear
+   * that its list changed.
    */
   async addChannelMember(input: AddChannelMemberInput): Promise<AddChannelMemberResult> {
     return this.runner.run(
       (sql, nowMs) => addChannelMemberInTransaction(sql, input, nowMs),
       (result) =>
         result.status === "added" && result.changed
-          ? {
-              publishRealtime: [
-                {
-                  kind: "conversation.updated",
-                  conversationId: input.channelId,
-                  affectedUserIds: [input.targetUserId],
-                },
-              ],
-            }
+          ? channelMembershipEffects(input.channelId, input.targetUserId)
           : undefined,
     );
   }
@@ -2245,22 +2250,15 @@ export class Workspace extends DurableObject<Env> {
   /**
    * Idempotently removes a Member from a Channel for a Channel member. A
    * removed Member's sockets receive a removal event so their sidebar drops the
-   * Conversation and any open Channel view moves to its access-lost state.
+   * Conversation and any open Channel view moves to its access-lost state. The
+   * remaining members hear that the Channel's list changed.
    */
   async removeChannelMember(input: RemoveChannelMemberInput): Promise<RemoveChannelMemberResult> {
     return this.runner.run(
       (sql) => removeChannelMemberInTransaction(sql, input),
       (result) =>
         result.status === "removed" && result.removed
-          ? {
-              publishRealtime: [
-                {
-                  kind: "conversation.updated",
-                  conversationId: input.channelId,
-                  affectedUserIds: [input.targetUserId],
-                },
-              ],
-            }
+          ? channelMembershipEffects(input.channelId, input.targetUserId)
           : undefined,
     );
   }
@@ -2270,7 +2268,8 @@ export class Workspace extends DurableObject<Env> {
    * throttle, enforces the last-active-Admin invariant, and updates a
    * Membership's role and/or status. Deactivation revokes the User's sessions
    * and pending reset links and removes them from private Channels in the
-   * same transaction; reactivation ensures `#general` membership only.
+   * same transaction; reactivation ensures `#general` membership only. Either
+   * way, the members of every Channel whose list changed hear about it.
    */
   async updateMember(input: UpdateMemberInput): Promise<UpdateMemberResult> {
     return this.runner.run(
@@ -2288,6 +2287,13 @@ export class Workspace extends DurableObject<Env> {
                   reason: REALTIME_CLOSE_REASONS.membershipDeactivated,
                 },
               ]
+            : undefined,
+        publishRealtime:
+          result.status === "updated"
+            ? result.changedChannelIds.map((channelId) => ({
+                kind: "channel-members.updated",
+                channelId,
+              }))
             : undefined,
         maintenance: "ensure_alarm",
       }),

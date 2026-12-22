@@ -18,7 +18,7 @@ import type {
 } from "../../shared/api";
 import { deriveOneTimeTokenStatus } from "../auth/one-time-token";
 import { isActiveAdmin, isActiveMember, revokeSessionsForUser } from "./auth";
-import { removeFromPrivateChannels } from "./channels";
+import { listJoinedChannels, removeFromPrivateChannels } from "./channels";
 import { ensureConversationReadPosition } from "./read-state";
 import { adminMemberRateLimitBucket, consumeRateLimit } from "./rate-limit";
 import type { DomainSqlStorage } from "./sql-storage";
@@ -245,11 +245,24 @@ export interface UpdateMemberInput {
 }
 
 export type UpdateMemberResult =
-  | { status: "updated"; member: MemberSummary }
+  | {
+      status: "updated";
+      member: MemberSummary;
+      /**
+       * Every Channel whose member list changed with the Member's status,
+       * including private ones. Only for telling those Channels' members: never
+       * show it to the Admin (ADR-0003).
+       */
+      changedChannelIds: string[];
+    }
   | { status: "forbidden" }
   | { status: "not_found" }
   | { status: "last_admin" }
   | { status: "rate_limited"; retryAfterSeconds: number };
+
+function joinedChannelIds(sql: DomainSqlStorage, userId: string): string[] {
+  return listJoinedChannels(sql, userId).map((channel) => channel.id);
+}
 
 /**
  * Updates a Membership's role and/or status for an active Admin.
@@ -325,6 +338,7 @@ export function updateMember(
 
   const roleChanged = newRole !== currentRole;
   const statusChanged = newStatus !== currentStatus;
+  let changedChannelIds: string[] = [];
   if (roleChanged || statusChanged) {
     const now = new Date(nowMs).toISOString();
     if (roleChanged) {
@@ -343,6 +357,10 @@ export function updateMember(
           input.targetUserId,
         );
         revokeSessionsForUser(sql, input.targetUserId, { nowMs });
+        // Read before the private Channel memberships go. The Channel memberships
+        // that stay, in public Channels, leave their lists too: a list shows
+        // active Members only.
+        changedChannelIds = joinedChannelIds(sql, input.targetUserId);
         removeFromPrivateChannels(sql, input.targetUserId);
         // Pending reset links are revoked together with the deactivation so a
         // link cannot change the password while access is suspended.
@@ -379,6 +397,7 @@ export function updateMember(
           // old history is not counted as Unread.
           ensureConversationReadPosition(sql, general.id, input.targetUserId, nowMs);
         }
+        changedChannelIds = joinedChannelIds(sql, input.targetUserId);
       }
     }
     if (newRole !== "admin" || newStatus !== "active") {
@@ -402,5 +421,5 @@ export function updateMember(
   if (member === null) {
     return { status: "not_found" };
   }
-  return { status: "updated", member };
+  return { status: "updated", member, changedChannelIds };
 }

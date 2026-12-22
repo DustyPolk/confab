@@ -1,6 +1,6 @@
 import { lazy, useEffect, useState } from "react";
 
-import type { AuthSessionResponse, ChannelSummary } from "../shared/api";
+import type { AuthSessionResponse, ChannelSummary, MemberDirectoryEntry } from "../shared/api";
 import { WHITEBOARD_NAME_MAX_LENGTH } from "../shared/whiteboards";
 import { ContentFrame } from "./ContentFrame";
 import type { SyncStatus } from "./content-sync";
@@ -40,6 +40,7 @@ function useAppliedTheme(): "light" | "dark" {
 export interface WhiteboardViewProps extends ChannelContentHandlers {
   channel: ChannelSummary;
   session: AuthSessionResponse;
+  members: readonly MemberDirectoryEntry[] | null;
   whiteboardId: string;
   onNavigate: (path: string) => void;
 }
@@ -48,6 +49,7 @@ export interface WhiteboardViewProps extends ChannelContentHandlers {
 export function WhiteboardView({
   channel,
   session,
+  members,
   whiteboardId,
   onNavigate,
   onSignedOut,
@@ -65,6 +67,7 @@ export function WhiteboardView({
       icon={<WhiteboardIcon size={18} className="project-icon" />}
       channel={channel}
       session={session}
+      members={members}
       listPath={channelWhiteboardsPath(channel.slug)}
       item={whiteboard}
       gone={open.gone}

@@ -32,6 +32,7 @@ const {
   closeSocketsForSession,
   closeSocketsForUser,
   handleSocketDisconnected,
+  publishChannelMembersUpdated,
   publishConversationUpdated,
   publishMessageCreated,
   publishMessageDeleted,
@@ -286,13 +287,15 @@ describe("security audit: realtime fanout authorization", () => {
           const result = tx(harness, (sql) => removeChannelMember(sql, { actingUserId: actor, channelId: conversationId, targetUserId: target }));
           if (result.status === "removed" && result.removed) {
             publishConversationUpdated(harness.state, conversationId, [target]);
-            expectations.push(affected);
+            publishChannelMembersUpdated(harness.state, conversationId);
+            expectations.push(affected, { type: "channel-members.updated", conversationId, audience: hasAccess(conversationId) });
           }
         } else {
           const result = tx(harness, (sql) => addChannelMember(sql, { actingUserId: actor, channelId: conversationId, targetUserId: target }, tick()));
           if (result.status === "added" && result.changed) {
             publishConversationUpdated(harness.state, conversationId, [target]);
-            expectations.push(affected);
+            publishChannelMembersUpdated(harness.state, conversationId);
+            expectations.push(affected, { type: "channel-members.updated", conversationId, audience: hasAccess(conversationId) });
           }
         }
       } else if (roll < 0.64) {

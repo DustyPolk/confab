@@ -1,6 +1,6 @@
 import { lazy, useState } from "react";
 
-import type { AuthSessionResponse, ChannelSummary } from "../shared/api";
+import type { AuthSessionResponse, ChannelSummary, MemberDirectoryEntry } from "../shared/api";
 import { NOTE_FORMAT, NOTE_NAME_MAX_LENGTH } from "../shared/notes";
 import { ContentFrame } from "./ContentFrame";
 import type { SyncStatus } from "./content-sync";
@@ -16,6 +16,7 @@ const NoteEditor = lazy(() => import("./NoteEditor"));
 export interface NoteViewProps extends ChannelContentHandlers {
   channel: ChannelSummary;
   session: AuthSessionResponse;
+  members: readonly MemberDirectoryEntry[] | null;
   noteId: string;
   onNavigate: (path: string) => void;
 }
@@ -24,6 +25,7 @@ export interface NoteViewProps extends ChannelContentHandlers {
 export function NoteView({
   channel,
   session,
+  members,
   noteId,
   onNavigate,
   onSignedOut,
@@ -42,6 +44,7 @@ export function NoteView({
       icon={<NoteIcon size={18} className="project-icon" />}
       channel={channel}
       session={session}
+      members={members}
       listPath={channelNotesPath(channel.slug)}
       item={note}
       gone={open.gone}

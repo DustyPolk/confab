@@ -2388,6 +2388,235 @@ describe("conversation.updated fanout", () => {
   });
 });
 
+describe("channel-members.updated fanout", () => {
+  it.each(["public", "private"] as const)(
+    "tells only the members of a %s Channel, by its id alone, each time someone joins, leaves, is added, or is removed",
+    async (visibility) => {
+      await withApp(async (app) => {
+        const admin = await setupAdmin(app);
+        const invite = (handle: string) =>
+          joinViaInvite(app, admin.client, {
+            email: `${handle}@example.test`,
+            handle,
+            displayName: handle,
+          });
+        const alice = await invite("alice-list");
+        const bob = await invite("bob-list");
+        const eve = await invite("eve-list");
+        const bobId = bob.response.json<AuthSessionResponse>().user.id;
+        const { channel } = await createChannel(alice.client, { slug: "live-list", visibility });
+
+        const aliceSocket = await connectRealtime(app, alice.client);
+        const bobSocket = await connectRealtime(app, bob.client);
+        const eveSocket = await connectRealtime(app, eve.client);
+        const adminSocket = await connectRealtime(app, admin.client);
+        const sockets = [aliceSocket, bobSocket, eveSocket, adminSocket];
+        const seen = new Map(sockets.map((socket) => [socket, 0]));
+        /** Everything each socket heard about the Channel since the last call. */
+        const heard = async (): Promise<unknown[][]> => {
+          const fence = await sendMessage(admin.client, admin.session.generalChannel.id, {
+            body: "Fence",
+          });
+          return Promise.all(
+            sockets.map(async (socket) => {
+              await waitForRealtimeEvent(
+                socket,
+                "message.created",
+                (event) => event.payload.message.id === fence.message.id,
+              );
+              const events = realtimeEvents(socket).filter((event) =>
+                JSON.stringify(event).includes(channel.id),
+              );
+              const from = seen.get(socket)!;
+              seen.set(socket, events.length);
+              return events.slice(from).map((event) =>
+                event.type === "conversation.updated"
+                  ? { type: event.type, removed: event.payload.removed }
+                  : event,
+              );
+            }),
+          );
+        };
+        const changed = { type: "channel-members.updated", payload: { conversationId: channel.id } };
+        const gained = { type: "conversation.updated", removed: false };
+        const lost = { type: "conversation.updated", removed: true };
+        const nothing = [[], [], [], []];
+        const members = `/api/channels/${channel.id}/members`;
+        const expectOk = async (response: Promise<{ status: number }>): Promise<void> => {
+          expect((await response).status).toBe(200);
+        };
+
+        try {
+          await expectOk(alice.client.post(members, { json: { userId: bobId } }));
+          expect(await heard()).toEqual([[changed], [gained, changed], [], []]);
+          await expectOk(alice.client.post(members, { json: { userId: bobId } }));
+          expect(await heard()).toEqual(nothing);
+
+          await expectOk(alice.client.delete(`${members}/${bobId}`));
+          expect(await heard()).toEqual([[changed], [lost], [], []]);
+          await expectOk(alice.client.delete(`${members}/${bobId}`));
+          expect(await heard()).toEqual(nothing);
+
+          if (visibility === "public") {
+            await expectOk(bob.client.post(`/api/channels/${channel.id}/join`));
+            expect(await heard()).toEqual([[changed], [gained, changed], [], []]);
+            await expectOk(bob.client.post(`/api/channels/${channel.id}/join`));
+            expect(await heard()).toEqual(nothing);
+          } else {
+            // A private Channel can't be joined, and a refused attempt is not announced.
+            expect((await bob.client.post(`/api/channels/${channel.id}/join`)).status).toBe(404);
+            expect(await heard()).toEqual(nothing);
+            await expectOk(alice.client.post(members, { json: { userId: bobId } }));
+            await heard();
+          }
+
+          await expectOk(bob.client.post(`/api/channels/${channel.id}/leave`));
+          expect(await heard()).toEqual([[changed], [lost], [], []]);
+          if (visibility === "public") {
+            await expectOk(bob.client.post(`/api/channels/${channel.id}/leave`));
+            expect(await heard()).toEqual(nothing);
+          }
+
+          const timeline = await alice.client.get(`/api/conversations/${channel.id}/messages`);
+          expect(timeline.json<{ messages: Message[] }>().messages).toEqual([]);
+        } finally {
+          await closeAll(sockets);
+        }
+      });
+    },
+  );
+});
+
+describe("channel-members.updated from Invites and Member administration", () => {
+  /**
+   * Returns a function that lists, for each socket, the Channel ids it was told
+   * about since the last call. A Message in #general marks the end of each wait.
+   */
+  function followMemberLists(admin: AdminSession, sockets: readonly AppWebSocket[]) {
+    const seen = new Map(sockets.map((socket) => [socket, 0]));
+    return async (): Promise<string[][]> => {
+      const fence = await sendMessage(admin.client, admin.session.generalChannel.id, {
+        body: "Fence",
+      });
+      return Promise.all(
+        sockets.map(async (socket) => {
+          await waitForRealtimeEvent(
+            socket,
+            "message.created",
+            (event) => event.payload.message.id === fence.message.id,
+          );
+          const events = realtimeEventsOfType(socket, "channel-members.updated");
+          const from = seen.get(socket)!;
+          seen.set(socket, events.length);
+          return events.slice(from).map((event) => event.payload.conversationId).sort();
+        }),
+      );
+    };
+  }
+
+  it("tells every Member that #general changed when someone accepts an Invite, and nobody when the Invite is refused", async () => {
+    await withApp(async (app) => {
+      const admin = await setupAdmin(app);
+      const general = admin.session.generalChannel.id;
+      const alice = await joinViaInvite(app, admin.client, { handle: "alice-accept" });
+      const sockets = [
+        await connectRealtime(app, admin.client),
+        await connectRealtime(app, alice.client),
+      ];
+      const heard = followMemberLists(admin, sockets);
+
+      try {
+        const bob = await joinViaInvite(app, admin.client, { handle: "bob-accept" });
+        expect(await heard()).toEqual([[general], [general]]);
+
+        const again = await acceptInvite(app.client(), bob.invite.token, {
+          handle: "bob-again",
+          displayName: "Bob Again",
+          password: bob.password,
+        });
+        expect(again.status).toBe(404);
+        expect(await heard()).toEqual([[], []]);
+      } finally {
+        await closeAll(sockets);
+      }
+    });
+  });
+
+  it("tells the members of every affected Channel, and nobody else about a private one, when a Member is deactivated or reactivated, but not on a role change", async () => {
+    await withApp(async (app) => {
+      const admin = await setupAdmin(app);
+      const general = admin.session.generalChannel.id;
+      const alice = await joinViaInvite(app, admin.client, { handle: "alice-status" });
+      const bob = await joinViaInvite(app, admin.client, { handle: "bob-status" });
+      const eve = await joinViaInvite(app, admin.client, { handle: "eve-status" });
+      const bobId = bob.response.json<AuthSessionResponse>().user.id;
+      // Alice shares a public and a private Channel with Bob. Eve and the Admin are in neither.
+      const { channel: open } = await createChannel(alice.client, {
+        slug: "status-open",
+        visibility: "public",
+      });
+      const { channel: closed } = await createChannel(alice.client, {
+        slug: "status-closed",
+        visibility: "private",
+      });
+      // Bob is not in this one, so nobody hears about it.
+      await createChannel(alice.client, { slug: "status-without-bob", visibility: "public" });
+      for (const channel of [open, closed]) {
+        const added = await alice.client.post(`/api/channels/${channel.id}/members`, {
+          json: { userId: bobId },
+        });
+        expect(added.status).toBe(200);
+      }
+      const update = async (json: { role?: string; status?: string }): Promise<void> => {
+        const response = await admin.client.patch(`/api/admin/members/${bobId}`, { json });
+        expect(response.status).toBe(200);
+        // The Admin's answer does not say which private Channels Bob was in (ADR-0003).
+        expect(response.bodyText).not.toContain(closed.id);
+      };
+
+      const sockets = [
+        await connectRealtime(app, alice.client),
+        await connectRealtime(app, eve.client),
+        await connectRealtime(app, admin.client),
+      ];
+      const bobSocket = await connectRealtime(app, bob.client);
+      const heard = followMemberLists(admin, sockets);
+      const nothing = [[], [], []];
+
+      try {
+        await update({ status: "deactivated" });
+        expect(await heard()).toEqual([
+          [general, open.id, closed.id].sort(),
+          [general],
+          [general],
+        ]);
+        await waitForSessionRevoked(bobSocket, "membership_deactivated");
+        await update({ status: "deactivated" });
+        expect(await heard()).toEqual(nothing);
+
+        // Reactivation brings back the public Channels, never the private one.
+        await update({ status: "active" });
+        expect(await heard()).toEqual([[general, open.id].sort(), [general], [general]]);
+        await update({ status: "active" });
+        expect(await heard()).toEqual(nothing);
+
+        await update({ role: "admin" });
+        await update({ role: "member" });
+        expect(await heard()).toEqual(nothing);
+
+        // One request can change both, and only the status counts.
+        await update({ role: "admin", status: "deactivated" });
+        expect(await heard()).toEqual([[general, open.id].sort(), [general], [general]]);
+
+        // Bob's own tab was closed before any of this was sent.
+        expect(realtimeEventsOfType(bobSocket, "channel-members.updated")).toEqual([]);
+      } finally {
+        await closeAll([...sockets, bobSocket]);
+      }
+    });
+  });
+});
+
 describe("per-User WebSocket connection quota", () => {
   it("rejects excess upgrades per User with 429 rate_limited without disrupting active tabs or other Users", async () => {
     const app = await startApp({

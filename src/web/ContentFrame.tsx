@@ -1,4 +1,4 @@
-import { Component, Suspense, useEffect, useState, type ReactNode } from "react";
+import { Component, Suspense, useState, type ReactNode } from "react";
 
 import type {
   AuthSessionResponse,
@@ -6,7 +6,8 @@ import type {
   MemberDirectoryEntry,
   MessageAuthor,
 } from "../shared/api";
-import { ApiRequestError, fetchChannelMembers } from "./api";
+import { ApiRequestError } from "./api";
+import { canDeleteContent } from "./content-capabilities";
 import { ContentHeading, type ContentNoun } from "./ContentHeading";
 import type { SyncStatus } from "./content-sync";
 import { ChevronLeftIcon } from "./Icons";
@@ -64,6 +65,8 @@ export interface ContentFrameProps {
   icon: ReactNode;
   channel: ChannelSummary;
   session: AuthSessionResponse;
+  /** The Channel's members, or null while they are not known. */
+  members: readonly MemberDirectoryEntry[] | null;
   listPath: string;
   /** Null while loading. */
   item: { name: string; createdBy: MessageAuthor } | null;
@@ -89,6 +92,7 @@ export function ContentFrame({
   icon,
   channel,
   session,
+  members,
   listPath,
   item,
   gone,
@@ -104,16 +108,6 @@ export function ContentFrame({
   children,
 }: ContentFrameProps): React.JSX.Element {
   const [actionError, setActionError] = useState<string | null>(null);
-  const [members, setMembers] = useState<readonly MemberDirectoryEntry[]>([]);
-
-  // Only decides whether to offer deletion, so a failure just leaves it out.
-  useEffect(() => {
-    const controller = new AbortController();
-    fetchChannelMembers(channel.id, controller.signal)
-      .then((result) => setMembers(result.members))
-      .catch(() => undefined);
-    return () => controller.abort();
-  }, [channel.id]);
 
   const attempt: Attempt = async (work) => {
     setActionError(null);
@@ -135,10 +129,7 @@ export function ContentFrame({
   };
 
   const canDelete =
-    item !== null &&
-    (item.createdBy.id === session.user.id ||
-      (channel.visibility === "public" && session.membership.role === "admin") ||
-      (members.length > 0 && !members.some((member) => member.id === item.createdBy.id)));
+    item !== null && canDeleteContent(item.createdBy, { session, channel, members });
   const loading = (
     <p className={`muted ${noun}-message`} role="status">
       Loading {noun}…

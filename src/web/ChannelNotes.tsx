@@ -1,4 +1,4 @@
-import type { AuthSessionResponse, ChannelSummary } from "../shared/api";
+import type { AuthSessionResponse, ChannelSummary, MemberDirectoryEntry } from "../shared/api";
 import { NOTE_NAME_MAX_LENGTH, type Note } from "../shared/notes";
 import { ContentList, type ContentColumn } from "./ContentList";
 import { CalendarIcon, NoteIcon, TitleIcon, UsersIcon } from "./Icons";
@@ -11,6 +11,7 @@ import { useNoteList } from "./use-notes";
 export interface ChannelNotesProps extends ChannelContentHandlers {
   channel: ChannelSummary;
   session: AuthSessionResponse;
+  members: readonly MemberDirectoryEntry[] | null;
   noteId: string | null;
   onNavigate: (path: string) => void;
 }
@@ -29,7 +30,7 @@ const DAY_FORMAT = new Intl.DateTimeFormat("en-US", {
 
 /** The Notes section of one joined Channel: the list, or one open Note. */
 export function ChannelNotes(props: ChannelNotesProps): React.JSX.Element {
-  const { channel, session, noteId, onNavigate, onSignedOut, onAccessLost } = props;
+  const { channel, session, members, noteId, onNavigate, onSignedOut, onAccessLost } = props;
   return noteId === null ? (
     <NoteList {...props} />
   ) : (
@@ -37,6 +38,7 @@ export function ChannelNotes(props: ChannelNotesProps): React.JSX.Element {
       key={noteId}
       channel={channel}
       session={session}
+      members={members}
       noteId={noteId}
       onNavigate={onNavigate}
       onSignedOut={onSignedOut}

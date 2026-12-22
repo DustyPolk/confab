@@ -27,6 +27,7 @@ import type {
 import {
   REALTIME_CLOSE_CODES,
   REALTIME_CLOSE_REASONS,
+  buildChannelMembersUpdatedEvent,
   buildConversationReadStateUpdatedEvent,
   buildConversationRemovedEvent,
   buildConversationUpdatedEvent,
@@ -1028,6 +1029,19 @@ export function publishPinUpdated(
     { kind: "conversation", conversationId: pinPayload.conversationId },
     (ctx) => (userId) =>
       ctx.hasConversationAccess(pinPayload.conversationId, userId) ? [payload] : [],
+  );
+}
+
+/**
+ * Publishes `channel-members.updated` to the Channel's current members only
+ * (ADR-0003). Someone who just left or was removed is no longer one of them.
+ */
+export function publishChannelMembersUpdated(state: DurableObjectState, channelId: string): void {
+  const payload = JSON.stringify(buildChannelMembersUpdatedEvent(channelId));
+  deliverToAudience(
+    state,
+    { kind: "conversation", conversationId: channelId },
+    (ctx) => (userId) => (ctx.hasConversationAccess(channelId, userId) ? [payload] : []),
   );
 }
 

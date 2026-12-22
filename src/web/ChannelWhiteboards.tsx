@@ -1,4 +1,4 @@
-import type { AuthSessionResponse, ChannelSummary } from "../shared/api";
+import type { AuthSessionResponse, ChannelSummary, MemberDirectoryEntry } from "../shared/api";
 import { WHITEBOARD_NAME_MAX_LENGTH, type Whiteboard } from "../shared/whiteboards";
 import { ContentList, type ContentColumn } from "./ContentList";
 import { CalendarIcon, TitleIcon, UsersIcon, WhiteboardIcon } from "./Icons";
@@ -11,6 +11,7 @@ import { WhiteboardView } from "./WhiteboardView";
 export interface ChannelWhiteboardsProps extends ChannelContentHandlers {
   channel: ChannelSummary;
   session: AuthSessionResponse;
+  members: readonly MemberDirectoryEntry[] | null;
   whiteboardId: string | null;
   onNavigate: (path: string) => void;
 }
@@ -29,7 +30,7 @@ const DAY_FORMAT = new Intl.DateTimeFormat("en-US", {
 
 /** The Whiteboards section of one joined Channel: the list, or one open Whiteboard. */
 export function ChannelWhiteboards(props: ChannelWhiteboardsProps): React.JSX.Element {
-  const { channel, session, whiteboardId, onNavigate, onSignedOut, onAccessLost } = props;
+  const { channel, session, members, whiteboardId, onNavigate, onSignedOut, onAccessLost } = props;
   return whiteboardId === null ? (
     <WhiteboardList {...props} />
   ) : (
@@ -37,6 +38,7 @@ export function ChannelWhiteboards(props: ChannelWhiteboardsProps): React.JSX.El
       key={whiteboardId}
       channel={channel}
       session={session}
+      members={members}
       whiteboardId={whiteboardId}
       onNavigate={onNavigate}
       onSignedOut={onSignedOut}
