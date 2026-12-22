@@ -13,6 +13,8 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 
 - The Account menu (**You** on a phone) has a **Notifications** item, which opens the push and other
   alert settings directly.
+- For contributors: `pnpm check:speed` times opening, switching, sending, and typing in a browser. It
+  runs on every pull request and fails one that makes them slower (`docs/performance.md`).
 
 ### Fixed
 

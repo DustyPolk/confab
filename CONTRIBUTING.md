@@ -55,6 +55,7 @@ pnpm check            # typecheck, color contrast check, and unit tests
 pnpm test             # all Vitest tests, including integration tests against the built app
 pnpm test:integration # integration tests only
 pnpm test:e2e         # Playwright (Chromium) tests against the built app
+pnpm check:speed      # times opening, switching, sending, and typing against docs/performance.md
 pnpm build            # production build of the web app and the Worker
 ```
 
@@ -70,7 +71,7 @@ them if you change deployment, ingress, backup, or restore code.
 - [GLOSSARY.md](GLOSSARY.md) defines the domain terms used in code and docs. Use them in new code.
 - [docs/adr/](docs/adr/) records architecture decisions.
 - [docs/security-model.md](docs/security-model.md) holds the security rules every change must keep.
-- [docs/performance.md](docs/performance.md) holds the speed limits.
+- [docs/performance.md](docs/performance.md) holds the speed limits and how they are checked.
 - [docs/agents/](docs/agents/) describes how issues and triage labels are organized.
 - [docs/v1-feature-reference.md](docs/v1-feature-reference.md) is the API and feature reference.
 
