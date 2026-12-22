@@ -15,3 +15,24 @@ updates:
     groups:
       actions:
         patterns: ["*"]
+  # Images, by version and digest. The digest of an unchanged version moves when
+  # its image is rebuilt with fixed system packages. The scripts name the same
+  # images in PINNED_IMAGES (scripts/lib/backup.mjs); a unit test fails until a
+  # person copies the update there.
+  - package-ecosystem: docker
+    directory: /docker
+    schedule:
+      interval: monthly
+    groups:
+      dockerfiles:
+        patterns: ["*"]
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      compose:
+        patterns: ["*"]
+    ignore:
+      # The app's own image: a release names it (CONTRIBUTING.md, "Releases").
+      - dependency-name: dustypolk/confab

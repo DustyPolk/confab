@@ -110,8 +110,8 @@ Topology:
 - **Caddy** `2.11.9` joins `backend` and the public `edge` network, publishes ports 80/443, obtains
   and renews TLS certificates, and proxies every request to `workerd:8787`. Caddy does **not** serve
   the SPA; workerd serves the built SPA and SPA fallback.
-- Volumes: `data` (`/data`, Workspace SQLite + local R2), `caddy-data` (`/data`, certificates and
-  ACME account state), `caddy-config` (`/config`, Caddy autosave/config state).
+- Volumes: `data` (`/data`, Workspace SQLite + local R2), `proxy-data` (`/data`, certificates and
+  ACME account state), `proxy-config` (`/config`, Caddy autosave/config state).
 
 ## Configuration
 
@@ -222,13 +222,15 @@ the shell takes precedence over the file, for that shell only.
 | `CONFAB_ENV_FILE` | `./env/production.env` | shell | Path to the env file mounted into workerd. Point `.env` (or `--env-file`) at the same file so Caddy gets its two values. The env file may set it only to its own absolute path; the restore refuses any other value, because it changes which file workerd mounts |
 | `CONFAB_HTTP_BIND` | `0.0.0.0` | `env/production.env` | Host address for published port 80 |
 | `CONFAB_HTTPS_BIND` | `0.0.0.0` | `env/production.env` | Host address for published ports 443/tcp and 443/udp |
+| `CONFAB_WORKERD_MEMORY` | `2g` | `env/production.env` | The most memory workerd may use, as a number with `m` or `g`. See [Memory and process limits](#memory-and-process-limits) |
+| `CONFAB_CADDY_MEMORY` | `1g` | `env/production.env` | The same for Caddy |
 
 The bind-mounted `env/production.env` and `docker/Caddyfile` must be readable by the containers.
 Give `env/production.env` mode `0640`, group `65532`, and as owner the account that runs the
 backup and restore scripts (`sudo chown "$(id -un)":65532 env/production.env && chmod 640
 env/production.env`). `workerd` (UID/GID `65532`) then reads it through its group, nobody else can,
 and that account can read it for a backup and edit it without `sudo`. Caddy never reads the file.
-Give `docker/Caddyfile` mode `0644`. A `permission denied` startup error means the file mode or
+Give `docker/Caddyfile` mode `0644`: Caddy runs as UID/GID `65533`, which owns nothing in the checkout. A `permission denied` startup error means the file mode or
 group ownership is too restrictive.
 
 ### First-run setup in production
@@ -1578,15 +1580,15 @@ stop when the device's session ends, which happens after 30 days without opening
 - **Local CA or HTTP equivalent.** No public DNS is needed for verification:
   - With `CONFAB_DOMAIN=localhost` and `APP_URL=https://localhost`, Caddy automatically uses its
     internal CA, serves HTTPS on 443, and redirects HTTP to HTTPS. The root certificate lives in the
-    `caddy-data` volume at `/data/caddy/pki/authorities/local/root.crt`; extract it with
+    `proxy-data` volume at `/data/caddy/pki/authorities/local/root.crt`; extract it with
     `docker cp` and pass it to `curl --cacert` or install it in a test trust store. Caddy's attempt
     to install its root into the container trust store is disabled (`skip_install_trust`) because the
     root filesystem is read-only; browsers will warn until the root is trusted locally.
   - With `CONFAB_DOMAIN=http://localhost` and `APP_URL=http://localhost`, Caddy serves plain HTTP
     on port 80 with no TLS. `CONFAB_ACME_EMAIL` is still required by the Caddyfile's global
     configuration but no certificate is obtained.
-- **Certificates are reissuable and excluded from application backups.** `caddy-data` and
-  `caddy-config` hold only Caddy's certificate/ACME state; `data` is the authoritative application
+- **Certificates are reissuable and excluded from application backups.** `proxy-data` and
+  `proxy-config` hold only Caddy's certificate/ACME state; `data` is the authoritative application
   state. Backing up only `data` is sufficient for data recovery. `scripts/backup.mjs` captures no
   Caddy volume contents and records the Caddy volumes under `config.excludedVolumes` in the
   snapshot manifest; `scripts/restore.mjs` starts Caddy with fresh/reused certificate volumes and
@@ -1620,11 +1622,34 @@ Caddy:
 
 - Receives only `CONFAB_DOMAIN` and `CONFAB_ACME_EMAIL` as environment, never the env file, so a
   compromised Caddy cannot read `SMTP_PASSWORD`.
-- Read-only root filesystem (`caddy-data` and `caddy-config` are named volumes), `cap_drop: [ALL]`
-  with only `NET_BIND_SERVICE` added for binding 80/443, `no-new-privileges:true`, admin API
-  disabled, and its local trust-store installation disabled.
+- Runs as UID/GID `65533`, which is neither root nor workerd's account, with a read-only root
+  filesystem (`proxy-data` and `proxy-config` are named volumes), `cap_drop: [ALL]` and nothing added
+  back, `no-new-privileges:true`, admin API disabled, and its local trust-store installation disabled.
+- Binds ports 80 and 443 without a capability, because `compose.yaml` sets the sysctl
+  `net.ipv4.ip_unprivileged_port_start=0`. It applies to Caddy's own network namespace, not the host.
 - Publishes only 80/443 (TCP, plus UDP 443 for HTTP/3), bound to all interfaces in production, or to
   `127.0.0.1` for local verification via `CONFAB_HTTP_BIND` / `CONFAB_HTTPS_BIND`.
+
+### Memory and process limits
+
+Each container has a memory limit and may run at most 256 processes and threads, so a fault in one
+can't take down the server. The defaults are 2 GiB for workerd and 1 GiB for Caddy. workerd used
+1,134 MiB with 2,000 connected Members, the largest deployment in [capacity.md](capacity.md) that met
+its target. For a larger team, set `CONFAB_WORKERD_MEMORY` in `env/production.env` to about 0.6 MiB
+for each connected Member plus half as much again, then run `docker compose up -d`.
+
+A container that needs more than its limit is killed and started again. `docker inspect --format
+'{{.State.OOMKilled}} {{.RestartCount}}' "$(docker compose ps -q workerd)"` shows restarts, and
+`docker stats` shows use against the limit. Do not set a limit to `0`: Docker reads that as no limit,
+and a backup or restore refuses the configuration.
+
+### Pinned images
+
+`compose.yaml` and the Dockerfiles name every image from a registry by version and by the digest of its
+multi-platform index, which covers amd64 and arm64, so a tag that is moved changes nothing here.
+Dependabot proposes updates monthly. The one image without a digest is the app's own: its digest
+exists only after the release that names it is built, and a published version is never replaced
+([ADR-0010](adr/0010-published-release-images.md)).
 
 Container logs are captured by the host's Docker logging driver (or journald) and rotated there.
 If you use the default `json-file` driver without host rotation, configure rotation for the Docker
@@ -1804,7 +1829,7 @@ you need to distinguish container stdout from stderr.
   every path, and retains 7 nightly + 4 weekly snapshots. `scripts/restore.mjs` restores the data,
   configuration, and pinned image with `65532:65532` ownership and rolls back on failure. See
   [Backups](#backups), [Restore](#restore), and [Upgrade procedure](#upgrade-procedure).
-  `confab_data` is the authoritative state; `caddy-data`/`caddy-config` are reissuable and
+  `confab_data` is the authoritative state; `proxy-data`/`proxy-config` are reissuable and
   excluded.
 - The setup token rotates on restart until the first Admin completes setup; complete first-run
   setup before exposing a fresh deployment publicly.
@@ -1913,8 +1938,8 @@ In addition to `/data`, the snapshot records:
 | Capture | How the snapshot was taken (`capture.mode`). For `quiesced`: whether `workerd` was running, graceful stop exit code/duration, maintenance window duration, and WAL/SHM counts. For `online`: the contract version, the R2 delete grace in the snapshot and read again after the copy, when the copy started and ended and how long it took, the budget, the databases that passed `integrity_check`, and the object counts. A version 1 manifest, written by an earlier release, has `quiescence` instead and is still read. |
 | Deployment metadata | Compose project name, original compose/env paths, services, `/data` mount type/volume or bind source, Compose-level environment variables that affect paths (`CONFAB_ENV_FILE`, `CONFAB_HTTP_BIND`, `CONFAB_HTTPS_BIND`), and the excluded Caddy volumes. |
 
-**Explicitly excluded and reissuable:** the Caddy certificate/ACME/autosave volumes (`caddy-data`,
-`caddy-config`) are **not** backed up. Their names are recorded in `config.excludedVolumes` and
+**Explicitly excluded and reissuable:** the Caddy certificate/ACME/autosave volumes (`proxy-data`,
+`proxy-config`) are **not** backed up. Their names are recorded in `config.excludedVolumes` and
 `deployment.excludedVolumes` so the exclusion is auditable. Caddy reissues certificates after a
 restore or on a new host (subject to ACME rate limits); when using Caddy's internal CA locally the
 root certificate changes and clients must re-trust it. Docker container images themselves are not
@@ -2124,7 +2149,7 @@ Docker is older than 26.
 | `CONFAB_BACKUP_MODE` | `online` | `online` or `quiesced`. |
 | `CONFAB_BACKUP_ONLINE_FALLBACK` | `quiesced` | What an online run that cannot proceed does: `quiesced` takes the snapshot the old way in the same run, `fail` fails the run and touches nothing. |
 | `CONFAB_BACKUP_ONLINE_BUDGET_SECONDS` | `3600` | The most the online copy may take. The effective limit is the smaller of this and half the R2 delete grace, in whole seconds rounded down. |
-| `CONFAB_SNAPSHOT_HELPER_IMAGE` | `node:26.12.1-trixie-slim` | The helper's image. The default is one of the pinned images; the run pulls it once if the host lacks it. |
+| `CONFAB_SNAPSHOT_HELPER_IMAGE` | `node:26.12.1-trixie-slim`, by digest | The helper's image. The default is one of the pinned images; the run pulls it once if the host lacks it. |
 
 A value that is not recognised never stops the nightly run. The run says so and uses the
 stop-and-copy method.
@@ -2734,7 +2759,8 @@ roll back first; then either the restore's own rollback ran or nothing live was 
    snapshot records (`image.git.commit` in its manifest; `--list` does not show it, so use the
    release you were running).
 2. Make the pinned app image available: `docker build`/`docker compose build workerd` at that
-   commit, or `docker load` an image saved earlier, and `docker pull caddy:2.11.9`. The script does
+   commit, or `docker load` an image saved earlier, and `docker pull` the Caddy image the
+   manifest records as `image.pinned.caddyImage`. The script does
    not build images; it refuses with the exact missing image before it changes anything.
 3. Put the password file and the credentials file back (modes `0600`, owned by the account that
    runs the restore), and set only that destination: `CONFAB_DESTINATIONS=OFFSITE` and its
@@ -2850,7 +2876,7 @@ It is exercised end-to-end by `pnpm test:backup-restore`.
   (`docker pull <image.app.ref>`). If a local build overwrote the name, retag the recorded image
   (`docker tag <recorded-image-id> <image.app.ref>`) or load a saved image; the manifest also
   records the Git commit and pinned `workerd` version for rebuilding.
-- The pinned Caddy image (`caddy:2.11.9` by default) present locally. It is also used as the
+- The Caddy image the snapshot records (`image.pinned.caddyImage`) present locally. It is also used as the
   short-lived restore helper container (`CONFAB_HELPER_IMAGE` overrides the helper image for a
   custom stack).
 - Write access to the configuration targets: the env file and Compose file (`CONFAB_ENV_FILE`,
@@ -2929,7 +2955,8 @@ available.
    modes (`0640` max for `env`, `0644` max for config files, `0755` max for `buildScript`),
    strict repository containment (no symlink escape), and the full two-service `compose.yaml`
    structure in memory before writing any file. That structure pins each named volume to its own
-   service (Caddy mounts only `caddy-data` and `caddy-config`, workerd only `data`), leaves volume
+   service (Caddy mounts only `proxy-data` and `proxy-config`, workerd only `data`), requires
+   Caddy's non-root account and both containers' memory and process limits, leaves volume
    and network names to Compose, and requires `name:` to be the Compose project the restore acts on.
    It also checks the env file in place now and stops when the scripts would refuse it, because a
    rollback restarts the stack with that file. Saves current configuration files in memory, then
@@ -3009,7 +3036,7 @@ ownership, configuration, and pinned-image checks against the real stack.
 2. Make the pinned images available: pull the recorded release (`docker pull <image.app.ref>`),
    transfer the recorded image (`docker save` / `docker load`), or build the recorded commit with
    `docker compose build workerd` and compare the image's `org.confab.workerd-version` label and
-   commit; pull the pinned Caddy image (`docker pull caddy:2.11.9`).
+   commit; pull the Caddy image it records (`docker pull <image.pinned.caddyImage>`).
 3. Place the snapshot under the new host's `CONFAB_BACKUP_DIR` (`nightly/nightly-YYYY-MM-DD/`
    or `weekly/weekly-YYYY-Www/`).
 4. Run restore with the desired Compose project name and, if the env file lives somewhere other
@@ -3027,7 +3054,7 @@ ownership, configuration, and pinned-image checks against the real stack.
 | --- | --- |
 | Snapshot missing, corrupted, partial, or manifest inconsistent | Rejected during preflight checksum/layout verification before any live change; exit non-zero. Choose another nightly/weekly snapshot; never hand-edit a snapshot to "fix" a checksum. |
 | Recorded pinned image absent or ID mismatch | Rejected before any live change. Pull the recorded version, retag the recorded image (`docker tag <recorded-id> <image.app.ref>`), load the saved image, or rebuild the recorded commit and use `--allow-image-mismatch` only when the `workerd` version label matches. |
-| Pinned Caddy image or helper image absent | Rejected before any live change; pull the pinned image (`docker pull caddy:2.11.9`) or set `CONFAB_HELPER_IMAGE`. |
+| Pinned Caddy image or helper image absent | Rejected before any live change; pull the image the message names or set `CONFAB_HELPER_IMAGE`. |
 | Restored Compose mounts a different `/data` volume than the existing container | Rejected before stopping `workerd`; previous config is restored. Use the original Compose project/volume mapping or remove the old container. |
 | Not enough free space for the snapshot beside the current data | Rejected before configuration is written or `workerd` is stopped; the message gives the free and needed bytes. Free space on the file system that holds `/data` and rerun. The figure counts every file of the snapshot and a margin, so it can refuse a restore that would fit. If you are sure it fits, for example in a disaster recovery, rerun with `--skip-free-space-check`: a copy that runs out of space is rolled back like any failed copy (the next row). |
 | `workerd` fails to stop gracefully | Aborts before data replacement, restores previous configuration, restarts the previous container, exits non-zero. Check `docker compose logs workerd`; a SIGKILL exit (`137`) means the data was not quiesced. |
@@ -3038,7 +3065,7 @@ ownership, configuration, and pinned-image checks against the real stack.
 | Interrupted restore (process killed, host crash) | `/data/.confab-restore-old` holds all or part of the data from before that restore, `/data/.confab-restore-phase` says which, and configuration may be the snapshot's version. Restores refuse while the safety copy exists; the nightly backup commits `/data` without it (unless `/data` is incomplete) and exits non-zero with `safety_copy_pending`. Run `--roll-back-to-safety-copy`, or `--discard-safety-copy` when the phase is `swapped` ([below](#interrupted-or-partial-restore)); the snapshot is intact. |
 | Restore stops with "Could not write the restored env file ... with group 65532" | The helper container could not run against the env file (for example, the Docker daemon cannot see that path). Nothing was stopped and the previous env file is in place. Run the restore as root, or fix what the helper's error names, and rerun. |
 | Restore refuses a snapshot env file mode before writing anything | The snapshot's env file mode gives group `65532` no read access, so `workerd` could not read the restored file. Restore a snapshot taken with the env file at mode `0640`. |
-| Caddy certificates missing after restore | Expected: `caddy-data`/`caddy-config` are excluded. Caddy reissues certificates; internal-CA roots change and clients must re-trust. ACME rate limits still apply. |
+| Caddy certificates missing after restore | Expected: `proxy-data`/`proxy-config` are excluded. Caddy reissues certificates; internal-CA roots change and clients must re-trust. ACME rate limits still apply. |
 | Wrong or incomplete manual data copy | Restoring only SQLite or only `r2/` loses Messages/metadata or Attachment bytes. Re-run the restore script against the full snapshot; ownership must be `65532:65532` and the Worker name/state layout must be unchanged. |
 
 #### Interrupted or partial restore
@@ -3247,9 +3274,9 @@ returns `503` and WebSockets reconnect), and the application owns all schema mig
 
 | Component | Pinned value | Recorded in |
 | --- | --- | --- |
-| workerd runtime | `cloudflare/workerd:1.20261217.1` (image label `org.confab.workerd-version=1.20261217.1`) | `docker/production.Dockerfile`, `wrangler.jsonc`/`package.json`, image label, snapshot `image.pinned.workerd` |
-| Caddy ingress | `caddy:2.11.9` | `compose.yaml`, snapshot `image.pinned.caddy` |
-| Build stage Node | `node:26.12.1-trixie-slim` | `docker/production.Dockerfile`, snapshot `image.pinned.nodeBuildImage` |
+| workerd runtime | `cloudflare/workerd:1.20261217.1`, by digest (image label `org.confab.workerd-version=1.20261217.1`) | `docker/production.Dockerfile`, `wrangler.jsonc`/`package.json`, image label, snapshot `image.pinned.workerd` |
+| Caddy ingress | `caddy:2.11.9`, by digest | `compose.yaml`, snapshot `image.pinned.caddy` |
+| Build stage Node | `node:26.12.1-trixie-slim`, by digest | `docker/production.Dockerfile`, snapshot `image.pinned.nodeBuildImage` |
 | Application image | `ghcr.io/dustypolk/confab:<version>`; a published version is never replaced | snapshot `image.app.id` and `image.app.ref` |
 | Worker name / state layout | Worker `confab`; Durable Object `Workspace` (`storage: sqlite`) in `confab-Workspace/`; local R2 binding `FILES` in `r2/` | `wrangler.jsonc`, snapshot `worker` |
 | SQLite migrations | Application-owned, versioned, idempotent; run on Workspace DO startup. V1 ships migrations 1–12: tickets 01–13 use migrations 1–8 (migration 8 is `attachments`/`attachment_cleanup`); ticket 14 adds migration 9 (`messages.reactions_version`/`message_reactions`); ticket 15 adds migration 10 (`conversation_read_positions`/`thread_participants`, with backfill); ticket 16 adds migration 11 (`message_mentions`); ticket 17 adds migration 12 (`message_mentions_user_created_idx` plus mention-created Thread-participant backfill). Migrations 13 to 30 followed and are listed under [Schema migrations](#schema-migrations). The next free migration number is **31**; later changes append migrations 31+, listed in `src/worker/migrations.ts` at the commit being deployed. | `src/worker/migrations.ts`, this document |
@@ -3290,6 +3317,22 @@ commands without extra flags.
    edited `compose.yaml` or `docker/Caddyfile`, so your changes are never lost silently.
 2. **Download the new image** while chat still runs: `docker compose pull workerd caddy`. If you
    build it yourself, run `docker compose build workerd` instead.
+
+   **Only when you upgrade from 0.4.0-beta.1 or earlier:** Caddy ran as root there and kept its
+   certificates in `confab_caddy-data`. It now runs without root and keeps them in
+   `confab_proxy-data`. Copy them over once, before the next step:
+
+   ```sh
+   docker compose run --rm --no-deps --user 0:0 --cap-add CHOWN --cap-add DAC_OVERRIDE \
+     -v confab_caddy-data:/from:ro --entrypoint sh caddy \
+     -c 'cp -a /from/caddy/. /data/caddy/ && chown -R 65533:65533 /data/caddy'
+   ```
+
+   The command only reads the old volume. If you skip it, Caddy asks for new certificates at its first
+   start, which takes a few seconds and counts toward the certificate authority's rate limit. Going
+   back to the older release, or restoring a snapshot taken with it, uses the old volumes as they
+   were. When you no longer need that, remove them: `docker volume rm confab_caddy-data
+   confab_caddy-config`.
 3. **Deploy and run migrations:** `docker compose up -d` recreates `workerd` with the new
    image and configuration. On Workspace DO startup, the application's versioned SQLite migrations
    run automatically inside the DO transaction; there is no separate migration command, and no
@@ -3371,7 +3414,9 @@ Run every command from the repository directory, as root or as an operator in th
 6. Optional: keep Caddy's certificates rather than have Caddy reissue them:
 
    ```sh
-   docker run --rm --network none -v team-chat_caddy-data:/from:ro -v confab_caddy-data:/to caddy:2.11.9 cp -a /from/. /to/
+   docker compose run --rm --no-deps --user 0:0 --cap-add CHOWN --cap-add DAC_OVERRIDE \
+     -v team-chat_caddy-data:/from:ro --entrypoint sh caddy \
+     -c 'cp -a /from/caddy/. /data/caddy/ && chown -R 65533:65533 /data/caddy'
    ```
 
 7. Start the stack with `docker compose up -d`, then check it as steps 4 and 5 of
@@ -3601,8 +3646,8 @@ with `CONFAB_DOMAIN=localhost` (Caddy internal CA) bound to `127.0.0.1`, and run
 2. Compose configuration and container state (two checks, compose configuration and container
    hardening): only `caddy` and `workerd`; workerd non-root,
    read-only rootfs, `cap_drop: ALL`, no host ports, read-only env file, named `/data` volume, 30s
-   stop grace period, private internal `backend` network; Caddy `2.11.9` read-only with
-   `NET_BIND_SERVICE` only and loopback-published 80/443; `/data` owned by `65532:65532`.
+   stop grace period, private internal `backend` network; Caddy `2.11.9` read-only, non-root,
+   with no capabilities and loopback-published 80/443; memory and process limits on both; `/data` owned by `65532:65532`.
 3. TLS and ingress: HTTPS health with Caddy's internal CA (TLS 1.3, Caddy issuer), HTTP→HTTPS 308,
    SPA and SPA fallback served by workerd through Caddy, hashed assets with immutable caching and
    gzip + zstd compression, Worker-first JSON 404s, and `/ws` rejection through Caddy
@@ -3879,7 +3924,7 @@ a syntactically valid `CONFAB_ACME_EMAIL`) and request `http://localhost/api/hea
 | Caddy does not get a certificate | Domain does not resolve to the host, ports 80/443 are blocked, or `CONFAB_DOMAIN` does not match `APP_URL`. Check `docker compose logs caddy` and DNS. |
 | Caddy returns `503` | Its active health check against `/api/health` is failing; workerd logs show application errors. During startup or a workerd restart a brief 503 window is expected. |
 | Ports 80/443 already in use | Stop the conflicting service, or use `CONFAB_HTTP_BIND`/`CONFAB_HTTPS_BIND` for a loopback/local run. `pnpm smoke:production` and `pnpm test:backup-restore` require free loopback 80/443. |
-| Caddy/browser warns about the certificate locally | Caddy's internal CA root is not trusted on the client. Extract `root.crt` from `caddy-data` or use the `--cacert`/`SSL_CERT_FILE` mechanism. |
+| Caddy/browser warns about the certificate locally | Caddy's internal CA root is not trusted on the client. Extract `root.crt` from `proxy-data` or use the `--cacert`/`SSL_CERT_FILE` mechanism. |
 | State looks reset | Ensure the `data` volume is still mounted at `/data` and the Worker name/config is unchanged; `docker compose down -v` deletes the volume. |
 | Backup exits with “Another backup, restore, or restore drill appears to be running” | The exclusive `.backup.lock` in `CONFAB_BACKUP_DIR` is held by a running backup, restore or drill, or was left by a crash or a SIGKILL (SIGINT, SIGTERM, SIGHUP, and SIGQUIT release it). The message names the lock's process id. Check `systemctl status confab-backup.service confab-backup-verify.service` and `ps -o pid,lstart,args -p <pid>`. If neither shows `scripts/backup.mjs`, `scripts/restore.mjs` or `scripts/backup-verify.mjs` running, remove the lock file and rerun; if it was a restore, read [Interrupted or partial restore](#interrupted-or-partial-restore) first. A killed backup's or restore's lock is never removed automatically: live state may be mid-change. A killed drill's lock is taken over by the next backup, restore or drill: the lock records the holder's boot id and process start time, so a reused process id or a reboot is recognised, and a drill changes no live state. Runs taking it over at once go one at a time (through `.backup.lock.takeover-*`, removed afterwards), and a lock that a live run holds is never moved or removed. |
 | Backup host crashed or was killed while `workerd` was stopped | Start the stack (`docker compose up -d`), confirm `/api/health`, remove the stale `.backup.lock` after confirming no backup is running, and rerun. Stale `.staging-*` artifacts are cleaned on the next run; prior snapshots remain intact. |
@@ -3897,7 +3942,7 @@ a syntactically valid `CONFAB_ACME_EMAIL`) and request `http://localhost/api/hea
 | Restore or backup fails with “An interrupted restore left .confab-restore-old in the data volume …” (backup: `safety_copy_pending`) | A previous restore was interrupted; the message says what `/data` and `/data/.confab-restore-old` each hold and which command applies. Follow [Interrupted or partial restore](#interrupted-or-partial-restore), then rerun what failed. A backup that reports this still committed tonight's snapshot unless the message says `/data` is not complete. |
 | Restore health check times out and rolls back | The restored service did not become healthy in `CONFAB_HEALTH_TIMEOUT_SECONDS` (for example APP_URL/Origin misconfiguration, migration error, or unreadable env file). The script restores the previous data/config/stack when there was one. Check `docker compose logs workerd` and the restore output, fix the cause, and retry; the snapshot is intact. |
 | Restore reports `/data` entries not owned by `65532:65532` | A manual copy or helper image problem left wrong ownership; workerd can fail to read/write state. Rerun restore (it chowns recursively) or run the same helper `chown -R 65532:65532 /data` against the volume. |
-| Caddy issues new certificates or serves an untrusted certificate after restore | Expected: `caddy-data`/`caddy-config` are excluded from backups and reissuable. Public ACME certificates are reissued (mind ACME rate limits); local internal-CA roots change, so re-extract/trust `caddy-data`'s `root.crt`. |
+| Caddy issues new certificates or serves an untrusted certificate after restore | Expected: `proxy-data`/`proxy-config` are excluded from backups and reissuable. Public ACME certificates are reissued (mind ACME rate limits); local internal-CA roots change, so re-extract/trust `caddy-data`'s `root.crt`. |
 | Restore/backup script fails with a Docker permission error | The operations host user lacks Docker socket access. Run as root, add the user to the `docker` group, or use `sudo`; the scripts require host Docker access. |
 | An invite link shows “Invite unavailable” | The link is malformed, was already used, was revoked, or is older than 7 days. Create a new invite from `/admin/invites` and deliver it out of band. |
 | A Member cannot see the Invites, Members, or Workspace screens | `/admin/invites`, `/admin/members`, and `/admin/workspace` (and their APIs) are Admin-only; the server rejects non-Admins with `403 forbidden` and the SPA redirects them to `/`. Promote the Membership from `/admin/members`. |

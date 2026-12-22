@@ -87,8 +87,9 @@ operator runbook is in [docs/deployment.md](docs/deployment.md).
   render in the shell it runs in: a `COMPOSE_FILE` or bind setting exported in a different shell
   later is the operator's own choice and is not checked. The scripts never show Compose's own
   output, which can quote env file text.
-- **Production container:** the Compose stack runs workerd as a non-root user with a read-only root
-  filesystem and all Linux capabilities dropped. Caddy terminates TLS.
+- **Production containers:** the Compose stack runs workerd and Caddy as two different non-root users,
+  each with a read-only root filesystem, all Linux capabilities dropped, and memory and process
+  limits. Caddy terminates TLS. Images from a registry are pinned by digest.
 - **Backups:** restores verify checksums, allowlisted file names, and a strict Compose structure
   before writing to disk. Each named volume stays with its own service, so Caddy cannot mount
   workerd's data volume, and volume and network names are left to Compose. The restore acts on the

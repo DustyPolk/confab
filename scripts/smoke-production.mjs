@@ -56,6 +56,7 @@ import { gunzipSync, zstdDecompressSync } from "node:zlib";
 import WebSocket from "ws";
 
 import { createHarnessProject, scrubComposeEnvironment } from "./lib/harness-project.mjs";
+import { hasContainerLimits, validateComposeConfig } from "./lib/compose.mjs";
 import * as ops from "./lib/ops.mjs";
 import {
   AVATAR_CACHE_CONTROL,
@@ -460,10 +461,9 @@ async function checkComposeConfiguration() {
     Array.isArray(caddy.cap_drop) && caddy.cap_drop.includes("ALL"),
     `caddy cap_drop was ${JSON.stringify(caddy.cap_drop)}`,
   );
-  assert(
-    Array.isArray(caddy.cap_add) && caddy.cap_add.includes("NET_BIND_SERVICE"),
-    `caddy cap_add was ${JSON.stringify(caddy.cap_add)}`,
-  );
+  // The rules a restore applies cover accounts, capabilities, limits, and pinned images (rule S14).
+  const validation = validateComposeConfig(config, { mode: "rendered" });
+  assert(hasContainerLimits(config) && validation.ok, `compose.yaml breaks the container rules:\n${validation.problems.join("\n")}`);
   assert(
     // Rendered output folds any env_file into environment, so this key list is the whole check.
     Object.keys(caddy.environment ?? {}).sort().join(",") === "CONFAB_ACME_EMAIL,CONFAB_DOMAIN",
@@ -538,10 +538,17 @@ async function checkContainerHardening() {
   assert(caddy.Config.Image === CADDY_IMAGE || caddy.Image.includes("caddy"), `caddy image was ${caddy.Config.Image}`);
   assert(caddy.HostConfig.ReadonlyRootfs === true, "caddy container rootfs is not read-only");
   assert(hasCapability(caddy.HostConfig.CapDrop, "ALL"), "caddy CapDrop is not ALL");
-  assert(
-    hasCapability(caddy.HostConfig.CapAdd, "NET_BIND_SERVICE"),
-    `caddy CapAdd was ${JSON.stringify(caddy.HostConfig.CapAdd)}`,
-  );
+  assert(!caddy.HostConfig.CapAdd || caddy.HostConfig.CapAdd.length === 0, `caddy CapAdd was ${JSON.stringify(caddy.HostConfig.CapAdd)}`);
+  assert(caddy.Config.User === "65533:65533", `caddy container user was ${JSON.stringify(caddy.Config.User)}`);
+  // What the kernel says of the running process, not what Docker was asked for.
+  const caddyStatus = run("docker", ["exec", caddyId, "cat", "/proc/1/status"]).stdout;
+  for (const line of [/^Uid:\t65533\t65533\t65533\t65533$/m, /^CapPrm:\t0+$/m, /^CapEff:\t0+$/m, /^CapBnd:\t0+$/m, /^NoNewPrivs:\t1$/m]) {
+    assert(line.test(caddyStatus), `caddy's process does not match ${line}:\n${caddyStatus}`);
+  }
+  for (const [name, container] of Object.entries({ workerd, caddy })) {
+    assert(container.HostConfig.Memory > 0, `${name} has no memory limit`);
+    assert(container.HostConfig.PidsLimit > 0, `${name} has no process limit`);
+  }
   const caddyBindings = caddy.HostConfig.PortBindings ?? {};
   for (const port of ["80/tcp", "443/tcp", "443/udp"]) {
     const bindings = caddyBindings[port];
@@ -587,7 +594,7 @@ async function checkContainerHardening() {
     `Workspace state ownership was ${JSON.stringify(stat.stdout.trim())}`,
   );
 
-  return `workerd uid 65532, read-only rootfs, cap_drop ALL, no host ports, only ${backendNetworkName}; caddy read-only, cap_drop ALL + NET_BIND_SERVICE, loopback 80/443; volume ${dataMount.Name} owned by 65532`;
+  return `workerd uid 65532, read-only rootfs, cap_drop ALL, no host ports, only ${backendNetworkName}; caddy read-only, uid 65533 with no capabilities, both with memory and process limits, loopback 80/443; volume ${dataMount.Name} owned by 65532`;
 }
 
 async function checkTlsAndIngress(ca) {

@@ -41,10 +41,10 @@ describe("the pinned workerd version", () => {
     const { workerd } = (JSON.parse(read("package.json")) as { devDependencies: { workerd: string } }).devDependencies;
     const dockerfile = read("docker/production.Dockerfile");
 
-    expect(/^FROM cloudflare\/workerd:(\S+)/m.exec(dockerfile)?.[1]).toBe(workerd);
+    expect(/^FROM cloudflare\/workerd:([^@\s]+)/m.exec(dockerfile)?.[1]).toBe(workerd);
     expect(/org\.confab\.workerd-version="([^"]+)"/.exec(dockerfile)?.[1]).toBe(workerd);
     expect(PINNED_IMAGES.workerdVersion).toBe(workerd);
-    expect(PINNED_IMAGES.workerd).toBe(`cloudflare/workerd:${workerd}`);
+    expect(PINNED_IMAGES.workerd.split("@")[0]).toBe(`cloudflare/workerd:${workerd}`);
   });
 });
 

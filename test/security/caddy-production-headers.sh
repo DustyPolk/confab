@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs docker/Caddyfile (caddy:2.11.9, internal CA) in front of a local workerd
+# Runs docker/Caddyfile (the pinned Caddy image, internal CA) in front of a local workerd
 # and prints the security headers the production path actually sends.
 # Usage: pnpm build && test/security/caddy-production-headers.sh
 # Needs podman or docker that can use host networking.
@@ -9,6 +9,7 @@ root="$(cd "$(dirname "$0")/../.." && pwd)"
 work="$(mktemp -d)"
 engine="$(command -v podman || command -v docker)"
 port=18787
+image="$(sed -n 's/^    image: \(caddy:.*\)$/\1/p' "$root/compose.yaml")"
 name="tc-caddy-headers-$$"
 
 cleanup() {
@@ -29,7 +30,7 @@ sed -e "s/workerd:8787/127.0.0.1:$port/" \
   "$root/docker/Caddyfile" >"$work/Caddyfile"
 "$engine" run -d --rm --name "$name" --network host \
   -e CONFAB_DOMAIN=localhost -e CONFAB_ACME_EMAIL=ops@example.test \
-  -v "$work/Caddyfile:/etc/caddy/Caddyfile:ro,Z" docker.io/library/caddy:2.11.9 >/dev/null
+  -v "$work/Caddyfile:/etc/caddy/Caddyfile:ro,Z" "docker.io/library/$image" >/dev/null
 
 for _ in $(seq 1 50); do
   curl -sk -o /dev/null https://localhost:18443/api/health && break
