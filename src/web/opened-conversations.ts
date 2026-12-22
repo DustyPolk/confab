@@ -1,6 +1,7 @@
 /**
  * The Conversations opened in this tab, kept in memory so that going back to one
- * shows it at once. This is the only owner of that memory.
+ * shows it at once. This is the only owner of that memory. It starts with those from
+ * the Device copy, and hands each one over to be saved there when it changes.
  *
  * A Conversation that is not on screen keeps receiving realtime events but
  * requests nothing. What it may have missed is fetched when the Member goes back.
@@ -9,12 +10,18 @@
 import type { ConversationPin, MemberDirectoryEntry, MessageAuthor } from "../shared/api";
 import { createChannelMembersStore, type ChannelMembersStore } from "./channel-members";
 import { createConversationPinsStore, type ConversationPinsStore } from "./conversation-pins";
-import { createConversationSyncEngine, type ConversationSyncEngine } from "./conversation-sync";
+import {
+  createConversationSyncEngine,
+  type ConversationSyncEngine,
+} from "./conversation-sync";
 import { createLiveResource, type AccessEndHandlers, type LiveResourceStore } from "./live-resource";
+import { MAX_KEPT_CONVERSATIONS, MAX_KEPT_MESSAGES, type SavedConversation } from "./saved-copy";
 import type { WebTransportPort } from "./transport";
 
 /** How many Conversations are kept: as many as the Device copy may hold. */
-export const MAX_OPENED_CONVERSATIONS = 30;
+export const MAX_OPENED_CONVERSATIONS = MAX_KEPT_CONVERSATIONS;
+/** How long changes wait to be saved, so that a busy Conversation is not saved all the time. */
+const SAVE_DELAY_MS = 500;
 
 /** The first Message on screen, and how far its top is below the top of the list. */
 export interface ReadingPlace {
@@ -41,6 +48,10 @@ export interface OpenedConversations {
   /** The kept Conversation, or a new empty one. Counts as opening it. */
   get(conversationId: string): OpenedConversation;
   has(conversationId: string): boolean;
+  /** Adds Conversations from the Device copy, the one opened last first, behind those opened here. */
+  restore(saved: readonly SavedConversation[]): void;
+  /** Saves now what still waits to be saved. */
+  save(): void;
   /** Forgets one Conversation. */
   drop(conversationId: string): void;
   /** Forgets every Conversation that is not in the Member's list any more. */
@@ -54,9 +65,19 @@ export interface OpenedConversationsOptions extends AccessEndHandlers {
   fetchPins: (conversationId: string, signal: AbortSignal) => Promise<readonly ConversationPin[]>;
   fetchMembers: (signal: AbortSignal) => Promise<readonly MemberDirectoryEntry[]>;
   limit?: number;
+  /** The acting Member, for the Conversations that are restored. */
+  currentUser?: MessageAuthor;
+  /** Where the Conversations are saved; nothing is saved without it. */
+  onSave?: (conversation: SavedConversation) => void;
+  /** The Member lost access to a Conversation that may have been saved. */
+  onDropped?: (conversationId: string) => void;
 }
 
 interface Entry extends OpenedConversation {
+  openedAt: number;
+  save(): void;
+  /** Starts following events with what was saved, without requesting anything. */
+  follow(currentUser: MessageAuthor): void;
   dispose(): void;
 }
 
@@ -90,6 +111,7 @@ export function createOpenedConversations(options: OpenedConversationsOptions): 
   }
 
   function drop(conversationId: string): void {
+    options.onDropped?.(conversationId);
     const entry = entries.get(conversationId);
     if (entry !== undefined) {
       dropped.add(entry);
@@ -99,11 +121,7 @@ export function createOpenedConversations(options: OpenedConversationsOptions): 
 
   function add(conversationId: string, entry: Entry): void {
     entries.set(conversationId, entry);
-    unsubscribe ??= transport.realtime.subscribe((event) => {
-      if (event.type === "conversation.updated" && event.payload.removed) {
-        drop(event.payload.conversationId);
-      }
-    });
+    followEvents();
     for (const oldest of entries.keys()) {
       if (entries.size <= limit) {
         break;
@@ -112,9 +130,50 @@ export function createOpenedConversations(options: OpenedConversationsOptions): 
     }
   }
 
-  function create(conversationId: string): Entry {
+  function followEvents(): void {
+    unsubscribe ??= transport.realtime.subscribe((event) => {
+      if (event.type === "conversation.updated" && event.payload.removed) {
+        drop(event.payload.conversationId);
+      }
+    });
+  }
+
+  function create(conversationId: string, saved: SavedConversation | null = null): Entry {
     let engine: ConversationSyncEngine | null = null;
-    const members = createChannelMembersStore({ transport, channelId: conversationId });
+    let saveTimer: ReturnType<typeof setTimeout> | null = null;
+    const members = createChannelMembersStore({
+      transport,
+      channelId: conversationId,
+      saved: saved?.members,
+    });
+    const saveSoon = (): void => {
+      if (options.onSave !== undefined) {
+        saveTimer ??= setTimeout(save, SAVE_DELAY_MS);
+      }
+    };
+    function cancelSave(): boolean {
+      if (saveTimer === null) {
+        return false;
+      }
+      clearTimeout(saveTimer);
+      saveTimer = null;
+      return true;
+    }
+    function save(): void {
+      if (!cancelSave()) {
+        return;
+      }
+      const newest = engine?.getNewest(MAX_KEPT_MESSAGES) ?? null;
+      if (newest !== null) {
+        options.onSave?.({
+          ...newest,
+          id: conversationId,
+          members: members.getSnapshot().members,
+          openedAt: entry.openedAt,
+        });
+      }
+    }
+    members.subscribe(saveSoon);
     members.setHandlers({ onSignedOut, onAccessLost });
     const pins = createConversationPinsStore({
       realtime: transport.realtime,
@@ -125,17 +184,22 @@ export function createOpenedConversations(options: OpenedConversationsOptions): 
     });
     const entry: Entry = {
       place: null,
+      openedAt: saved?.openedAt ?? Date.now(),
       members,
       pins,
       timeline(currentUser, anchorSequence = null) {
-        engine ??= createConversationSyncEngine({
-          target: { kind: "conversation", conversationId },
-          currentUser,
-          transport,
-          callbacks: { onSignedOut, onAccessLost },
-          initialAnchorSequence: anchorSequence,
-          deferConnect: true,
-        });
+        if (engine === null) {
+          engine = createConversationSyncEngine({
+            target: { kind: "conversation", conversationId },
+            currentUser,
+            transport,
+            callbacks: { onSignedOut, onAccessLost },
+            saved,
+            initialAnchorSequence: anchorSequence,
+            deferConnect: true,
+          });
+          engine.subscribe(saveSoon);
+        }
         return engine;
       },
       showTimeline(anchorSequence) {
@@ -146,7 +210,8 @@ export function createOpenedConversations(options: OpenedConversationsOptions): 
         if (!entries.has(conversationId)) {
           add(conversationId, entry);
         }
-        engine?.resume({ anchorSequence, placeSequence: entry.place?.sequence ?? null });
+        engine?.resume({ anchorSequence, placeSequence: () => entry.place?.sequence ?? null });
+        saveSoon();
       },
       leaveTimeline() {
         if (engine?.getSnapshot().timeline.hasNewer === true) {
@@ -155,7 +220,16 @@ export function createOpenedConversations(options: OpenedConversationsOptions): 
         }
         engine?.pause(entry.place?.sequence ?? null);
       },
+      save,
+      follow(currentUser) {
+        const followed = entry.timeline(currentUser);
+        followed.connect();
+        followed.pause(null);
+        // Nothing has changed yet.
+        cancelSave();
+      },
       dispose() {
+        cancelSave();
         engine?.dispose();
         members.dispose();
         pins.dispose();
@@ -169,6 +243,7 @@ export function createOpenedConversations(options: OpenedConversationsOptions): 
     get(conversationId) {
       const kept = entries.get(conversationId);
       if (kept !== undefined) {
+        kept.openedAt = Date.now();
         entries.delete(conversationId);
         entries.set(conversationId, kept);
         return kept;
@@ -178,6 +253,33 @@ export function createOpenedConversations(options: OpenedConversationsOptions): 
       return entry;
     },
     has: (conversationId) => entries.has(conversationId),
+    restore(saved) {
+      const { currentUser } = options;
+      if (currentUser === undefined) {
+        return;
+      }
+      const opened = [...entries];
+      entries.clear();
+      const free = saved
+        .filter(({ id }) => !opened.some(([openedId]) => openedId === id))
+        .slice(0, Math.max(0, limit - opened.length));
+      for (const conversation of free.reverse()) {
+        const entry = create(conversation.id, conversation);
+        entries.set(conversation.id, entry);
+        entry.follow(currentUser);
+      }
+      for (const [conversationId, entry] of opened) {
+        entries.set(conversationId, entry);
+      }
+      if (entries.size > 0) {
+        followEvents();
+      }
+    },
+    save() {
+      for (const entry of entries.values()) {
+        entry.save();
+      }
+    },
     drop,
     keepOnly(conversationIds) {
       for (const conversationId of [...entries.keys()]) {

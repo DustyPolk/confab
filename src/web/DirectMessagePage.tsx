@@ -6,6 +6,7 @@ import type {
   ConversationSummary,
   NotificationPreferenceLevel,
 } from "../shared/api";
+import { LoadingNote, useConnection } from "./connection";
 import { ConversationPinsPanel } from "./ConversationPinsPanel";
 import { ConversationTimeline } from "./ConversationTimeline";
 import { PinIcon } from "./Icons";
@@ -69,6 +70,7 @@ export function DirectMessagePage({
   onNavigate,
   onSignedOut,
 }: DirectMessagePageProps): React.JSX.Element {
+  const { serverReached } = useConnection();
   const { resolveUser } = useUserIdentity();
   const presence = usePresence();
   const [pinsOpen, setPinsOpen] = useState(false);
@@ -137,7 +139,7 @@ export function DirectMessagePage({
               </p>
             </div>
           </div>
-          <div className="conversation-header-actions">
+          <div className="conversation-header-actions" inert={!serverReached}>
             <NotificationPreferencePicker
               conversationId={conversationId}
               level={conversation.notificationPreference}
@@ -210,9 +212,7 @@ export function DirectMessagePage({
       return (
         <div className="channel-view dm-view">
           <div className="conversation-empty">
-            <p className="muted" role="status">
-              Loading direct message…
-            </p>
+            <LoadingNote>Loading direct message…</LoadingNote>
           </div>
         </div>
       );

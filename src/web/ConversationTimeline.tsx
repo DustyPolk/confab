@@ -19,6 +19,7 @@ import type {
 import { useAppMenuActions } from "./context-menu/app-actions";
 import { findSentMessage, resolveMessageRegionMenu } from "./context-menu/message-region";
 import { useContextMenuTargets } from "./context-menu/use-context-menu-targets";
+import { LoadingNote, useConnection } from "./connection";
 import type { ConversationSyncTarget } from "./conversation-sync";
 import { useMentionCandidates } from "./MentionAutocomplete";
 import { groupTimelineEntries } from "./message-grouping";
@@ -33,6 +34,7 @@ import {
   useMessageComposer,
 } from "./MessageStream";
 import { ThreadPanel } from "./ThreadPanel";
+import type { ReadingPlace } from "./opened-conversations";
 import { findPlace, scrollToPlace } from "./reading-place";
 import type { LocalEntry } from "./timeline-state";
 import { useReadMarker } from "./use-read-marker";
@@ -139,8 +141,9 @@ export function ConversationTimeline({
   const scrolledTargetKeyRef = useRef<string | null>(null);
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const prevConversationIdRef = useRef<string | null>(null);
+  /** What was on screen just before the Messages changed, when not at the bottom. */
+  const placeBeforeUpdateRef = useRef<ReadingPlace | null>(null);
   const prevLastKeyRef = useRef<string | null>(null);
-  const prevFirstSequenceRef = useRef<number | null>(null);
 
   useEffect(() => {
     return () => {
@@ -256,11 +259,6 @@ export function ConversationTimeline({
     return last.kind === "sent" ? last.message.id : `local:${last.clientMessageId}`;
   }, [timeline.entries]);
 
-  const firstSequence = useMemo(() => {
-    const first = timeline.entries.find((entry) => entry.kind === "sent");
-    return first?.kind === "sent" ? first.message.sequence : null;
-  }, [timeline.entries]);
-
   // Scroll to and briefly highlight the targeted root Message when jumping via `?message=<seq>`.
   useEffect(() => {
     if (
@@ -313,12 +311,26 @@ export function ConversationTimeline({
     [conversationId],
   );
 
+  // Measured while the list still shows the Messages from before the update.
+  useEffect(
+    () =>
+      engine.subscribe(() => {
+        const container = scrollRef.current;
+        placeBeforeUpdateRef.current =
+          container === null || pinnedToBottomRef.current ? null : findPlace(container);
+      }),
+    [engine],
+  );
+
   // Before the first frame: go back to the reading place, or to the bottom on the
   // initial load of a Conversation (when not anchored). Also to the bottom after
   // clicking "Jump to latest", and when new messages arrive while near the
-  // bottom; never yank scroll when viewing history or an anchored window.
+  // bottom; never yank scroll when viewing history or an anchored window: what the
+  // Member reads stays where it is when Messages above it come, go, or change.
   useLayoutEffect(() => {
     const container = scrollRef.current;
+    const placeBeforeUpdate = placeBeforeUpdateRef.current;
+    placeBeforeUpdateRef.current = null;
     if (container === null || timeline.loading) {
       return;
     }
@@ -326,8 +338,6 @@ export function ConversationTimeline({
     const newestChanged = prevLastKeyRef.current !== lastEntryKey;
     prevConversationIdRef.current = conversationId;
     prevLastKeyRef.current = lastEntryKey;
-    const previousFirst = prevFirstSequenceRef.current;
-    prevFirstSequenceRef.current = firstSequence;
 
     if (scrollToBottomOnLoadRef.current && !timeline.hasNewer) {
       scrollToBottomOnLoadRef.current = false;
@@ -336,15 +346,21 @@ export function ConversationTimeline({
       return;
     }
 
+    if (!conversationChanged && placeBeforeUpdate !== null) {
+      if (!scrollToPlace(container, placeBeforeUpdate) && !timeline.hasNewer) {
+        // Catching up let go of it.
+        container.scrollTop = container.scrollHeight;
+        pinnedToBottomRef.current = true;
+      }
+      return;
+    }
+
     if (timeline.hasNewer || targetMessageSequence !== null) {
       return;
     }
 
-    // Catching up can let go of older Messages above the reading place, which moves the rest.
-    const olderLetGo =
-      previousFirst !== null && firstSequence !== null && firstSequence > previousFirst;
     const place = conversation?.place ?? null;
-    if (place !== null && (conversationChanged || olderLetGo)) {
+    if (conversationChanged && place !== null) {
       if (scrollToPlace(container, place)) {
         pinnedToBottomRef.current = false;
         return;
@@ -359,9 +375,9 @@ export function ConversationTimeline({
   }, [
     conversation,
     conversationId,
-    firstSequence,
     lastEntryKey,
     targetMessageSequence,
+    timeline.entries,
     timeline.hasNewer,
     timeline.loading,
   ]);
@@ -427,8 +443,9 @@ export function ConversationTimeline({
   }, [onThreadRouteChange]);
 
   const appActions = useAppMenuActions();
+  const { serverReached } = useConnection();
   const messageMenuTargets = useContextMenuTargets((target) =>
-    resolveMessageRegionMenu(target, {
+    !serverReached ? null : resolveMessageRegionMenu(target, {
       viewerId: userId,
       canModeratePublicChannel,
       wired: {
@@ -471,9 +488,7 @@ export function ConversationTimeline({
               </button>
             </div>
           ) : timeline.loading ? (
-            <p className="muted timeline-loading" role="status">
-              Loading messages…
-            </p>
+            <LoadingNote className="timeline-loading">Loading messages…</LoadingNote>
           ) : (
             <>
               <MessageStreamOlderPagination
@@ -546,6 +561,7 @@ export function ConversationTimeline({
         {timeline.hasNewer ? (
           <div
             className="jump-to-latest-bar"
+            inert={!serverReached}
             data-testid="jump-to-latest-bar"
             role="status"
           >

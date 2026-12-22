@@ -58,10 +58,12 @@ function sameMembers(
 export function createChannelMembersStore(options: {
   transport: WebTransportPort;
   channelId: string;
+  /** The list to show until the first load succeeds. */
+  saved?: readonly MemberDirectoryEntry[] | null;
 }): ChannelMembersStore {
   const { transport, channelId } = options;
   const listeners = new Set<() => void>();
-  let snapshot: ChannelMembersSnapshot = { members: null, error: null };
+  let snapshot: ChannelMembersSnapshot = { members: options.saved ?? null, error: null };
   let handlers: AccessEndHandlers | null = null;
   let unsubscribe: (() => void) | null = null;
   let loading: AbortController | null = null;

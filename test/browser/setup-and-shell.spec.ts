@@ -193,6 +193,8 @@ test("renders the setup page and authenticated shell without horizontal overflow
     await page.getByRole("button", { name: "Create Workspace" }).click();
 
     await expect(page).toHaveURL(`${app.baseUrl}/`);
+    // The address changes before the answer that opens Confab arrives.
+    await expect(page.locator(".shell")).toBeVisible();
     await openPhoneHome(page);
     await expect(page.getByRole("heading", { level: 1, name: workspaceName })).toBeVisible();
     await expect(page.getByRole("navigation", { name: "Channels" }).getByRole("link", { name: "#general" })).toBeVisible();

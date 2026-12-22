@@ -1,3 +1,4 @@
+import { useConnection } from "./connection";
 import {
   channelNotesPath,
   channelProjectsPath,
@@ -20,6 +21,7 @@ export function ChannelTabs({
   active,
   onNavigate,
 }: ChannelTabsProps): React.JSX.Element {
+  const { serverReached } = useConnection();
   const tabs = [
     { key: "messages", label: "Messages", path: messagesPath },
     { key: "notes", label: "Notes", path: channelNotesPath(slug) },
@@ -32,6 +34,7 @@ export function ChannelTabs({
         <a
           key={tab.key}
           className="channel-tab"
+          inert={!serverReached && tab.key !== "messages"}
           href={tab.path}
           aria-current={tab.key === active ? "page" : undefined}
           onClick={(event) => handleSpaLinkClick(event, tab.path, onNavigate)}

@@ -5,7 +5,7 @@
 import type { OpenedConfab, OpeningResponse } from "../shared/api";
 import { formatSequenceCursor } from "../shared/messages";
 import { isConversationRoute, parseAppRoute } from "../shared/routes";
-import { requestJson } from "./api";
+import { requestJsonNow } from "./api";
 import { dropOpeningAnswers, keepOpeningAnswer } from "./opening-answers";
 
 /** An address in Confab: its path and query string. */
@@ -23,7 +23,7 @@ export function requestOpening(
   const query = isConversationRoute(parseAppRoute(pathname, search))
     ? `?${new URLSearchParams({ at: `${pathname}${search}` }).toString()}`
     : "";
-  return requestJson<OpeningResponse>(`/api/opening${query}`, { method: "GET", signal });
+  return requestJsonNow<OpeningResponse>(`/api/opening${query}`, { method: "GET", signal });
 }
 
 /**
@@ -33,6 +33,7 @@ export function requestOpening(
 export function applyOpening({ pathname, search }: OpeningAddress, opened: OpenedConfab): void {
   dropOpeningAnswers();
   keepOpeningAnswer("/api/conversations", opened.conversations);
+  keepOpeningAnswer("/api/auth/me/admin-reset", { reset: opened.session.adminReset ?? null });
   if (opened.channels !== null) {
     keepOpeningAnswer("/api/channels", opened.channels);
   }

@@ -7,6 +7,7 @@ import {
 } from "../shared/validation";
 import { ApiRequestError, signIn } from "./api";
 import { FORGOT_PASSWORD_PATH, handleSpaLinkClick } from "./router";
+import { withSignOutOnHold } from "./sign-out";
 
 interface SignInPageProps {
   onAuthenticated: () => void;
@@ -45,6 +46,7 @@ export function SignInPage({
   const [fieldErrors, setFieldErrors] = useState<SignInFieldErrors>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [keepsNothing, setKeepsNothing] = useState(false);
   const formRef = useRef<HTMLFormElement>(null);
 
   useEffect(() => {
@@ -92,7 +94,9 @@ export function SignInPage({
     setFieldErrors({});
     setFormError(null);
     try {
-      await signIn(validation.values);
+      await withSignOutOnHold(() =>
+        signIn(validation.values, { keepsDeviceCopy: !keepsNothing }),
+      );
       onAuthenticated();
     } catch (error) {
       if (error instanceof ApiRequestError) {
@@ -203,6 +207,23 @@ export function SignInPage({
                 {fieldErrors.password}
               </p>
             ) : null}
+          </div>
+
+          <div className="field">
+            <label className="checkbox-field">
+              <input
+                type="checkbox"
+                name="keepsNothing"
+                checked={keepsNothing}
+                onChange={(event) => setKeepsNothing(event.target.checked)}
+                disabled={submitting}
+                aria-describedby="signin-keeps-nothing-hint"
+              />
+              <span>Don&apos;t keep Messages on this device</span>
+            </label>
+            <p className="field-hint" id="signin-keeps-nothing-hint">
+              Choose this on a shared computer. Confab then opens more slowly.
+            </p>
           </div>
 
           <button className="button button--primary button--block" type="submit" disabled={submitting}>

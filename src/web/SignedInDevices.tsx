@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { SignedInDevice } from "../shared/api";
-import { ApiRequestError, endSession, fetchSignedInDevices, signOut } from "./api";
+import { ApiRequestError, endSession, fetchSignedInDevices } from "./api";
+import { signOutOfDevice } from "./sign-out";
 
 function deviceName({ browser, system }: SignedInDevice): string {
   if (browser !== null && system !== null) {
@@ -65,7 +66,7 @@ export function SignedInDevices({ onSignedOut }: { onSignedOut: () => void }): R
     setNotice(null);
     try {
       if (device.current) {
-        await signOut();
+        await signOutOfDevice();
         onSignedOut();
         return;
       }

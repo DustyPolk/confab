@@ -803,3 +803,8 @@
   color: var(--text-muted);
   font-size: var(--text-xs);
 }
+
+/* Shown but not offered: it needs the server, which can't be reached. */
+.shell [inert] {
+  opacity: 0.5;
+}
