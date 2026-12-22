@@ -4,16 +4,16 @@
 
 **Blocked by:** 07 (Pins use the shared live loading)
 
-**Status:** ready-for-agent
+**Status:** done
 
 **Spec:** `.scratch/architecture-deepening/spec.md`, user stories 35, 36, 37
 
 **Pull request:** 3 (Live loading)
 
-- [ ] Neither place has its own loading or reconnect handling for its member list.
-- [ ] Text typed and a Member selected in the picker survive a refresh.
-- [ ] A failed first load shows an error with a Retry button. A failed background refresh keeps the last list.
-- [ ] An Admin who loses the Admin role on the Admin Members page has their session refreshed as today.
-- [ ] A picker that is given its list from outside still works without fetching.
-- [ ] The Mentions page is unchanged.
-- [ ] The phone tests pass in Safari's engine.
+- [x] Neither place has its own loading or reconnect handling for its member list.
+- [x] Text typed and a Member selected in the picker survive a refresh.
+- [x] A failed first load shows an error with a Retry button. A failed background refresh keeps the last list.
+- [x] An Admin who loses the Admin role on the Admin Members page has their session refreshed as today.
+- [x] A picker that is given its list from outside still works without fetching.
+- [x] The Mentions page is unchanged.
+- [x] The phone tests pass in Safari's engine.
