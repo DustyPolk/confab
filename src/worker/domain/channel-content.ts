@@ -104,7 +104,7 @@ export type Opened<Item> = OpenItem<Item> | AccessFailure;
 export function admitToChannel(
   sql: DomainSqlStorage,
   { writeBucket }: Pick<ContentAccess<never>, "writeBucket">,
-  input: ListContentInput,
+  input: ChannelRefInput,
   rateLimit: RateLimitConfig,
   nowMs: number,
 ): ChannelAccess | RateLimited {
@@ -184,7 +184,7 @@ export interface ContentKind<Item extends ContentItem> extends ContentAccess<Ite
   deleteInside(sql: DomainSqlStorage, id: string): void;
 }
 
-export interface ListContentInput {
+export interface ChannelRefInput {
   actingUserId: string;
   conversationId: string;
 }
@@ -212,7 +212,7 @@ export type DeleteContentResult<Item> = WriteContentResult<Item> | { status: "no
 export function listContent<Item extends ContentItem>(
   sql: DomainSqlStorage,
   kind: ContentKind<Item>,
-  input: ListContentInput,
+  input: ChannelRefInput,
 ): ListContentResult<Item> {
   const access = checkChannelAccess(sql, input.conversationId, input.actingUserId);
   return access.status === "allowed"

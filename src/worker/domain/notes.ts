@@ -22,10 +22,10 @@ import {
   renameContent,
   toPerson,
   type AccessFailure,
+  type ChannelRefInput,
   type ContentKind,
   type CreateContentResult,
   type DeleteContentResult,
-  type ListContentInput,
   type ListContentResult,
   type WriteContentResult,
 } from "./channel-content";
@@ -170,7 +170,7 @@ function readUpdates(sql: DomainSqlStorage, noteId: string, since: number): Uint
     .map((row) => new Uint8Array(row.data));
 }
 
-export type ListNotesInput = ListContentInput;
+export type ListNotesInput = ChannelRefInput;
 export type ListNotesResult = ListContentResult<Note>;
 
 export function listNotes(sql: DomainSqlStorage, input: ListNotesInput): ListNotesResult {
