@@ -30,7 +30,7 @@ import { useUserIdentity } from "./user-identity";
 import { UserAvatar } from "./UserAvatar";
 import { isTouchPrimary } from "./touch";
 
-type ProfileTab = "profile" | "password" | "notifications";
+export type ProfileTab = "profile" | "password" | "notifications";
 
 const PROFILE_TABS: readonly ProfileTab[] = ["profile", "password", "notifications"];
 
@@ -52,6 +52,8 @@ function permissionStatusLabel(permission: BrowserNotificationPermission): strin
 }
 
 interface ProfileDialogProps {
+  /** The tab shown first. */
+  initialTab: ProfileTab;
   session: AuthSessionResponse;
   alertController: BrowserAlertController;
   pushStore: PushStore;
@@ -68,6 +70,7 @@ interface ProfileDialogProps {
  * - Password: clean current/new password form.
  */
 export function ProfileDialog({
+  initialTab,
   session,
   alertController,
   pushStore,
@@ -87,7 +90,7 @@ export function ProfileDialog({
   );
   const [requestingPermission, setRequestingPermission] = useState(false);
 
-  const [activeTab, setActiveTab] = useState<ProfileTab>("profile");
+  const [activeTab, setActiveTab] = useState<ProfileTab>(initialTab);
 
   const [displayName, setDisplayName] = useState(user.displayName);
   const [nameFieldErrors, setNameFieldErrors] = useState<ProfileUpdateFieldErrors>({});
@@ -140,6 +143,12 @@ export function ProfileDialog({
       document.removeEventListener("keydown", onKeyDown);
     };
   }, [avatarBusy, onClose, pendingCropFile]);
+
+  useEffect(() => {
+    if (initialTab === "notifications") {
+      notificationsTabRef.current?.focus();
+    }
+  }, [initialTab]);
 
   const handleSwitchTab = useCallback((tab: ProfileTab): void => {
     setActiveTab(tab);

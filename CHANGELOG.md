@@ -9,6 +9,11 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 
 ## [Unreleased]
 
+### Added
+
+- The Account menu (**You** on a phone) has a **Notifications** item, which opens the push and other
+  alert settings directly.
+
 ### Fixed
 
 - Switching between a Channel's Notes, Projects, and Whiteboards no longer flashes "Loading…". The
