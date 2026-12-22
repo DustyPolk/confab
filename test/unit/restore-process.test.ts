@@ -1531,6 +1531,65 @@ describe("Compose output that can quote the env file", () => {
   });
 });
 
+describe("a command run in a session of its own", () => {
+  /** Runs `body` in a process whose commands get their own session, and returns what it printed as JSON. */
+  function inOwnSession(body: string) {
+    const code = `import * as ops from ${JSON.stringify(path.join(REPO_ROOT, "scripts", "lib", "ops.mjs"))};
+ops.runChildrenInOwnSession();
+const failure = (...args) => { try { ops.run(...args); return null; } catch (error) { return error.message; } };
+console.log(JSON.stringify((() => { ${body} })()));`;
+    const result = spawnSync(process.execPath, ["--input-type=module", "-e", code], { encoding: "utf8" });
+    expect(result.stderr).toBe("");
+    return JSON.parse(result.stdout);
+  }
+
+  it("gets its arguments and input as given, and its output and exit status come back", () => {
+    const result = inOwnSession(`return ops.run("node", ["-e", "process.stdin.pipe(process.stdout); console.error(JSON.stringify(process.argv.slice(1))); process.exitCode = 7", "a b", "$HOME", "", "'\\n*"], { input: "in", allowFailure: true });`);
+    expect(result).toMatchObject({ status: 7, stdout: "in" });
+    expect(JSON.parse(result.stderr)).toEqual(["a b", "$HOME", "", "'\n*"]);
+  });
+
+  it("still fails, by its own name, when it times out or does not exist", () => {
+    expect(inOwnSession(`return failure("sleep", ["30"], { timeoutMs: 200 });`)).toMatch(/^Command failed .*: sleep 30\nspawn error: spawnSync sleep ETIMEDOUT/);
+    expect(inOwnSession(`return failure("sh", ["-c", "trap '' TERM; sleep 30 & wait; wait"], { timeoutMs: 200, killSignal: "SIGKILL" });`)).toMatch(/ETIMEDOUT/);
+    expect(inOwnSession(`return failure("confab-no-such-command", ["x"]);`)).toMatch(/^Command failed .*: confab-no-such-command x\n[\s\S]*(ENOENT|not found)/);
+  });
+
+  /** Puts the shell script `first` in place of the first child, and counts the children in `starts`. */
+  const firstChild = (first: string) => `
+const childProcess = process.getBuiltinModule("node:child_process");
+const real = childProcess.spawnSync;
+const starts = [];
+childProcess.spawnSync = (file, args, options) => {
+  const result = starts.length === 0 ? real("/bin/sh", ["-c", ${JSON.stringify(first)}], options) : real(file, args, options);
+  starts.push([result.signal, result.error?.code ?? null, result.output[3]]);
+  return result;
+};
+process.getBuiltinModule("node:module").syncBuiltinESMExports();
+// More than a pipe holds, so node is still writing it when the child ends.
+const input = "x".repeat(4 * 1024 * 1024);
+`;
+
+  it.each(["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"])("starts again, with all its input, when a %s ends it before it runs while its input is being written", (signal) => {
+    const result = inOwnSession(`${firstChild(`kill -${signal.slice(3)} $$`)}
+const { status, stdout } = ops.run("wc", ["-c"], { input });
+return { status, bytes: Number(stdout), starts };`);
+    expect(result.starts).toEqual([[signal, "EPIPE", ""], [null, null, "s"]]);
+    expect(result).toMatchObject({ status: 0, bytes: 4 * 1024 * 1024 });
+  });
+
+  it.each([
+    ["had started when the signal came", "printf s >&3; kill -INT $$", ["SIGINT", "EPIPE", "s"]],
+    ["was ended by a signal that no terminal sends", "kill -KILL $$", ["SIGKILL", "EPIPE", ""]],
+    ["timed out before it ran", "sleep 30", ["SIGTERM", "ETIMEDOUT", ""]],
+  ])("is never started again with input when it %s", (_case, first, start) => {
+    const result = inOwnSession(`${firstChild(first)}
+return { message: failure("wc", ["-c"], { input, timeoutMs: 1000 }), starts };`);
+    expect(result.starts).toEqual([start]);
+    expect(result.message).toContain(`spawnSync wc ${start[1]}`);
+  });
+});
+
 describe("a restore over a running stack whose env file the scripts refuse", () => {
   const REFUSED_LINE = "COMPOSE_PROFILES=debug\n";
   const LIVE_ENV = "APP_URL=https://chat.example.test\nCONFAB_DOMAIN=chat.example.test\nCONFAB_ACME_EMAIL=ops@example.test\n";
@@ -1546,7 +1605,7 @@ describe("a restore over a running stack whose env file the scripts refuse", () 
    */
   function installStackDocker(
     fixture: ReturnType<typeof buildSnapshotFixture>,
-    { helperFails, editEnvOnInspect, fresh = false, caddyStaysDown = false, caddyBefore = false, safetyCopy = false, helperSleepMs = 0, helperStillRunning = false, swapRefuses = false, rollbackFails = false, freeBlocks = 1_000_000, restoreState, startFails = 0, phase, phaseMtime = 0, startedAt = "2026-01-01T00:00:00.000000000Z", running, lockOnSwap = null, upSucceeds = false }: { helperFails: boolean; editEnvOnInspect: boolean; fresh?: boolean; caddyStaysDown?: boolean; caddyBefore?: boolean; safetyCopy?: boolean; helperSleepMs?: number; helperStillRunning?: boolean; swapRefuses?: boolean; rollbackFails?: boolean; freeBlocks?: number; restoreState?: string; startFails?: number; phase?: string; phaseMtime?: number; startedAt?: string; running?: boolean; lockOnSwap?: string | null; upSucceeds?: boolean },
+    { helperFails, editEnvOnInspect, fresh = false, caddyStaysDown = false, caddyBefore = false, safetyCopy = false, helperSleepMs = 0, helperStillRunning = false, swapRefuses = false, rollbackFails = false, freeBlocks = 1_000_000, restoreState, startFails = 0, phase, phaseMtime = 0, startedAt = "2026-01-01T00:00:00.000000000Z", running, lockOnSwap = null, upSucceeds = false, swapEndedBy = null }: { helperFails: boolean; editEnvOnInspect: boolean; fresh?: boolean; caddyStaysDown?: boolean; caddyBefore?: boolean; safetyCopy?: boolean; helperSleepMs?: number; helperStillRunning?: boolean; swapRefuses?: boolean; rollbackFails?: boolean; freeBlocks?: number; restoreState?: string; startFails?: number; phase?: string; phaseMtime?: number; startedAt?: string; running?: boolean; lockOnSwap?: string | null; upSucceeds?: boolean; swapEndedBy?: string | null },
   ) {
     const binDir = path.join(fixture.root, "stack-bin");
     fs.mkdirSync(binDir, { recursive: true });
@@ -1621,6 +1680,10 @@ if (args[0] === "run") {
   const script = args[args.length - 1];
   if (script.includes("restore-data-ok")) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${JSON.stringify(helperSleepMs)});
   if (script.includes("restore-data-ok") && ${JSON.stringify(lockOnSwap)} !== null) fs.chmodSync(${JSON.stringify(lockOnSwap)}, 0o555);
+  if (script.includes("restore-data-ok") && ${JSON.stringify(swapEndedBy)} !== null) {
+    process.kill(process.pid, ${JSON.stringify(swapEndedBy)});
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5_000);
+  }
   if (script.includes("restore-data-ok") && ${JSON.stringify(swapRefuses)}) out("restore-data-refused-safety-copy swapped\\n", 3);
   if (script.includes("restore-data-ok")) { st.swapped = true; if (st.restoreState !== undefined && !${JSON.stringify(helperFails)}) st.restoreState = "swapped"; save(); }
   if (script.includes("restore-data-ok")) out(${JSON.stringify(helperFails)} ? "" : "restore-data-ok\\n", ${JSON.stringify(helperFails)} ? 1 : 0);
@@ -1715,6 +1778,72 @@ process.exit(1);
     await ops.poll(() => (output.includes("stop requested: finishing the current step") ? true : undefined), "the notice", 5_000, 20);
     expect(Date.now() - sent).toBeLessThan(1_500);
     await exited;
+  });
+
+  /** Runs a restore in a process group of its own, with `preload` (an ES module's text) loaded before the script. */
+  async function runRestoreInOwnGroup(fixture: ReturnType<typeof stackFixture>, dockerPath: string, preload = "") {
+    const preloadFile = path.join(fixture.root, "preload.mjs");
+    fs.writeFileSync(preloadFile, preload);
+    const child = spawn(process.execPath, ["--import", preloadFile, RESTORE_SCRIPT, "--snapshot", fixture.snapshotId], {
+      cwd: REPO_ROOT,
+      env: { ...process.env, PATH: dockerPath, CONFAB_REPO_ROOT: fixture.fakeRepoRoot, CONFAB_BACKUP_DIR: fixture.backupDir, CONFAB_COMPOSE_FILE: fixture.composeTarget, CONFAB_ENV_FILE: fixture.envTarget },
+      stdio: ["ignore", "pipe", "pipe"],
+      detached: true,
+    });
+    let output = "";
+    child.stdout!.on("data", (chunk) => (output += chunk));
+    child.stderr!.on("data", (chunk) => (output += chunk));
+    const status = await new Promise<number | null>((resolve) => child.on("close", resolve));
+    return { status, output };
+  }
+
+  const swaps = (calls: string[][]) => calls.filter((args) => args[0] === "run" && args[args.length - 1]!.includes("restore-data-ok"));
+  const rollbacks = (calls: string[][]) => calls.filter((args) => args[0] === "run" && args[args.length - 1]!.includes("rollback-data-ok"));
+
+  // The window is between fork and setsid, microseconds inside node, where the
+  // signal stays pending and ends the child just before it execs. The preload
+  // stands in for it once, or `times` in a row: the group gets a real signal,
+  // and spawnSync returns what node reports for a real child that the signal
+  // ended before it ran anything of the command.
+  const signalWhileSwapStarts = (signal: string, times = 1) => `
+import childProcess from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
+const real = childProcess.spawnSync;
+let left = ${times};
+childProcess.spawnSync = (file, args, options) => {
+  if (left === 0 || !args.some((arg) => arg.includes("restore-data-ok"))) return real(file, args, options);
+  left -= 1;
+  process.kill(0, ${JSON.stringify(signal)});
+  return real("/bin/sh", ["-c", ${JSON.stringify(`kill -${signal.slice(3)} $$`)}], options);
+};
+syncBuiltinESMExports();
+`;
+
+  it.each([
+    ["SIGINT", 130, 1],
+    ["SIGINT", 130, 3],
+    ["SIGTERM", 143, 1],
+    ["SIGHUP", 129, 1],
+    ["SIGQUIT", 131, 1],
+  ] as const)("finishes, and reports the signal, when a %s ends a Docker command before it runs (exit %i, %i in a row)", async (signal, exitCode, times) => {
+    const fixture = stackFixture();
+    const docker = installStackDocker(fixture, { helperFails: false, editEnvOnInspect: false, upSucceeds: true });
+    const res = await runRestoreInOwnGroup(fixture, docker.PATH, signalWhileSwapStarts(signal, times));
+    expect(res.output).toMatch(new RegExp(`Received ${signal} while the restore was changing live state\\. It cannot stop halfway, so it ran to its end: the restore is complete and verified\\.`));
+    expect(res.status).toBe(exitCode);
+    expect(swaps(docker.calls())).toHaveLength(1);
+    expect(rollbacks(docker.calls())).toHaveLength(0);
+    expect(docker.containerRunning()).toBe(true);
+  });
+
+  it.each(["SIGINT", "SIGTERM", "SIGKILL"])("rolls back, and never runs the command again, when a %s ends a Docker command that had started", async (signal) => {
+    const fixture = stackFixture();
+    const docker = installStackDocker(fixture, { helperFails: false, editEnvOnInspect: false, upSucceeds: true, swapEndedBy: signal });
+    const res = await runRestoreInOwnGroup(fixture, docker.PATH);
+    expect(res.status).toBe(1);
+    expect(res.output).toMatch(/Restore failed after it began replacing \/data/);
+    expect(swaps(docker.calls())).toHaveLength(1);
+    expect(rollbacks(docker.calls())).toHaveLength(1);
   });
 
   it("is refused before the restore stops or writes anything", () => {

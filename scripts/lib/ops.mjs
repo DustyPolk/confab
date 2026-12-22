@@ -152,14 +152,47 @@ export function runChildrenInOwnSession() {
   childrenInOwnSession = true;
 }
 
+/** Writes one byte to file descriptor 3, closes it, and only then becomes the command in its arguments. */
+const MARK_THEN_EXEC = 'printf s >&3 && exec 3>&- && exec "$@"';
+const GROUP_SIGNALS = new Set(["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"]);
+
+/**
+ * spawnSync for a command in a session of its own. A new process is still in
+ * this process group until it calls setsid, so a Ctrl-C in that instant ends
+ * it before it runs anything, and node reports that just as it does a command
+ * the signal cut short. The shell tells the two apart: its byte is sent before
+ * the command can start, so with no byte the command never ran, and starting
+ * it is not a second run. If node was still writing `input` to it, node reports
+ * EPIPE besides the signal; the next start gets all of `input` again. Anything
+ * else, a byte or any other spawn error such as a timeout, is the command's
+ * result and is never tried again.
+ */
+function spawnSyncInOwnSession(command, args, options) {
+  for (;;) {
+    const result = spawnSync("/bin/sh", ["-c", MARK_THEN_EXEC, command, command, ...args], {
+      ...options,
+      detached: true,
+      stdio: ["pipe", "pipe", "pipe", "pipe"],
+    });
+    const neverRan = result.output?.[3] === "" && GROUP_SIGNALS.has(result.signal);
+    if (neverRan && (!result.error || result.error.code === "EPIPE")) {
+      continue;
+    }
+    if (result.error) {
+      // Name the command, not the shell: "spawnSync docker ETIMEDOUT".
+      result.error.message = result.error.message.replace("/bin/sh", () => command);
+    }
+    return result;
+  }
+}
+
 /**
  * Runs a command synchronously, throwing on failure unless allowFailure is set.
  * A command ended by a signal fails with 128 plus the signal number: it did
  * not finish, so a copy it was making may be partial.
  */
 export function run(command, args, options = {}) {
-  const result = spawnSync(command, args, {
-    detached: childrenInOwnSession,
+  const result = (childrenInOwnSession ? spawnSyncInOwnSession : spawnSync)(command, args, {
     cwd: options.cwd,
     env: { ...process.env, ...(options.env ?? {}) },
     encoding: "utf8",
