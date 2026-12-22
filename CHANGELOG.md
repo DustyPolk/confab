@@ -95,6 +95,8 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   someone joined, left, or accepted an Invite, or when a Member was deactivated or reactivated. Every
   Channel member's open tab now updates by itself, through a new `channel-members.updated` event that
   names only the Channel and reaches only its members.
+- A pinned Message edited while the Pins were loading showed its old text in the Pins panel until the
+  Pins loaded again.
 - Whiteboards could lose the last part of an edit, and a deleted shape could come back. A change made
   while a save was under way counted as saved without having been sent, so other Members kept the
   older shape, and the unsent copy could later win over a deletion. Shapes that two Members drew at

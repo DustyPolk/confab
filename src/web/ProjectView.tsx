@@ -44,11 +44,11 @@ import {
   StatusTag,
 } from "./TaskFieldControls";
 import { TaskPage } from "./TaskPage";
-import type { ChannelContentHandlers } from "./use-live-resource";
+import type { AccessEndHandlers } from "./live-resource";
 import { useOpenProject } from "./use-projects";
 import { useTouchDrag } from "./use-touch-drag";
 
-export interface ProjectViewProps extends ChannelContentHandlers {
+export interface ProjectViewProps extends AccessEndHandlers {
   channel: ChannelSummary;
   session: AuthSessionResponse;
   projectId: string;

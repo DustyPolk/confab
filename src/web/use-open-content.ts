@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { RealtimeEvent } from "../shared/realtime";
 import { ApiRequestError } from "./api";
 import { useRealtime } from "./realtime";
-import type { ChannelContentHandlers } from "./use-live-resource";
+import type { AccessEndHandlers } from "./live-resource";
 
 /** What was first loaded. From then on the editor holds the current content. */
 export interface LoadedContent<TDetail> {
@@ -30,7 +30,7 @@ export function useOpenContent<TItem extends { version: number }, TDetail>(
   load: (id: string, signal: AbortSignal) => Promise<{ item: TItem; detail: TDetail }>,
   /** What an event says about this item (`item` null once deleted), or null. */
   select: (event: RealtimeEvent, id: string) => { item: TItem | null } | null,
-  handlers: ChannelContentHandlers,
+  handlers: AccessEndHandlers,
 ): OpenContent<TItem, TDetail> {
   const { subscribe, reconnectCount } = useRealtime();
   const [loaded, setLoaded] = useState<LoadedContent<TDetail> | null>(null);

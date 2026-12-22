@@ -17,7 +17,7 @@ export interface ConversationPinsPanelProps {
   /** Base Conversation SPA path (`/` for `#general`, `/channels/:slug`, or `/dm/:id`). */
   conversationPath: string;
   currentUserId: string;
-  pins: ConversationPin[] | null;
+  pins: readonly ConversationPin[] | null;
   loading: boolean;
   error: string | null;
   onRetry: () => void;

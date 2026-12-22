@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import type { MemberDirectoryEntry } from "../shared/api";
-import { ApiRequestError, fetchMembers } from "./api";
+import { fetchMembers } from "./api";
 import { usePresence } from "./presence";
-import { useRealtime } from "./realtime";
+import { useLiveResource } from "./use-live-resource";
 import { useUserIdentity } from "./user-identity";
 import { UserAvatar } from "./UserAvatar";
 
@@ -29,8 +29,13 @@ export interface MemberPickerProps {
    */
   members?: readonly MemberDirectoryEntry[];
   /** Called when the directory request is rejected as unauthorized (401). */
-  onUnauthorized?: () => void;
+  onUnauthorized: () => void;
 }
+
+const loadMembers = async (signal: AbortSignal): Promise<readonly MemberDirectoryEntry[]> =>
+  (await fetchMembers(signal)).members;
+/** `useUserIdentity` already keeps the names and Avatars shown here current. */
+const ignoreEvent = (members: readonly MemberDirectoryEntry[]) => members;
 
 /**
  * Reusable accessible Member picker for active Members. Searches display names
@@ -50,83 +55,20 @@ export function MemberPicker({
   members,
   onUnauthorized,
 }: MemberPickerProps): React.JSX.Element {
-  const { reconnectCount } = useRealtime();
   const { resolveUser } = useUserIdentity();
   const presence = usePresence();
-  const seenReconnectCount = useRef(reconnectCount);
-  const [loaded, setLoaded] = useState<MemberDirectoryEntry[] | null>(members === undefined ? null : [...members]);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [loadAttempt, setLoadAttempt] = useState(0);
+  const directory = useLiveResource(
+    members === undefined ? loadMembers : null,
+    ignoreEvent,
+    { onSignedOut: onUnauthorized, onAccessLost: async () => {} },
+    { keepContent: true },
+  );
+  const loaded = members ?? directory.value;
+  const loadError = directory.error;
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
-  const onUnauthorizedRef = useRef(onUnauthorized);
-
-  useEffect(() => {
-    onUnauthorizedRef.current = onUnauthorized;
-  }, [onUnauthorized]);
-
-  useEffect(() => {
-    if (members !== undefined) {
-      setLoaded([...members]);
-      setLoadError(null);
-      return;
-    }
-    const controller = new AbortController();
-    setLoaded(null);
-    setLoadError(null);
-
-    async function load(): Promise<void> {
-      try {
-        const result = await fetchMembers(controller.signal);
-        if (controller.signal.aborted) {
-          return;
-        }
-        setLoaded(result.members);
-      } catch (error) {
-        if (controller.signal.aborted) {
-          return;
-        }
-        if (error instanceof ApiRequestError) {
-          if (error.status === 401) {
-            onUnauthorizedRef.current?.();
-            setLoadError("Your session has expired. Sign in again.");
-            return;
-          }
-          setLoadError(error.message);
-          return;
-        }
-        setLoadError("Could not load Members. Please try again.");
-      }
-    }
-
-    void load();
-    return () => {
-      controller.abort();
-    };
-  }, [members, loadAttempt]);
-
-  useEffect(() => {
-    if (members !== undefined || reconnectCount === seenReconnectCount.current) {
-      return;
-    }
-    seenReconnectCount.current = reconnectCount;
-    const controller = new AbortController();
-    void fetchMembers(controller.signal)
-      .then((result) => {
-        if (!controller.signal.aborted) {
-          setLoaded(result.members);
-          setLoadError(null);
-        }
-      })
-      .catch(() => {
-        // Silent reconnect refresh; Retry button handles hard failures.
-      });
-    return () => {
-      controller.abort();
-    };
-  }, [members, reconnectCount]);
 
   const resolvedSelected = selected !== null ? resolveUser(selected) : null;
   const excluded = useMemo(() => new Set(excludeIds ?? []), [excludeIds]);
@@ -311,16 +253,14 @@ export function MemberPicker({
           <div className="alert alert--error" role="alert" id={`${id}-error`}>
             {loadError}
           </div>
-          {members === undefined ? (
-            <button
-              className="button button--ghost"
-              type="button"
-              onClick={() => setLoadAttempt((attempt) => attempt + 1)}
-              disabled={disabled}
-            >
-              Try again
-            </button>
-          ) : null}
+          <button
+            className="button button--ghost"
+            type="button"
+            onClick={directory.retry}
+            disabled={disabled}
+          >
+            Try again
+          </button>
         </div>
       ) : null}
 

@@ -26,9 +26,14 @@ import { isLastActiveAdmin, memberAdminCapabilities } from "./member-capabilitie
 import { DeactivateMemberDialog } from "./DeactivateMemberDialog";
 import { UserAvatar } from "./UserAvatar";
 import { MemberPicker } from "./MemberPicker";
-import { useRealtime } from "./realtime";
 import { ADMIN_INVITES_PATH, handleSpaLinkClick } from "./router";
+import { useLiveResource } from "./use-live-resource";
 import { useUserIdentity } from "./user-identity";
+
+const loadMembers = async (signal: AbortSignal): Promise<readonly MemberSummary[]> =>
+  (await fetchAdminMembers(signal)).members;
+/** `useUserIdentity` already keeps the names and Avatars shown here current. */
+const ignoreEvent = (members: readonly MemberSummary[]) => members;
 
 interface AdminMembersPageProps {
   session: AuthSessionResponse;
@@ -118,12 +123,7 @@ export function AdminMembersPage({
   onSignedOut,
   onNavigate,
 }: AdminMembersPageProps): React.JSX.Element {
-  const { reconnectCount } = useRealtime();
   const { resolveUser } = useUserIdentity();
-  const seenReconnectCount = useRef(reconnectCount);
-  const [members, setMembers] = useState<MemberSummary[] | null>(null);
-  const [listError, setListError] = useState<string | null>(null);
-  const [listAttempt, setListAttempt] = useState(0);
   const [invites, setInvites] = useState<InviteSummary[] | null>(null);
   const [invitesError, setInvitesError] = useState<string | null>(null);
   const [invitesAttempt, setInvitesAttempt] = useState(0);
@@ -156,63 +156,17 @@ export function AdminMembersPage({
     }
   }, [onSessionChange, onSignedOut]);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    setMembers(null);
-    setListError(null);
-
-    async function load(): Promise<void> {
-      try {
-        const result = await fetchAdminMembers(controller.signal);
-        if (controller.signal.aborted) {
-          return;
-        }
-        setMembers(result.members);
-      } catch (error) {
-        if (controller.signal.aborted) {
-          return;
-        }
-        if (error instanceof ApiRequestError) {
-          if (error.status === 401) {
-            onSignedOut();
-            return;
-          }
-          setListError(error.message);
-          if (error.status === 403) {
-            void refreshSession();
-          }
-          return;
-        }
-        setListError("Could not load Members. Please try again.");
-      }
-    }
-
-    void load();
-    return () => {
-      controller.abort();
-    };
-  }, [listAttempt, onSignedOut, refreshSession]);
-
-  useEffect(() => {
-    if (reconnectCount === seenReconnectCount.current) {
-      return;
-    }
-    seenReconnectCount.current = reconnectCount;
-    const controller = new AbortController();
-    void fetchAdminMembers(controller.signal)
-      .then((result) => {
-        if (!controller.signal.aborted) {
-          setMembers(result.members);
-          setListError(null);
-        }
-      })
-      .catch(() => {
-        // Silent reconnect refresh; explicit Retry remains available if needed.
-      });
-    return () => {
-      controller.abort();
-    };
-  }, [reconnectCount]);
+  const {
+    value: members,
+    error: listError,
+    retry: retryMembers,
+    change: changeMembers,
+  } = useLiveResource(
+    loadMembers,
+    ignoreEvent,
+    { onSignedOut, onAccessLost: refreshSession },
+    { keepContent: true },
+  );
 
   useEffect(() => {
     const controller = new AbortController();
@@ -271,14 +225,12 @@ export function AdminMembersPage({
       const result = await createPasswordReset(member.id);
       setResetCreated({ reset: result.reset, resetUrl: result.resetUrl, member });
       setSelectedMember(null);
-      setMembers((current) =>
-        current === null
-          ? current
-          : current.map((entry) =>
-              entry.id === member.id
-                ? { ...entry, passwordReset: result.reset, adminIssuedReset: result.reset }
-                : entry,
-            ),
+      changeMembers((current) =>
+        current.map((entry) =>
+          entry.id === member.id
+            ? { ...entry, passwordReset: result.reset, adminIssuedReset: result.reset }
+            : entry,
+        ),
       );
     } catch (error) {
       if (error instanceof ApiRequestError) {
@@ -291,7 +243,7 @@ export function AdminMembersPage({
           void refreshSession();
         }
         if (error.status === 404 || error.status === 409) {
-          setListAttempt((attempt) => attempt + 1);
+          retryMembers();
         }
       } else {
         setResetError("Could not generate a reset link. Please try again.");
@@ -345,10 +297,8 @@ export function AdminMembersPage({
     try {
       const result = await updateMember(member.id, update);
       const updated = result.member;
-      setMembers((current) =>
-        current === null
-          ? current
-          : current.map((entry) => (entry.id === updated.id ? updated : entry)),
+      changeMembers((current) =>
+        current.map((entry) => (entry.id === updated.id ? updated : entry)),
       );
 
       if (updated.id === session.user.id) {
@@ -386,7 +336,7 @@ export function AdminMembersPage({
           void refreshSession();
         }
         if (error.status === 404) {
-          setListAttempt((attempt) => attempt + 1);
+          retryMembers();
         }
       } else {
         setActionError("Could not update the Member. Please try again.");
@@ -571,7 +521,7 @@ export function AdminMembersPage({
             <button
               className="button button--ghost"
               type="button"
-              onClick={() => setListAttempt((attempt) => attempt + 1)}
+              onClick={retryMembers}
             >
               Try again
             </button>

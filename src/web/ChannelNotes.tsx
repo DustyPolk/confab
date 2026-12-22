@@ -5,10 +5,10 @@ import { CalendarIcon, NoteIcon, TitleIcon, UsersIcon } from "./Icons";
 import { NoteView } from "./NoteView";
 import { channelNotesPath, handleSpaLinkClick } from "./router";
 import { PersonLabel } from "./TaskFieldControls";
-import type { ChannelContentHandlers } from "./use-live-resource";
+import type { AccessEndHandlers } from "./live-resource";
 import { useNoteList } from "./use-notes";
 
-export interface ChannelNotesProps extends ChannelContentHandlers {
+export interface ChannelNotesProps extends AccessEndHandlers {
   channel: ChannelSummary;
   session: AuthSessionResponse;
   members: readonly MemberDirectoryEntry[] | null;

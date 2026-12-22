@@ -27,7 +27,8 @@ import {
   updateChart,
   updateTask,
 } from "./projects-api";
-import { useLiveResource, type ChannelContentHandlers } from "./use-live-resource";
+import type { AccessEndHandlers } from "./live-resource";
+import { useLiveResource } from "./use-live-resource";
 
 export interface ProjectList {
   projects: readonly Project[] | null;
@@ -36,7 +37,7 @@ export interface ProjectList {
   create: (name: string) => Promise<Project>;
 }
 
-export function useProjectList(channelId: string, handlers: ChannelContentHandlers): ProjectList {
+export function useProjectList(channelId: string, handlers: AccessEndHandlers): ProjectList {
   const load = useCallback(
     async (signal: AbortSignal): Promise<readonly Project[]> =>
       (await fetchProjects(channelId, signal)).projects,
@@ -79,7 +80,7 @@ export interface OpenProject {
 export function useOpenProject(
   projectId: string,
   members: readonly MessageAuthor[],
-  handlers: ChannelContentHandlers,
+  handlers: AccessEndHandlers,
 ): OpenProject {
   const load = useCallback(
     (signal: AbortSignal): Promise<ProjectState> => fetchProject(projectId, signal),

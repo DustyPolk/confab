@@ -3,7 +3,8 @@ import { useCallback } from "react";
 
 import type { RealtimeEvent } from "../shared/realtime";
 import type { Whiteboard, WhiteboardDetailResponse } from "../shared/whiteboards";
-import { useLiveResource, type ChannelContentHandlers } from "./use-live-resource";
+import type { AccessEndHandlers } from "./live-resource";
+import { useLiveResource } from "./use-live-resource";
 import { useOpenContent, type LoadedContent, type OpenContent } from "./use-open-content";
 import { applyWhiteboardListEvent, upsertWhiteboard } from "./whiteboard-state";
 import { createWhiteboard, fetchWhiteboard, fetchWhiteboards } from "./whiteboards-api";
@@ -17,7 +18,7 @@ export interface WhiteboardList {
 
 export function useWhiteboardList(
   channelId: string,
-  handlers: ChannelContentHandlers,
+  handlers: AccessEndHandlers,
 ): WhiteboardList {
   const load = useCallback(
     async (signal: AbortSignal): Promise<readonly Whiteboard[]> =>
@@ -55,7 +56,7 @@ export type LoadedDrawing = LoadedContent<WhiteboardDetailResponse>;
 
 export function useOpenWhiteboard(
   whiteboardId: string,
-  handlers: ChannelContentHandlers,
+  handlers: AccessEndHandlers,
 ): OpenContent<Whiteboard, WhiteboardDetailResponse> {
   return useOpenContent(whiteboardId, loadWhiteboard, selectWhiteboard, handlers);
 }
