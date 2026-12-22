@@ -81,8 +81,8 @@ export const WORKERD_VERSION_LABEL = "org.confab.workerd-version";
 /** Pinned production container image references and versions. */
 export const PINNED_IMAGES = Object.freeze({
   app: "ghcr.io/dustypolk/confab:0.3.0-beta.1",
-  workerdVersion: "1.20261214.1",
-  workerd: "cloudflare/workerd:1.20261214.1",
+  workerdVersion: "1.20261217.1",
+  workerd: "cloudflare/workerd:1.20261217.1",
   caddyVersion: "2.11.9",
   caddy: "caddy:2.11.9",
   nodeBuild: "node:26.12.1-trixie-slim",

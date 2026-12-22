@@ -35,6 +35,19 @@ describe("the version stated across the tree", () => {
   });
 });
 
+describe("the pinned workerd version", () => {
+  it("is the same in the tests' npm package, the production image, and the backup scripts", () => {
+    const read = (file: string) => fs.readFileSync(path.join(REPO_ROOT, file), "utf8");
+    const { workerd } = (JSON.parse(read("package.json")) as { devDependencies: { workerd: string } }).devDependencies;
+    const dockerfile = read("docker/production.Dockerfile");
+
+    expect(/^FROM cloudflare\/workerd:(\S+)/m.exec(dockerfile)?.[1]).toBe(workerd);
+    expect(/org\.confab\.workerd-version="([^"]+)"/.exec(dockerfile)?.[1]).toBe(workerd);
+    expect(PINNED_IMAGES.workerdVersion).toBe(workerd);
+    expect(PINNED_IMAGES.workerd).toBe(`cloudflare/workerd:${workerd}`);
+  });
+});
+
 describe("preparing a release", () => {
   it("changes every stated version and dates the Unreleased notes", () => {
     const root = copyOfTree();
