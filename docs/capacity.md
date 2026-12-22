@@ -84,6 +84,8 @@ A stale socket now gets closed at the first of these moments: an event whose aud
 
 `publishChannelContentEvent` (`project.updated`, `task.updated`, `whiteboard.updated`, and `note.updated`) came after these measurements. It reaches Conversation members only, like `publishPinUpdated`, and is not part of the load test's workload. While someone draws, a whiteboard publishes at most about two and a half events a second to every member of its Channel; the event names the Whiteboard and its new version, and only Members who have it open fetch the changed shapes. A Note does the same while someone types.
 
+`publishChannelMembersUpdated` (`channel-members.updated`) is newer still. It also reaches Conversation members only, once for each time someone joins, leaves, is added to, or is removed from a Channel. Each tab that has the Channel open then fetches its member list once; changes close together share one fetch.
+
 `test/unit/security-fanout-audience.test.ts` pins the exact recipients of every row above, with revoked, expired, deactivated, and demoted Members connected. `test/unit/security-fanout-audit.test.ts` drives 900 random steps over 300 Users and checks after every publish that each usable socket in the audience got exactly one frame and every other socket got none.
 
 ### Cost per publish

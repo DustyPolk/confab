@@ -1,6 +1,7 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ChannelMemberListResponse, MemberDirectoryEntry } from "../../src/shared/api";
+import { buildChannelMembersUpdatedEvent } from "../../src/shared/realtime";
 import { createChannelMembersStore } from "../../src/web/channel-members";
 import { ApiRequestError } from "../../src/web/transport";
 import { createDeferred, createInMemoryWebTransport, flushMicrotasks } from "./in-memory-transport";
@@ -230,5 +231,149 @@ describe("adding and removing a Member", () => {
     added.resolve({ member: bob });
     await adding;
     expect(t.requests).toHaveLength(1);
+  });
+});
+
+describe("when the server says the Channel's members changed", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const settle = () => vi.advanceTimersByTimeAsync(1_000);
+
+  function setupLive() {
+    const t = setup();
+    return {
+      ...t,
+      change: (channelId = CHANNEL) =>
+        t.transport.realtime.emit(buildChannelMembersUpdatedEvent(channelId)),
+    };
+  }
+
+  it("fetches the list once for changes close together, keeping the last one meanwhile", async () => {
+    const t = setupLive();
+    await t.answer(0, ada);
+    t.change();
+    t.change();
+    t.change();
+    await settle();
+    expect(t.requests).toHaveLength(2);
+    expect(t.handles()).toEqual(["ada"]);
+    await t.answer(1, ada, bob);
+    expect(t.handles()).toEqual(["ada", "bob"]);
+    await settle();
+    expect(t.requests).toHaveLength(2);
+  });
+
+  it("ignores changes to other Channels", async () => {
+    const t = setupLive();
+    await t.answer(0, ada);
+    t.change("cnv_other");
+    await settle();
+    expect(t.requests).toHaveLength(1);
+  });
+
+  it("fetches once more after a fetch that changes arrived during", async () => {
+    const t = setupLive();
+    await t.answer(0, ada);
+    t.change();
+    await settle();
+    t.change();
+    await settle();
+    t.change();
+    await settle();
+    expect(t.requests).toHaveLength(2);
+    await t.answer(1, ada);
+    await settle();
+    expect(t.requests).toHaveLength(3);
+    await t.answer(2, ada, bob);
+    expect(t.handles()).toEqual(["ada", "bob"]);
+    await settle();
+    expect(t.requests).toHaveLength(3);
+  });
+
+  it("fetches again even if the change arrived just before the answer", async () => {
+    const t = setupLive();
+    t.change();
+    await t.answer(0, ada);
+    await settle();
+    await t.answer(1, ada, bob);
+    expect(t.handles()).toEqual(["ada", "bob"]);
+  });
+
+  it("fetches again when the fetch that a change arrived during fails", async () => {
+    const t = setupLive();
+    t.change();
+    await settle();
+    await t.fail(0, serverError);
+    await settle();
+    await t.answer(1, ada, bob);
+    expect(t.store.getSnapshot()).toEqual({ members: [ada, bob], error: null });
+  });
+
+  it("needs no extra fetch when a reconnect already started one", async () => {
+    const t = setupLive();
+    await t.answer(0, ada);
+    t.change();
+    t.transport.realtime.emitReconnect();
+    await t.answer(1, ada, bob);
+    await settle();
+    expect(t.requests).toHaveLength(2);
+  });
+
+  it("keeps the last list when the fetch fails, and notices lost access", async () => {
+    const t = setupLive();
+    await t.answer(0, ada);
+    t.change();
+    await settle();
+    await t.fail(1, serverError);
+    expect(t.store.getSnapshot()).toEqual({ members: [ada], error: null });
+    t.change();
+    await settle();
+    await t.fail(2, notFound);
+    expect(t.onAccessLost).toHaveBeenCalledOnce();
+  });
+
+  it("does not redraw a list that is the same, as after this tab's own change", async () => {
+    const t = setupLive();
+    await t.answer(0, ada);
+    t.transport.handlers.addChannelMember = async () => ({ member: bob });
+    await t.store.add(bob.id);
+    const changed = vi.fn();
+    t.store.subscribe(changed);
+    t.change();
+    await settle();
+    await t.answer(1, member("ada"), member("bob"));
+    expect(changed).not.toHaveBeenCalled();
+    expect(t.handles()).toEqual(["ada", "bob"]);
+  });
+
+  it("lets a later removal win over the late response to this tab's own add", async () => {
+    const t = setupLive();
+    await t.answer(0, ada);
+    const added = createDeferred<{ member: MemberDirectoryEntry }>();
+    t.transport.handlers.addChannelMember = () => added.promise;
+    const adding = t.store.add(bob.id);
+    // Someone else removes Bob again before the response to the add arrives.
+    t.change();
+    await settle();
+    await t.answer(1, ada);
+    added.resolve({ member: bob });
+    await adding;
+    await t.answer(2, ada);
+    expect(t.handles()).toEqual(["ada"]);
+  });
+
+  it("starts nothing once the Channel is closed", async () => {
+    const t = setupLive();
+    await t.answer(0, ada);
+    t.change();
+    t.store.dispose();
+    await settle();
+    expect(t.requests).toHaveLength(1);
+    expect(t.transport.realtime.eventListenerCount()).toBe(0);
   });
 });

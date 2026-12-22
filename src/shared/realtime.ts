@@ -232,6 +232,16 @@ export interface PinUpdatedPayload {
 }
 
 /**
+ * `channel-members.updated` tells a Channel's members that its member list
+ * changed. It says nothing about who: open tabs fetch the list again, so a late
+ * or missed event cannot leave a wrong one.
+ */
+export interface ChannelMembersUpdatedPayload {
+  /** The Channel's id. */
+  conversationId: string;
+}
+
+/**
  * `notification-preference.updated` carries the acting Member's updated
  * Notification preference for one Conversation. Delivered strictly to the
  * acting Member's own open sockets (every tab), never to other Members.
@@ -266,6 +276,10 @@ export type PresenceUpdatedEvent = RealtimeEventEnvelope<
   PresenceUpdatedPayload
 >;
 export type PinUpdatedEvent = RealtimeEventEnvelope<"pin.updated", PinUpdatedPayload>;
+export type ChannelMembersUpdatedEvent = RealtimeEventEnvelope<
+  "channel-members.updated",
+  ChannelMembersUpdatedPayload
+>;
 export type ProjectUpdatedEvent = RealtimeEventEnvelope<"project.updated", ProjectUpdatedPayload>;
 export type TaskUpdatedEvent = RealtimeEventEnvelope<"task.updated", TaskUpdatedPayload>;
 export type WhiteboardUpdatedEvent = RealtimeEventEnvelope<
@@ -291,6 +305,7 @@ export type RealtimeEvent =
   | PresenceSnapshotEvent
   | PresenceUpdatedEvent
   | PinUpdatedEvent
+  | ChannelMembersUpdatedEvent
   | ProjectUpdatedEvent
   | TaskUpdatedEvent
   | WhiteboardUpdatedEvent
@@ -545,6 +560,11 @@ export function buildPinUpdatedEvent(payload: PinUpdatedPayload): PinUpdatedEven
   };
 }
 
+/** Builds the `channel-members.updated` envelope for one Channel. */
+export function buildChannelMembersUpdatedEvent(channelId: string): ChannelMembersUpdatedEvent {
+  return { type: "channel-members.updated", payload: { conversationId: channelId } };
+}
+
 /**
  * Builds one `notification-preference.updated` envelope for the acting
  * Member's updated Conversation Notification preference.
@@ -630,6 +650,7 @@ const USER_UPDATED_PAYLOAD_KEYS = ["user"] as const;
 const PRESENCE_SNAPSHOT_PAYLOAD_KEYS = ["onlineUserIds"] as const;
 const PRESENCE_UPDATED_PAYLOAD_KEYS = ["status", "userId"] as const;
 const PIN_UPDATED_PAYLOAD_KEYS = ["action", "conversationId", "messageId", "pinCount"] as const;
+const CHANNEL_MEMBERS_UPDATED_PAYLOAD_KEYS = ["conversationId"] as const;
 const NOTIFICATION_PREFERENCE_UPDATED_PAYLOAD_KEYS = ["conversationId", "level"] as const;
 
 function isUniqueNonEmptyStringList(value: unknown): value is string[] {
@@ -1034,6 +1055,20 @@ export function parseRealtimeEvent(raw: unknown): RealtimeEvent | null {
         messageId: payload.messageId,
         pinCount: payload.pinCount,
       },
+    };
+  }
+
+  if (raw.type === "channel-members.updated") {
+    if (
+      !hasExactKeys(payload, CHANNEL_MEMBERS_UPDATED_PAYLOAD_KEYS) ||
+      typeof payload.conversationId !== "string" ||
+      payload.conversationId.length === 0
+    ) {
+      return null;
+    }
+    return {
+      type: "channel-members.updated",
+      payload: { conversationId: payload.conversationId },
     };
   }
 

@@ -7,6 +7,9 @@
 import type { MemberDirectoryEntry } from "../shared/api";
 import { ApiRequestError, type WebTransportPort } from "./transport";
 
+/** How long changes announced close together wait, so that they cause one fetch. */
+const CHANGE_DEBOUNCE_MS = 50;
+
 export interface ChannelMembersSnapshot {
   /** Null until the first load succeeds. */
   readonly members: readonly MemberDirectoryEntry[] | null;
@@ -22,7 +25,7 @@ export interface ChannelMembersHandlers {
 export interface ChannelMembersStore {
   subscribe(listener: () => void): () => void;
   getSnapshot(): ChannelMembersSnapshot;
-  /** Starts loading and following reconnects (idempotent). */
+  /** Starts loading and following changes and reconnects (idempotent). */
   connect(): void;
   /** Stops following and drops a load in flight. */
   dispose(): void;
@@ -44,6 +47,14 @@ export function sortMembers(members: readonly MemberDirectoryEntry[]): MemberDir
   );
 }
 
+/** Whether two answers from the server say the same, so nothing needs to redraw. */
+function sameMembers(
+  left: readonly MemberDirectoryEntry[] | null,
+  right: readonly MemberDirectoryEntry[],
+): boolean {
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
 export function createChannelMembersStore(options: {
   transport: WebTransportPort;
   channelId: string;
@@ -52,8 +63,12 @@ export function createChannelMembersStore(options: {
   const listeners = new Set<() => void>();
   let snapshot: ChannelMembersSnapshot = { members: null, error: null };
   let handlers: ChannelMembersHandlers | null = null;
-  let unsubscribeReconnect: (() => void) | null = null;
+  let unsubscribe: (() => void) | null = null;
   let loading: AbortController | null = null;
+  let loadsStarted = 0;
+  let changeTimer: ReturnType<typeof setTimeout> | null = null;
+  /** A change was announced that the load in flight may have missed. */
+  let changedWhileLoading = false;
 
   function publish(next: ChannelMembersSnapshot): void {
     if (next.members === snapshot.members && next.error === snapshot.error) {
@@ -77,26 +92,64 @@ export function createChannelMembersStore(options: {
     }
   }
 
+  /** Drops the load in flight and any wait to start one. */
+  function cancelLoads(): void {
+    loading?.abort();
+    loading = null;
+    if (changeTimer !== null) {
+      clearTimeout(changeTimer);
+      changeTimer = null;
+    }
+    changedWhileLoading = false;
+  }
+
+  /**
+   * Loads again soon after the server announces a change. It lets a load in
+   * flight finish first, so a steady stream of changes cannot hold the list back.
+   */
+  function handleChange(): void {
+    changeTimer ??= setTimeout(() => {
+      changeTimer = null;
+      if (loading === null) {
+        void load();
+      } else {
+        changedWhileLoading = true;
+      }
+    }, CHANGE_DEBOUNCE_MS);
+  }
+
   /** Replaces any load in flight, so an older answer cannot win. */
   async function load(): Promise<void> {
-    if (unsubscribeReconnect === null) {
+    if (unsubscribe === null) {
       return;
     }
-    loading?.abort();
+    cancelLoads();
     const controller = new AbortController();
     loading = controller;
+    loadsStarted += 1;
     publish({ members: snapshot.members, error: null });
     try {
       const { members } = await transport.fetchChannelMembers(channelId, controller.signal);
       if (!controller.signal.aborted) {
         loading = null;
-        publish({ members, error: null });
+        publish({
+          members: sameMembers(snapshot.members, members) ? snapshot.members : members,
+          error: null,
+        });
+        if (changedWhileLoading) {
+          void load();
+        }
       }
     } catch (caught) {
       if (controller.signal.aborted) {
         return;
       }
       loading = null;
+      if (changedWhileLoading) {
+        // The next load reports a problem that lasts.
+        void load();
+        return;
+      }
       const isSignedOut = caught instanceof ApiRequestError && caught.status === 401;
       if (snapshot.members === null && !isSignedOut) {
         publish({
@@ -117,14 +170,16 @@ export function createChannelMembersStore(options: {
       (members: readonly MemberDirectoryEntry[]) => readonly MemberDirectoryEntry[]
     >,
   ): Promise<void> {
+    const loadsBefore = loadsStarted;
     try {
       const update = await request();
       const { members, error } = snapshot;
       if (members !== null) {
         publish({ members: update(members), error });
       }
-      // A load in flight may have read the list before this change.
-      if (members === null || loading !== null) {
+      // A load since the request may have read the list before this change, or
+      // already show a later one that this answer knows nothing about.
+      if (members === null || loading !== null || loadsStarted !== loadsBefore) {
         void load();
       }
     } catch (caught) {
@@ -142,16 +197,28 @@ export function createChannelMembersStore(options: {
     },
     getSnapshot: () => snapshot,
     connect() {
-      if (unsubscribeReconnect === null) {
-        unsubscribeReconnect = transport.realtime.onReconnect(() => void load());
-        void load();
+      if (unsubscribe !== null) {
+        return;
       }
+      const unsubscribeEvents = transport.realtime.subscribe((event) => {
+        if (
+          event.type === "channel-members.updated" &&
+          event.payload.conversationId === channelId
+        ) {
+          handleChange();
+        }
+      });
+      const unsubscribeReconnect = transport.realtime.onReconnect(() => void load());
+      unsubscribe = () => {
+        unsubscribeEvents();
+        unsubscribeReconnect();
+      };
+      void load();
     },
     dispose() {
-      unsubscribeReconnect?.();
-      unsubscribeReconnect = null;
-      loading?.abort();
-      loading = null;
+      unsubscribe?.();
+      unsubscribe = null;
+      cancelLoads();
     },
     refresh() {
       void load();

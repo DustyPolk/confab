@@ -608,7 +608,9 @@ Coverage in these tickets:
   members only, and reconnect re-fetch recovering edits/Tombstones with no replay); per-User
   `conversation.updated` summaries on DM creation for both participants only,
   Channel creation for the creator's tabs, join/add/leave/remove for the affected Member only
-  (including private-Channel Admin isolation and idempotent no-ops), email-free payloads; logout
+  (including private-Channel Admin isolation and idempotent no-ops), email-free payloads;
+  `channel-members.updated` for a public and a private Channel's current members only on join, leave,
+  add, and remove, with idempotent no-ops and no Message posted; logout
   (multi-tab), password change (other sessions closed, current retained), password reset,
   deactivation (including reconnect/sign-in blocking and reactivation), and sign-in rotation closing
   sockets with `4001`/`4002`, prompt `session.revoked` notices, reconnection rejection, and no events
@@ -867,6 +869,7 @@ Presence, jump-to-message). Run them with `pnpm test` (Vitest) or `pnpm test:e2e
 | `presence.test.ts` | Presence store, Realtime Hub socket partitioning, passive offline planning |
 | `user-identity.test.ts` | User identity store |
 | `sidebar-sync.test.ts` | Sidebar sync store |
+| `channel-members.test.ts` | The open Channel's member list: load, retry, add, remove, live changes |
 | `conversation-sync.test.ts` | Conversation sync engine |
 | `router.test.ts` | Worker router path matching, decoding, and 405 allowlists |
 | `browser-alerts.test.ts` | Document title formatting, device alert settings, alert controller |

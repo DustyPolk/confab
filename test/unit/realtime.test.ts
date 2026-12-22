@@ -28,6 +28,7 @@ import {
   buildMessageCreatedEvent,
   buildMessageDeletedEvent,
   buildMessageUpdatedEvent,
+  buildChannelMembersUpdatedEvent,
   buildNotificationPreferenceUpdatedEvent,
   buildPresenceSnapshotEvent,
   buildPresenceUpdatedEvent,
@@ -1277,6 +1278,26 @@ describe("user.updated events", () => {
     for (const payload of invalidUpdatedPayloads) {
       expect(
         parseRealtimeEvent({ type: "presence.updated", payload }),
+        JSON.stringify(payload),
+      ).toBeNull();
+    }
+  });
+
+  it("builds and parses channel-members.updated events and rejects malformed payloads", () => {
+    const event = buildChannelMembersUpdatedEvent("cnv_room");
+    expect(event).toEqual({
+      type: "channel-members.updated",
+      payload: { conversationId: "cnv_room" },
+    });
+    expect(parseRealtimeEvent(JSON.parse(JSON.stringify(event)))).toEqual(event);
+    for (const payload of [
+      {},
+      { conversationId: "" },
+      { conversationId: 1 },
+      { conversationId: "cnv_room", userId: "usr_ada" },
+    ]) {
+      expect(
+        parseRealtimeEvent({ type: "channel-members.updated", payload }),
         JSON.stringify(payload),
       ).toBeNull();
     }

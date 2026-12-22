@@ -37,6 +37,7 @@ export interface HubApi {
   closeUnauthorizedSockets(state: FakeState): void;
   closeSocketsForUser(state: FakeState, userId: string, options: { reason: "membership_deactivated" }): void;
   handleSocketDisconnected(state: FakeState, socket: FakeSocket): void;
+  publishChannelMembersUpdated(state: FakeState, channelId: string): void;
   publishConversationUpdated(state: FakeState, conversationId: string, affectedUserIds?: readonly string[]): void;
   publishMessageCreated(state: FakeState, input: { message: Message; createdConversationUserIds?: readonly string[] }): void;
   publishMessageDeleted(
