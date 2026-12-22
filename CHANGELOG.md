@@ -9,6 +9,8 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 
 ## [Unreleased]
 
+## [0.4.0-beta.1] - 2026-12-22
+
 ### Upgrade notes
 
 - **Recreate Caddy** after you update the checkout: `docker compose up -d --force-recreate`.
@@ -23,9 +25,13 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   installed value is too short.
 - `status.json` is now version 2. The scripts read a version 1 file and keep its history. A release
   before this one cannot read version 2 and starts a new history.
-- Backup status for Admins is off until you set it up (`docs/deployment.md`, "Backup status for
-  Admins"). The database migrates to schema 28 (Migration 28 adds the `backup_status` table)
-  and then to schema 29 (Migration 29 adds the `notes` and `note_updates` tables).
+- **Take and check a backup first.** The database migrates from schema 25 to 29 at the first start
+  (Migrations 26 to 29: push notifications, charts, backup status, Notes). They add tables and one
+  column. An earlier image refuses the migrated data, so a rollback restores the pre-upgrade
+  snapshot.
+- Ask Members to reload tabs that were open during the upgrade.
+- Backup status for Admins and push notifications are off until you set them up
+  (`docs/deployment.md`, "Backup status for Admins" and "Push notifications in production").
 - workerd is now `1.20261217.1`. A snapshot taken before this upgrade restores with the image it
   records, so keep that image; `--allow-image-mismatch` does not accept a different workerd version.
 
