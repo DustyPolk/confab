@@ -27,8 +27,10 @@ A sent Message already shows in the very next frame, and the rest of the time is
 
 **Where the time goes today**
 
-- Reopening waits for one answer, `GET /api/opening`. The times above are from before that, when it
-  took four steps that waited for each other.
+- Reopening shows the Device copy (`src/web/device-copy.ts`) and waits for no answer from the server.
+  The times above are from before that. On the development machine the median went from 176 ms to 141
+  and 131 ms on the laptop, which meets the limit, and from 734 ms to 453 and 461 ms on the slow phone,
+  which does not (one run before, two after, 2026-12-22). What is left is loading and starting the web app.
 - Switching to a Conversation opened before waits for no request: the tab keeps the last 30 in memory
   (`src/web/opened-conversations.ts`). On the development machine that took the laptop from 99 to
   about 40 ms and the slow phone from 331 to 209 and 227 ms (one run before, two after, 2026-12-22).
@@ -52,7 +54,7 @@ limit is lowered with it.
 
 | Journey | Requests | Steps |
 | --- | --- | --- |
-| Reopen Confab until Messages show | 2 | 1 |
+| Reopen Confab until Messages show | 2 | 0 |
 | Switch to a Conversation opened before | 0 | 0 |
 
 Times vary from run to run and from machine to machine, so each has an allowance on top of its limit.

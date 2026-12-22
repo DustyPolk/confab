@@ -18,8 +18,9 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 - **Everyone now signs in again at least every 90 days.** The upgrade ends every session that began more
   than 90 days ago, even one in use. Those Members have to sign in again, and their push notifications
   stop until they do. Tell them before you upgrade.
-- Take a backup first. The database migrates from schema 29 to 30 (Migration 30: browser and system
-  names for each session, and the 90-day limit). An earlier image refuses the migrated data.
+- Take a backup first. The database migrates from schema 29 to 31 (Migration 30: browser and system
+  names for each session, and the 90-day limit; Migration 31: whether a session may keep Messages on
+  the device). An earlier image refuses the migrated data.
 - **Copy Caddy's certificates once, before `docker compose up -d`.** Caddy no longer runs as root, so it
   keeps its certificates in a new volume, `confab_proxy-data`. The command is in
   `docs/deployment.md`, "Upgrade steps", step 2. If you skip it, Caddy gets new certificates by
@@ -33,6 +34,10 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   Caddy as root and no limits, and the restore says so: put this release's `compose.yaml` back
   afterwards and run `docker compose up -d`.
 
+- **Browsers now keep recent Messages on the device**, private Channels and DMs included, so that Confab
+  opens at once. Tell Members who share a computer to choose "Don't keep Messages on this device" when
+  they sign in. Sessions from before the upgrade keep a copy; sign out and in again to choose.
+
 ### Security
 
 - With email on, a password reset that an Admin starts is emailed only to the Member and never shown to
@@ -45,6 +50,13 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 
 ### Added
 
+- **Confab opens at once.** It shows the sidebar and the newest Messages from a copy on the device, then
+  updates them in place when the server answers. The copy holds at most 50 Messages of each of the 30
+  Conversations opened last. Signing out wipes it, and `docs/security-model.md` has all the limits.
+- The sign-in page offers **Don't keep Messages on this device**, for a shared computer.
+- When the server can't be reached, Confab opens anyway, says "Not connected", and shows what the device
+  has. Nothing can be sent until the server is back; then Confab updates by itself. Signing out works
+  without a connection too.
 - When an Admin makes a password reset link for a Member, every device where that Member is signed in
   shows who made it and when, until it is used, cancelled, or expired. The Member can cancel it there.
 - Admins can cancel a pending password reset link on the Members screen.

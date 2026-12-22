@@ -47,6 +47,11 @@ operator runbook is in [docs/deployment.md](docs/deployment.md).
   can see where they are signed in and end any of those sessions (profile, **Devices**). For that list
   Confab stores the browser's and system's names, such as "Firefox on Windows", and no IP address.
   Changing a password revokes all other sessions and closes their WebSockets.
+- **On the device:** the web app keeps the sidebar and recent Messages in the browser's storage, so that
+  it opens at once. Signing out wipes them, also without a connection, and so do 7 days without an
+  answer from the server. Someone who can use a Member's unlocked browser can read them. On a shared
+  computer, choose "Don't keep Messages on this device" when signing in. The exact limits are in
+  [the security model](docs/security-model.md#the-device-copy).
 - **Rate limiting:** every request that changes something except signing out, search, and WebSocket
   upgrades are rate limited. Limits are configurable through environment bindings.
 - **Origin and headers:** every non-safe HTTP method and the `/ws` upgrade must come from the
