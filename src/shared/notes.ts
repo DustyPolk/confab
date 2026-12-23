@@ -93,6 +93,8 @@ export function validateNoteInput(raw: Record<string, unknown>): NoteInputResult
     fields.name = "Note name is required.";
   } else if (length > NOTE_NAME_MAX_LENGTH) {
     fields.name = `Note name must be at most ${NOTE_NAME_MAX_LENGTH} characters.`;
+  } else if (/\p{Cc}/u.test(name)) {
+    fields.name = "Note name must not contain control characters.";
   }
   return Object.keys(fields).length > 0 ? { ok: false, fields } : { ok: true, values: { name } };
 }

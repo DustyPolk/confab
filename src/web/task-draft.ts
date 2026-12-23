@@ -18,7 +18,7 @@ function cut(text: string, max: number): string {
 export function draftTaskFrom({ body, attachments }: Pick<Message, "body" | "attachments">): TaskDraft {
   const firstLine = markdownToText(body)
     .split("\n")
-    .map((line) => line.replace(/\s+/gu, " ").trim())
+    .map((line) => line.replace(/[\s\p{Cc}]+/gu, " ").trim())
     .find((line) => line !== "");
   const text = body.trim();
   return {

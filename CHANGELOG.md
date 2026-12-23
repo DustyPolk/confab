@@ -65,6 +65,11 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   2 seconds in place of 35. When many people come and go at once, the green dots may change up to a quarter of a
   second later.
 
+### Fixed
+
+- A name or Task title with a control character in it, which no keyboard types, is refused with a clear message.
+  Projects, Tasks, Whiteboards, and Notes answered some of these with a server error and stored others.
+
 ## [0.7.0-beta.1] - 2026-12-23
 
 ### Upgrade notes
