@@ -3323,7 +3323,7 @@ returns `503` and WebSockets reconnect), and the application owns all schema mig
 | Build stage Node | `node:26.12.1-trixie-slim`, by digest | `docker/production.Dockerfile`, snapshot `image.pinned.nodeBuildImage` |
 | Application image | `ghcr.io/dustypolk/confab:<version>`; a published version is never replaced | snapshot `image.app.id` and `image.app.ref` |
 | Worker name / state layout | Worker `confab`; Durable Object `Workspace` (`storage: sqlite`) in `confab-Workspace/`; local R2 binding `FILES` in `r2/` | `wrangler.jsonc`, snapshot `worker` |
-| SQLite migrations | Application-owned, versioned, idempotent; run on Workspace DO startup. V1 ships migrations 1–12: tickets 01–13 use migrations 1–8 (migration 8 is `attachments`/`attachment_cleanup`); ticket 14 adds migration 9 (`messages.reactions_version`/`message_reactions`); ticket 15 adds migration 10 (`conversation_read_positions`/`thread_participants`, with backfill); ticket 16 adds migration 11 (`message_mentions`); ticket 17 adds migration 12 (`message_mentions_user_created_idx` plus mention-created Thread-participant backfill). Migrations 13 to 32 followed and are listed under [Schema migrations](#schema-migrations). The next free migration number is **33**; later changes append migrations 33+, listed in `src/worker/migrations.ts` at the commit being deployed. | `src/worker/migrations.ts`, this document |
+| SQLite migrations | Application-owned, versioned, idempotent; run on Workspace DO startup. V1 ships migrations 1–12: tickets 01–13 use migrations 1–8 (migration 8 is `attachments`/`attachment_cleanup`); ticket 14 adds migration 9 (`messages.reactions_version`/`message_reactions`); ticket 15 adds migration 10 (`conversation_read_positions`/`thread_participants`, with backfill); ticket 16 adds migration 11 (`message_mentions`); ticket 17 adds migration 12 (`message_mentions_user_created_idx` plus mention-created Thread-participant backfill). Migrations 13 to 32 followed and are listed under [Schema migrations](#schema-migrations). Later changes append migrations, listed in `src/worker/migrations.ts` at the commit being deployed. | `src/worker/migrations.ts`, this document |
 
 Keep the Worker name, `Workspace` Durable Object class, SQLite storage layout, local R2 binding
 (`FILES`), and `/data` path stable across upgrades and restores. workerd does not migrate stored
@@ -3501,7 +3501,7 @@ it writes anything and points here.
   adds migration 11 (`message_mentions`) for structured Message Mentions, and ticket 17 adds
   migration 12 (`message_mentions_user_created_idx` and the mention-created Thread-participant
   backfill). V1 shipped migrations 1–12. Migrations 13 to 36 are in the table below, and the next
-  free migration number is **37**; later changes append migrations 37+. Confirm the new commit's
+  free migration number is **39**; later changes append migrations 39+. Confirm the new commit's
   migration numbers and tests before deploying.
 
   | Migration | Name | What it does |
@@ -3531,6 +3531,7 @@ it writes anything and points here.
   | 35 | `group_direct_messages` | Adds the empty tables `group_dms` and `group_dm_participants`, and the view `dm_participants` over all DMs. Existing DMs stay as they are. |
   | 36 | `incoming_webhooks` | Adds the empty table `webhooks`. Each webhook also gets a row in `users`, without a Membership, as the author of its Messages. |
   | 37 | `bots` | Adds the empty table `bots`, and triggers that keep each bot with its maker. Each bot also gets a row in `users` and a Membership. |
+  | 38 | `bot_reads` | Adds a column to `bots` for what each one reads. Bots that exist read only what mentions them and their Threads. |
 
 - Migration 23 (`backup_contract_and_r2_delete_grace`) prepares online backups. It adds two views
   that a backup reads from a copy of the database, `backup_contract` (the contract version, `1`,

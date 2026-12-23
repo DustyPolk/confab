@@ -12,6 +12,7 @@ import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { DatabaseSync, type SQLInputValue, type StatementSync } from "node:sqlite";
 
+import * as botReading from "../../src/worker/domain/bot-reading";
 import { listConversations } from "../../src/worker/domain/conversations";
 import { sendDirectMessage } from "../../src/worker/domain/dms";
 import { deleteMessage, editMessage, sendMessage } from "../../src/worker/domain/messages";
@@ -524,6 +525,61 @@ for (let count = 0; count < SIDEBAR_USERS; count += 1) {
   const serialized = JSON.stringify(result.conversations);
   transcript.push(serialized);
   transcriptHash.update(`${userId}\t${serialized}\n`);
+}
+
+// Bots that wait for Messages, last, so that they change nothing above.
+const BOTS = 20;
+const hasTable = (name: string) =>
+  db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name) !== undefined;
+const keyOf = (botId: string) => botId.padEnd(64, "0");
+if (hasTable("bots")) {
+  for (let count = 0; count < BOTS; count += 1) {
+    const id = `bot_${pad(count)}`;
+    const maker = midChannel.members[count % midChannel.members.length]!;
+    insertUser.run(id, `${id}@bot.invalid`, `bot${pad(count)}`, `Bot ${pad(count)}`, iso(T0), iso(T0));
+    insertMembership.run(id, "member", iso(T0), iso(T0));
+    db.prepare("INSERT INTO bots (id, created_by, token_hash, created_at) VALUES (?, ?, ?, ?)").run(id, maker, keyOf(id), iso(T0));
+    for (const channel of [general, midChannel]) {
+      insertChannelMember.run(channel.id, id, iso(T0));
+      db.prepare(
+        "INSERT INTO conversation_read_positions (conversation_id, user_id, read_sequence, updated_at) SELECT id, ?, last_sequence, ? FROM conversations WHERE id = ?",
+      ).run(id, iso(T0), channel.id);
+    }
+  }
+}
+const botsRead = "readBotUpdates" in botReading;
+for (const [reads, label, startsAt] of [
+  ["mentions", `send+wake, ${BOTS} new bots`, T0 + 600_000_000],
+  ["all", `send+wake, ${BOTS} bots reading all`, T0 + 700_000_000],
+] as const) {
+  if (botsRead) {
+    db.prepare("UPDATE bots SET reads = ?").run(reads);
+  }
+  for (let count = 0; count < TIMED_SENDS; count += 1) {
+    const id = `msg_bots_${reads}_${pad(count, 4)}`;
+    const body = count % 4 === 0 ? `ask @bot${pad(count % BOTS)}` : `for everyone ${count}`;
+    measure(label, () => {
+      const result = transaction(() =>
+        sendMessage(sql, { actingUserId: users[(count * 37) % USERS]!, conversationId: general.id, messageId: id, body, attachmentIds: [], clientMessageId: `cm_${id}` }, NO_LIMIT, startsAt + count * 1_000),
+      );
+      if (result.status !== "created") {
+        throw new Error(`send with bots failed: ${result.status}`);
+      }
+      publishMessageCreated(state, { message: result.message });
+      if (botsRead) {
+        for (const botId of botReading.listBotReaders(sql, id)) {
+          const updates = transaction(() => botReading.readBotUpdates(sql, keyOf(botId)));
+          failures += updates.status === "ok" && updates.messages.length === 1 ? 0 : 1;
+        }
+      }
+    });
+    if (botsRead) {
+      // Each bot confirms what it got before it waits again.
+      db.exec(
+        "UPDATE conversation_read_positions SET read_sequence = (SELECT last_sequence FROM conversations WHERE id = conversation_id) WHERE user_id LIKE 'bot\\_%' ESCAPE '\\'",
+      );
+    }
+  }
 }
 
 function median(values: number[]): number {

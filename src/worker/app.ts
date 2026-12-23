@@ -111,6 +111,7 @@ import {
   handleWebhookPost,
   handleWebhooksList,
 } from "./routes/webhooks";
+import { handleBotThreadGet, handleBotUpdates } from "./routes/bot-reading";
 import {
   handleAdminBotStop,
   handleAdminBotsList,
@@ -121,6 +122,7 @@ import {
   handleBotReactionAdd,
   handleBotReactionRemove,
   handleBotReplySend,
+  handleBotReadsSet,
   handleBotStop,
   handleBotsList,
 } from "./routes/bots";
@@ -300,12 +302,15 @@ export const API_ROUTES = defineRoutes<Env, ExecutionContext, AuthContext>((r) =
   r.member("GET", "/api/bots", handleBotsList),
   r.member("POST", "/api/bots", handleBotCreate),
   r.member("POST", "/api/bots/:botId/key", handleBotKeyReplace),
+  r.member("PATCH", "/api/bots/:botId", handleBotReadsSet),
   r.member("DELETE", "/api/bots/:botId", handleBotStop),
   r.admin("GET", "/api/admin/bots", handleAdminBotsList),
   r.admin("DELETE", "/api/admin/bots/:botId", handleAdminBotStop),
 
   // Bots: what their programs do, with a key
   r.bot("GET", "/api/bot/channels", handleBotChannelsList),
+  r.bot("POST", "/api/bot/updates", handleBotUpdates),
+  r.bot("GET", "/api/bot/messages/:messageId/thread", handleBotThreadGet),
   r.bot("POST", "/api/bot/channels/:channelId/messages", handleBotMessageSend),
   r.bot("POST", "/api/bot/messages/:messageId/replies", handleBotReplySend),
   r.bot("POST", "/api/bot/messages/:messageId/reactions", handleBotReactionAdd),

@@ -2114,6 +2114,14 @@ export const MIGRATIONS: readonly Migration[] = [
       END`,
     ],
   },
+  {
+    version: 38,
+    name: "bot_reads",
+    statements: [
+      `ALTER TABLE bots ADD COLUMN reads TEXT NOT NULL DEFAULT 'mentions'
+        CHECK (reads IN ('mentions', 'all'))`,
+    ],
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

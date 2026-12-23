@@ -412,7 +412,8 @@ Coverage in these tickets:
 - `test/integration/webhooks.test.ts` — posting through a webhook's address, its limits, who can manage it,
   when it stops, that its address stays out of lists and logs, and that it is never treated as a person.
 - `test/integration/bots.test.ts` — making a bot and what that takes, posting, replying, and reacting with
-  its key, when it is refused, who can re-key, stop, add, and remove it, and everything that refuses it.
+  its key, when it is refused, who can re-key, stop, add, and remove it, and everything that refuses it. Also what it
+  reads with each choice, waiting for a Message, getting unconfirmed ones again, and a restart.
 - `test/integration/channels.test.ts` — public directory (only public Channels, `#general` first,
   per-Member joined state, 401 for unauthenticated/deactivated callers, 405/allow); Channel
   creation (normalization, 1–50 boundaries, reserved `general`, duplicate/global conflicts,
@@ -722,7 +723,7 @@ Coverage in these tickets:
   Channel, Pins, and search, replacing an address, and one that stopped. The same by touch is in
   `phone.spec.ts`.
 - `test/browser/bots.spec.ts` — making a bot and copying its key, adding it to a Channel and `#general`, how
-  its Messages look, a new key, a bot whose key never arrived, stopping one, and the Admin's list. Making and
+  its Messages look, a new key, a bot whose key never arrived, letting it read everything, stopping one, and the Admin's list. Making and
   stopping one by touch is in `phone.spec.ts`.
 - `test/browser/channel-settings.spec.ts` — renaming a Channel that someone else is typing in, links with
   old names, and an archived Channel being read-only everywhere until a member restores it. The same by

@@ -147,7 +147,18 @@ test("a Member makes a bot, adds it to Channels, its script posts, and the Membe
     await expect(people.getByRole("option", { name: /Deploys/ })).toHaveCount(0);
 
     await page.goto(app.baseUrl);
+    const inList = (await openChannelMembers(page))
+      .getByRole("listitem")
+      .filter({ hasText: "@deploys" });
+    await expect(inList).toContainText("Reads messages that mention it, and its threads");
     dialog = await openBots(page);
+    const readsAll = dialog.getByRole("checkbox", {
+      name: "Deploys reads every message in its Channels",
+    });
+    await expect(readsAll).not.toBeChecked();
+    await readsAll.check();
+    await expect(dialog).toContainText("receives everything posted there");
+    await expect(inList).toContainText("Reads every message here");
     await dialog.getByRole("button", { name: "Stop Deploys" }).click();
     await expect(dialog).toContainText(
       "Stop it? This is final. Its handle can't be used again, and its messages stay.",

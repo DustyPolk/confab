@@ -1,10 +1,16 @@
 /** "Bots": the profile dialog's tab for the Member's own bots. */
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 
-import { MAX_BOTS_PER_MEMBER, validateBotInput, type Bot, type BotKeyResponse } from "../shared/bots";
+import {
+  MAX_BOTS_PER_MEMBER,
+  validateBotInput,
+  type Bot,
+  type BotKeyResponse,
+  type BotReads,
+} from "../shared/bots";
 import { DISPLAY_NAME_MAX_LENGTH, validateTwoFactorCode } from "../shared/validation";
 import { ApiRequestError } from "./api";
-import { createBot, createBotKey, fetchBots, stopBot, type BotProof } from "./bots-api";
+import { createBot, createBotKey, fetchBots, setBotReads, stopBot, type BotProof } from "./bots-api";
 import { copyToClipboard } from "./context-menu/menu-clipboard";
 import { FormField } from "./FormField";
 import { useTwoFactorState } from "./use-two-factor-state";
@@ -194,6 +200,23 @@ export function BotsPanel({ onSignedOut, onHoldOpen }: BotsPanelProps): React.JS
     );
   }
 
+  function choose({ id, reads: before }: Bot, reads: BotReads): void {
+    const show = (shown: BotReads): void =>
+      setBots(
+        (current) =>
+          current?.map((bot) => (bot.id === id ? { ...bot, reads: shown } : bot)) ?? null,
+      );
+    void run(async () => {
+      show(reads);
+      try {
+        await setBotReads(id, reads);
+      } catch (cause) {
+        show(before);
+        throw cause;
+      }
+    }, "Could not change what the bot reads. Please try again.");
+  }
+
   function stop(botId: string): void {
     void run(async () => {
       await stopBot(botId);
@@ -347,8 +370,8 @@ export function BotsPanel({ onSignedOut, onHoldOpen }: BotsPanelProps): React.JS
         <section className="invite-created" aria-labelledby="bot-key-title">
           <h3 id="bot-key-title">Key of {created.bot.displayName}</h3>
           <p className="invite-created-note">
-            Copy it now, it is shown only once. Anyone who has it can post as this bot, so keep it
-            secret.
+            Copy it now, it is shown only once. Anyone who has it can read and post as this bot, so
+            keep it secret.
           </p>
           <div className="invite-link-row">
             <input
@@ -430,6 +453,28 @@ export function BotsPanel({ onSignedOut, onHoldOpen }: BotsPanelProps): React.JS
                       ) : null}
                     </div>
                     {actionsFor(bot, name)}
+                    <label className="profile-notification-toggle bot-reads">
+                      <input
+                        type="checkbox"
+                        aria-label={`${name} reads every message in its Channels`}
+                        aria-describedby={`bot-reads-${bot.id}`}
+                        checked={bot.reads === "all"}
+                        aria-disabled={busy}
+                        onChange={(event) =>
+                          choose(bot, event.currentTarget.checked ? "all" : "mentions")
+                        }
+                      />
+                      <span className="profile-notification-copy">
+                        <span className="profile-notification-title">
+                          Reads every message in its Channels
+                        </span>
+                        <span className="profile-notification-desc" id={`bot-reads-${bot.id}`}>
+                          {bot.reads === "all"
+                            ? "Its program receives everything posted there."
+                            : "Now it reads only messages that mention it, and threads it takes part in."}
+                        </span>
+                      </span>
+                    </label>
                   </li>
                 );
               })}

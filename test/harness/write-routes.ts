@@ -177,6 +177,7 @@ export const WRITE_ROUTES: Readonly<Record<string, WriteRoute>> = {
     json: { displayName: "Helper", handle: "limits-helper", password: "not-the-password" },
   },
   "POST /api/bots/:botId/key": { json: { password } },
+  "PATCH /api/bots/:botId": { json: { reads: "all" } },
   "DELETE /api/bots/:botId": {},
   "DELETE /api/admin/bots/:botId": {},
   "POST /api/bot/channels/:channelId/messages": { json: { text: "Backup finished" } },

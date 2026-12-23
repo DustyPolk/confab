@@ -2361,24 +2361,39 @@ says why its secret is in the address. Migration 36 adds the table `webhooks`.
 
 A bot is a program outside Confab that takes part in Channels under its own name.
 [ADR-0016](adr/0016-bots-and-their-keys.md) says how it is tied to its maker. Migration 37 adds the table
-`bots`.
+`bots`, and migration 38 what each one reads.
 
 | Method and path | Access | Behavior |
 | --- | --- | --- |
 | `GET /api/bots` | Member | Returns `{ bots }`, the Member's own, oldest first, without keys. Stopped bots are left out. |
 | `POST /api/bots` | Member | Body `{ displayName, handle, password, code? }`. Returns `201 { bot, key }`. At most 10 for each Member (`422 bot_limit_reached`). |
 | `POST /api/bots/:botId/key` | Its maker | Body `{ password, code? }`. Ends the old key and returns `{ bot, key }`. |
+| `PATCH /api/bots/:botId` | Its maker | Body `{ reads }`, `"mentions"` or `"all"`. Returns `{ bot }`. |
 | `DELETE /api/bots/:botId` | Its maker | Stops the bot for good. Its Messages stay, and its Handle stays used. |
 | `GET /api/admin/bots` | Admin | Returns `{ bots }`, everyone's. It doesn't say which Channels they are in. |
 | `DELETE /api/admin/bots/:botId` | Admin | Stops anyone's bot. |
 | `GET /api/bot/channels` | A bot's key | Returns `{ channels }`, each `{ id, name }`, without archived ones. |
+| `POST /api/bot/updates` | A bot's key | Body `{ after?, wait? }`. Returns `{ messages, cursor }`, what is new for the bot. |
+| `GET /api/bot/messages/:messageId/thread` | A bot's key | Returns `{ messages }`, the Thread that Message is in: its root and newest 200 Replies, oldest first. |
 | `POST /api/bot/channels/:channelId/messages` | A bot's key | Body `{ text, id? }`. Posts and returns `201 { message }`. |
 | `POST /api/bot/messages/:messageId/replies` | A bot's key | Body `{ text, id? }`. Replies in the Thread of that Message. The ID of a Reply leads to the Thread it is in. |
 | `POST /api/bot/messages/:messageId/reactions` | A bot's key | Body `{ emoji }`. |
 | `DELETE /api/bot/messages/:messageId/reactions/:emoji` | A bot's key | Takes the bot's own reaction back. |
 
-- A bot is `{ "id", "handle", "displayName", "avatar", "createdBy", "createdAt", "needsKey" }`. `needsKey` is
-  true after its maker's password changed.
+- A bot is `{ "id", "handle", "displayName", "avatar", "createdBy", "createdAt", "needsKey", "reads" }`.
+  `needsKey` is true after its maker's password changed.
+- With `reads` at `"mentions"`, as for a new bot, a bot reads only the Threads it takes part in: ones where it
+  was mentioned by its Handle, or wrote. With `"all"` it reads everything in its Channels. In a Channel's list
+  of members, `botReads` says which. A Thread it may not read answers `404 message_not_found`.
+- Asking for updates: `after` is the `cursor` of an earlier answer, and says that its Messages were handled.
+  Without it, the same Messages come again. `cursor` is null when nothing is new. It can also come without
+  Messages, after ones that aren't for the bot. An answer holds up to 50 Messages, oldest first in each
+  Channel, without the bot's own.
+- `wait` is how many seconds to wait for a Message if there is none, from 0 to 10. A bot has one waiting
+  request: a newer one ends it.
+- A Message that a bot reads is `{ "id", "channelId", "threadId", "author", "text", "createdAt",
+  "mentionsBot" }`. `author` is `{ "id", "handle", "displayName", "kind" }`, and `kind` is `"person"`,
+  `"webhook"`, or `"bot"`. A program that answers other bots can end up in an endless exchange with one.
 - The key goes in `Authorization: Bearer bot_…`. One that is missing, wrong, or ended answers
   `401 bot_key_invalid`. No other route takes a key, and these take no session.
 - `code` is needed when the maker has two-factor sign-in on. It is a code from the app or a recovery code.
@@ -2388,7 +2403,8 @@ A bot is a program outside Confab that takes part in Channels under its own name
   Message was deleted, answers `409 client_message_id_conflict`.
 - The text is Markdown, up to 10,000 characters. `@` with a Handle mentions people in the Channel. `@channel`
   and `@here` alert nobody.
-- Limit: 60 Messages a minute for each bot (`429` with `Retry-After`).
+- Limits for each bot: 60 Messages a minute, and 300 requests a minute for updates and Threads (`429` with
+  `Retry-After`).
 - Members add and remove a bot with the routes for people, also in `#general`. When its maker isn't in the
   Channel, adding answers `409 bot_maker_not_in_channel`.
 - Any member of the Channel can delete a bot's Messages, and nobody can edit them.

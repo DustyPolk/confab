@@ -10,7 +10,7 @@
  * read or write. So a key that has ended does nothing, whatever was checked before.
  */
 import type { Message, ThreadSummary } from "../../shared/api";
-import { MAX_BOTS_PER_MEMBER, type Bot, type BotChannel } from "../../shared/bots";
+import { MAX_BOTS_PER_MEMBER, type Bot, type BotChannel, type BotReads } from "../../shared/bots";
 import type { RateLimitConfig } from "../config";
 import { isActiveAdmin, isActiveMember } from "./auth";
 import { toPerson, type RateLimited } from "./channel-content";
@@ -45,6 +45,7 @@ type BotRow = {
   id: string;
   created_at: string;
   needs_key: number;
+  reads: BotReads;
   handle: string;
   display_name: string;
   avatar_id: string | null;
@@ -56,7 +57,7 @@ type BotRow = {
 
 /** Bots that were not stopped. */
 const BOT_SELECT = `SELECT
-    b.id, b.created_at, b.token_hash IS NULL AS needs_key,
+    b.id, b.created_at, b.token_hash IS NULL AS needs_key, b.reads,
     a.handle, a.display_name, a.avatar_id,
     c.id AS creator_id,
     c.handle AS creator_handle,
@@ -80,6 +81,7 @@ function toBot(row: BotRow): Bot {
     ),
     createdAt: row.created_at,
     needsKey: row.needs_key === 1,
+    reads: row.reads,
   };
 }
 
@@ -295,6 +297,49 @@ export function replaceBotKey(
   };
 }
 
+export interface SetBotReadsInput {
+  actingUserId: string;
+  botId: string;
+  reads: BotReads;
+}
+
+export type SetBotReadsResult =
+  | {
+      status: "ok";
+      bot: Bot;
+      /** The Channels whose member list says what the bot reads. */
+      changedChannelIds: string[];
+    }
+  | { status: "forbidden" }
+  | { status: "not_found" }
+  | RateLimited;
+
+/** Chooses what one of the acting Member's bots reads, from its next read on. */
+export function setBotReads(
+  sql: DomainSqlStorage,
+  input: SetBotReadsInput,
+  limit: RateLimitConfig,
+  nowMs: number,
+): SetBotReadsResult {
+  if (!isActiveMember(sql, input.actingUserId)) {
+    return { status: "forbidden" };
+  }
+  const bucket = botWriteRateLimitBucket(input.actingUserId);
+  const rate = consumeRateLimit(sql, { bucket, ...limit }, nowMs);
+  if (!rate.allowed) {
+    return { status: "rate_limited", retryAfterSeconds: rate.retryAfterSeconds };
+  }
+  if (findBot(sql, input.botId)?.createdBy.id !== input.actingUserId) {
+    return { status: "not_found" };
+  }
+  sql.exec("UPDATE bots SET reads = ? WHERE id = ?", input.reads, input.botId);
+  return {
+    status: "ok",
+    bot: requireBot(sql, input.botId),
+    changedChannelIds: joinedChannelIds(sql, input.botId),
+  };
+}
+
 export interface StopBotInput {
   actingUserId: string;
   botId: string;
@@ -346,7 +391,7 @@ export function stopBot(
 }
 
 /** The running bot whose key this is, or null. */
-function findBotByKey(sql: DomainSqlStorage, keyHash: string): string | null {
+export function findBotByKey(sql: DomainSqlStorage, keyHash: string): string | null {
   return (
     sql
       .exec<{ id: string }>(
@@ -360,7 +405,7 @@ function findBotByKey(sql: DomainSqlStorage, keyHash: string): string | null {
   );
 }
 
-type UnknownKey = { status: "unknown_key" };
+export type UnknownKey = { status: "unknown_key" };
 
 export type ListBotChannelsResult = { status: "ok"; channels: BotChannel[] } | UnknownKey;
 

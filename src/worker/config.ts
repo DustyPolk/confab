@@ -348,6 +348,10 @@ export interface ConfigEnv extends MailEnv {
   BOT_POST_RATE_LIMIT_MAX?: string;
   /** Messages posted by one bot: window length in seconds (positive integer). */
   BOT_POST_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** Requests for Messages by one bot: maximum per window (positive integer). */
+  BOT_READ_RATE_LIMIT_MAX?: string;
+  /** Requests for Messages by one bot: window length in seconds (positive integer). */
+  BOT_READ_RATE_LIMIT_WINDOW_SECONDS?: string;
 }
 
 export type RateLimitPartitionKind =
@@ -761,6 +765,14 @@ export const RATE_LIMIT_POLICIES = {
     maxEnvVar: "BOT_POST_RATE_LIMIT_MAX",
     windowEnvVar: "BOT_POST_RATE_LIMIT_WINDOW_SECONDS",
     defaultMaxAttempts: 60,
+    defaultWindowSeconds: 60,
+    partition: "bot",
+    resetOnSuccess: false,
+  },
+  botRead: {
+    maxEnvVar: "BOT_READ_RATE_LIMIT_MAX",
+    windowEnvVar: "BOT_READ_RATE_LIMIT_WINDOW_SECONDS",
+    defaultMaxAttempts: 300,
     defaultWindowSeconds: 60,
     partition: "bot",
     resetOnSuccess: false,

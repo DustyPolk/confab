@@ -116,7 +116,7 @@ A secret address that lets a tool outside Confab post Messages into one Channel,
 _Avoid_: Bot, integration, app
 
 **Bot**:
-A User that a program acts as, with a key, instead of a person. It takes part in Channels under its own name and Handle, and is in a Channel only while its maker is. Stopping one is final.
+A User that a program acts as, with a key, instead of a person. It takes part in Channels under its own name and Handle, and is in a Channel only while its maker is. It reads the Messages that mention it and the Threads it takes part in, or everything in its Channels if its maker says so. Stopping one is final.
 _Avoid_: App, integration, assistant
 
 **DM**:

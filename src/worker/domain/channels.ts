@@ -9,7 +9,7 @@
  * treated the same here, and callers must run these functions inside a DO
  * transaction.
  */
-import { isBot } from "../../shared/bots";
+import { isBot, type BotReads } from "../../shared/bots";
 import { deriveAvatar } from "../../shared/avatar";
 import type {
   ChannelSummary,
@@ -153,17 +153,21 @@ function listActiveChannelMemberEntries(
   channelId: string,
 ): MemberDirectoryEntry[] {
   return sql
-    .exec<MemberRow>(
-      `SELECT u.id, u.handle, u.display_name, u.avatar_id
+    .exec<MemberRow & { bot_reads: BotReads | null }>(
+      `SELECT u.id, u.handle, u.display_name, u.avatar_id, b.reads AS bot_reads
          FROM channel_members cm
          JOIN users u ON u.id = cm.user_id
          JOIN memberships m ON m.user_id = u.id
+         LEFT JOIN bots b ON b.id = u.id
         WHERE cm.conversation_id = ? AND m.status = 'active'
         ORDER BY u.display_name COLLATE NOCASE ASC, u.handle ASC`,
       channelId,
     )
     .toArray()
-    .map(toMemberEntry);
+    .map((row) => ({
+      ...toMemberEntry(row),
+      ...(row.bot_reads !== null && { botReads: row.bot_reads }),
+    }));
 }
 
 export interface ListPublicChannelsInput {

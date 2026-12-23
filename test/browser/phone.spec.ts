@@ -476,6 +476,13 @@ test("makes a bot by touch, and stops it", async ({ page }) => {
     const body = dialog.locator(".profile-dialog-body");
     expect(await body.evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0);
 
+    const reads = dialog.locator(".bot-reads");
+    await reads.scrollIntoViewIfNeeded();
+    expect((await reads.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    await tap(page, reads);
+    await expect(reads.getByRole("checkbox")).toBeChecked();
+    await expect(reads).toContainText("receives everything posted there");
+
     const stop = dialog.getByRole("button", { name: `Stop ${long}` });
     await stop.scrollIntoViewIfNeeded();
     await tap(page, stop);

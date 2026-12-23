@@ -2233,6 +2233,10 @@ ul.markdown-list ul.markdown-list {
   gap: var(--space-2);
 }
 
+.webhook-row .bot-reads {
+  flex: 1 1 100%;
+}
+
 .webhook-question {
   flex: 1 1 100%;
 }

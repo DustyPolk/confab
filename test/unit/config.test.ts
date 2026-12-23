@@ -458,6 +458,15 @@ describe("RATE_LIMIT_POLICIES and resolveRateLimit", () => {
       resetOnSuccess: false,
     },
     {
+      policy: "botRead",
+      maxEnvVar: "BOT_READ_RATE_LIMIT_MAX",
+      windowEnvVar: "BOT_READ_RATE_LIMIT_WINDOW_SECONDS",
+      defaultMaxAttempts: 300,
+      defaultWindowSeconds: 60,
+      partition: "bot",
+      resetOnSuccess: false,
+    },
+    {
       policy: "adminEmailTest",
       maxEnvVar: "ADMIN_EMAIL_TEST_RATE_LIMIT_MAX",
       windowEnvVar: "ADMIN_EMAIL_TEST_RATE_LIMIT_WINDOW_SECONDS",
