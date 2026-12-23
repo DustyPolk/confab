@@ -8,8 +8,8 @@ import {
   sendDirectMessage,
   sendMessage,
   sendReply,
+  putAvatar,
   tinyPngBytes,
-  uploadAvatar,
   uploadPendingAttachment,
   type RunningApp,
 } from "../harness";
@@ -192,7 +192,9 @@ async function seedHostileWorkspace(app: RunningApp) {
   });
   const status = await member.client.put("/api/auth/me/custom-status", { json: { text: HOSTILE_STATUS } });
   expect(status.status).toBe(200);
-  await uploadAvatar(member.client, { bytes: decompressionBombPng(), contentType: "image/png" });
+  // Shown again and again on every screen, so an Avatar like that is not even stored.
+  const refused = await putAvatar(member.client, { bytes: decompressionBombPng(), contentType: "image/png" });
+  expect(refused.status).toBe(422);
 
   return {
     general,
@@ -254,7 +256,7 @@ test.describe("browser-facing XSS and upload rendering", () => {
       await expect(page.getByTestId("custom-status-text").locator("*")).toHaveCount(0);
       await expectNoInjection(page, "Custom status in a DM");
 
-      // The page survived a 40000x40000 PNG Attachment and Avatar (1.6 gigapixels).
+      // The page survived a 40000x40000 PNG Attachment (1.6 gigapixels).
       expect(crashed).toBe(false);
       expect(await page.evaluate(() => 1 + 1)).toBe(2);
     });

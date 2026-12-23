@@ -1,11 +1,6 @@
 /** Makes a chosen file ready to be a Custom emoji, in the browser. */
-import {
-  CUSTOM_EMOJI_MAX_BYTES,
-  CUSTOM_EMOJI_MAX_SIDE,
-  detectCustomEmojiContentType,
-  isCustomEmojiSizeAllowed,
-} from "../shared/custom-emoji";
-import { mayMove } from "../shared/picture-bytes";
+import { CUSTOM_EMOJI_MAX_BYTES, detectCustomEmojiContentType } from "../shared/custom-emoji";
+import { isPictureSizeAllowed, mayMove, PICTURE_MAX_SIDE } from "../shared/picture-bytes";
 import { stillPictureSize } from "./custom-emoji-state";
 
 /** Says what is wrong with the file, for the person who chose it. */
@@ -29,9 +24,9 @@ export async function preparePicture(file: File): Promise<Blob> {
   if (moves && bytes.byteLength > CUSTOM_EMOJI_MAX_BYTES) {
     throw new UnusablePictureError("A moving picture can have at most 256 KB. Choose a smaller one.");
   }
-  if (moves && !isCustomEmojiSizeAllowed(bytes)) {
+  if (moves && !isPictureSizeAllowed(bytes)) {
     throw new UnusablePictureError(
-      `A moving picture can be at most ${CUSTOM_EMOJI_MAX_SIDE} pixels wide and high. Choose a smaller one.`,
+      `A moving picture can be at most ${PICTURE_MAX_SIDE} pixels wide and high. Choose a smaller one.`,
     );
   }
   const url = URL.createObjectURL(original);

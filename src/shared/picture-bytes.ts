@@ -125,6 +125,18 @@ export function pictureSize(bytes: Uint8Array): PictureSize | null {
   return size === null || size.width === 0 || size.height === 0 ? null : size;
 }
 
+/**
+ * The longest side of an Avatar or Custom emoji, in pixels. A small file can hold
+ * an enormous picture, and every browser that shows it needs memory for all of its pixels.
+ */
+export const PICTURE_MAX_SIDE = 1024;
+
+/** Whether everyone's browser can be asked to draw it. False too when the bytes don't say how large it is. */
+export function isPictureSizeAllowed(bytes: Uint8Array): boolean {
+  const size = pictureSize(bytes);
+  return size !== null && Math.max(size.width, size.height) <= PICTURE_MAX_SIDE;
+}
+
 /** Whether drawing the picture again could lose its movement. */
 export function mayMove(bytes: Uint8Array): boolean {
   if (isGif(bytes)) {
