@@ -156,7 +156,7 @@ describe("bots", () => {
     expect(refusal(taken)).toEqual([409, "handle_taken"]);
     expect(taken.json<ApiErrorBody>().error.fields).toHaveProperty("handle");
     const invalid = await askForBot(carol, { handle: "Not A Handle", displayName: "", code: "1" });
-    expect(invalid.status).toBe(400);
+    expect(invalid.status).toBe(422);
     expect(Object.keys(invalid.json<ApiErrorBody>().error.fields!).sort()).toEqual([
       "code",
       "displayName",
@@ -290,8 +290,8 @@ describe("bots", () => {
     const other = await say(key, channelId, "Backup failed", "run-1");
     expect([other.status, other.code]).toEqual([409, "client_message_id_conflict"]);
     expect(await messages(alice, channelId)).toHaveLength(1);
-    expect((await say(key, channelId, "x".repeat(100_000))).status).toBeGreaterThanOrEqual(400);
-    expect((await say(key, channelId, "  ")).status).toBe(400);
+    expect((await say(key, channelId, "x".repeat(100_000))).status).toBe(422);
+    expect((await say(key, channelId, "  ")).status).toBe(422);
   });
 
   it("mentions people by Handle, and alerts nobody with @channel or @here", async () => {
@@ -435,13 +435,13 @@ describe("bots", () => {
     const tasks = `/api/projects/${project.id}/tasks`;
     expect(
       (await alice.client.post(tasks, { json: { title: "Task", assigneeId: bot.id } })).status,
-    ).toBeGreaterThanOrEqual(400);
+    ).toBe(422);
     const { task } = (await alice.client.post(tasks, { json: { title: "Task" } })).json<{
       task: { id: string };
     }>();
     expect(
       (await alice.client.patch(`/api/tasks/${task.id}`, { json: { assigneeId: bot.id } })).status,
-    ).toBeGreaterThanOrEqual(400);
+    ).toBe(422);
   });
 
   it("takes its key only on its own routes, which take no session", async () => {

@@ -9,7 +9,7 @@ const WHAT_HAPPENED: Readonly<Record<TwoFactorNoticeKind, string>> = {
   turned_off: "Two-factor sign-in was turned off for your account",
   turned_off_by_operator:
     "Whoever runs this server turned off two-factor sign-in for your account",
-  recovery_code_used: "Someone signed in to your account with a recovery code",
+  recovery_code_used: "A recovery code was used for your account",
 };
 
 /**

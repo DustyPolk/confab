@@ -41,6 +41,7 @@ import {
   rateLimitedResponse,
   readJsonObject,
   unauthenticatedResponse,
+  validationErrorResponse,
   type ApiAuthContext,
   type ApiBotContext,
 } from "../http";
@@ -59,9 +60,6 @@ import {
 type BotParams = ApiAuthContext<{ readonly botId: string }>;
 
 const botNotFoundResponse = (): Response => errorResponse(404, "bot_not_found", "Bot not found.");
-
-const invalidInput = (fields: Record<string, string>): Response =>
-  errorResponse(400, "validation_failed", "Please correct the highlighted fields.", undefined, fields);
 
 const tooManyChangesResponse = (retryAfterSeconds: number): Response =>
   rateLimitedResponse(retryAfterSeconds, "Too many bot changes. Try again shortly.");
@@ -183,7 +181,7 @@ export async function handleBotCreate(context: ApiAuthContext): Promise<Response
   const input = validateBotInput(body.value);
   const proof = readProofFields(body.value);
   if (!input.ok || !proof.ok) {
-    return invalidInput({
+    return validationErrorResponse({
       ...(input.ok ? {} : input.fields),
       ...(proof.ok ? {} : proof.fields),
     });
@@ -210,7 +208,7 @@ export async function handleBotKeyReplace(context: BotParams): Promise<Response>
   }
   const proof = readProofFields(body.value);
   if (!proof.ok) {
-    return invalidInput(proof.fields);
+    return validationErrorResponse(proof.fields);
   }
   const identity = await proveIdentity(context, proof);
   if (!identity.ok) {
@@ -281,7 +279,7 @@ async function readBotMessage(
   }
   return {
     ok: false,
-    response: invalidInput({
+    response: validationErrorResponse({
       ...(text.ok ? {} : { text: text.message }),
       ...(id.ok ? {} : { id: id.message }),
     }),
@@ -400,7 +398,7 @@ async function react(
 ): Promise<Response> {
   const emoji = validateReactionEmoji(rawEmoji);
   if (!emoji.ok) {
-    return invalidInput({ emoji: emoji.message });
+    return validationErrorResponse({ emoji: emoji.message });
   }
   const workspace = getWorkspace(ctx);
   const input = { keyHash: botKeyHash, messageId, emoji: emoji.value };
