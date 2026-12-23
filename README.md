@@ -60,6 +60,8 @@ A one-minute walkthrough. Select the preview for the full-quality video, or reco
   links, Attachments, sidebar Channels and DMs, and Members, with the browser menu kept in the
   composer, over selected text, and with Shift held.
 - **Realtime:** live updates over WebSockets and online Presence.
+- **Custom status:** an emoji, a short text, or both beside your name, such as "In a meeting", which can end by
+  itself. Set it in your own menu, at the bottom of the sidebar.
 - **Operations:** Caddy with automatic TLS, hardened production containers, JSON logs, a health
   endpoint, and quiesced backups with verified restores.
 
@@ -389,7 +391,7 @@ the logs name the setting, because sending nothing silently would be worse.
 | `MESSAGE_SEND_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `120` / `60` | Message and Thread Reply creation attempts per Member. |
 | `MESSAGE_EDIT_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `60` | Message editing attempts per Member. |
 | `REACTION_TOGGLE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `120` / `60` | Reaction add/remove attempts per Member (hard 50-distinct-emoji cap per Message). |
-| `PROFILE_UPDATE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `20` / `900` | Profile change attempts per Member, such as a new Display name. |
+| `PROFILE_UPDATE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `20` / `900` | Profile change attempts per Member, such as a new Display name or Custom status. |
 | `SESSION_END_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `900` | Devices a Member signs out from "Where you're signed in". |
 | `ADMIN_RESET_CANCEL_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `20` / `900` | Attempts per Member to cancel a reset link that an Admin made for them. |
 | `REALTIME_UPGRADE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `60` | `/ws` WebSocket upgrade attempts per authenticated User. |

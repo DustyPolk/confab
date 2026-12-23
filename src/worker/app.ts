@@ -74,6 +74,11 @@ import {
   handleLaterRemove,
   handleLaterSave,
 } from "./routes/later-list";
+import {
+  handleCustomStatusClear,
+  handleCustomStatusList,
+  handleCustomStatusSet,
+} from "./routes/custom-status";
 import { handleThreadList } from "./routes/thread-list";
 import { handleOpening } from "./routes/opening";
 import { handlePasswordResetRequest } from "./routes/password-reset-request";
@@ -198,6 +203,9 @@ export const API_ROUTES = defineRoutes<Env, ExecutionContext, AuthContext>((r) =
   r.member("PUT", "/api/auth/me/avatar", handleAvatarUpload),
   r.member("DELETE", "/api/auth/me/avatar", handleAvatarRemove),
   r.member("GET", "/api/avatars/:avatarId", handleAvatarDownload),
+  r.member("GET", "/api/custom-statuses", handleCustomStatusList),
+  r.member("PUT", "/api/auth/me/custom-status", handleCustomStatusSet),
+  r.member("DELETE", "/api/auth/me/custom-status", handleCustomStatusClear),
 
   // Invites & Password Resets
   r.public("POST", "/api/invites/inspect", handleInviteInspect),

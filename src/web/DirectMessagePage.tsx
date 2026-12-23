@@ -7,6 +7,7 @@ import type {
   NotificationPreferenceLevel,
 } from "../shared/api";
 import { directMessageName, directMessagePeople } from "../shared/dm";
+import { CustomStatusMark, CustomStatusText } from "./custom-status";
 import { LoadingNote, useConnection } from "./connection";
 import { ConversationPinsPanel } from "./ConversationPinsPanel";
 import type { MarkedUnread } from "./conversation-sync";
@@ -148,6 +149,12 @@ export function DirectMessagePage({
             />
             <div className="dm-header-copy">
               <h2 title={isGroup ? name : undefined}>{name}</h2>
+              {isGroup ? null : (
+                <span className="dm-custom-status">
+                  <CustomStatusMark userId={counterpart.id} />
+                  <CustomStatusText userId={counterpart.id} className="conversation-status-text" />
+                </span>
+              )}
               <p className="conversation-subtitle">
                 {isGroup
                   ? `Group message in ${session.workspace.name}`

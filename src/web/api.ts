@@ -25,6 +25,9 @@ import type {
   LogoutResponse,
   MemberDirectoryResponse,
   MembershipStatus,
+  CustomStatus,
+  CustomStatusListResponse,
+  CustomStatusResponse,
   LaterIdsResponse,
   LaterListResponse,
   MentionListResponse,
@@ -611,6 +614,26 @@ export function fetchLaterPage(
 /** GET /api/later/ids: the Messages on the acting Member's Later list. */
 export function fetchLaterIds(signal?: AbortSignal): Promise<LaterIdsResponse> {
   return requestJson<LaterIdsResponse>("/api/later/ids", { method: "GET", signal });
+}
+
+/** GET /api/custom-statuses: everyone's in the Workspace. */
+export function fetchCustomStatuses(signal?: AbortSignal): Promise<CustomStatusListResponse> {
+  return requestJson<CustomStatusListResponse>("/api/custom-statuses", { method: "GET", signal });
+}
+
+const OWN_CUSTOM_STATUS_PATH = "/api/auth/me/custom-status";
+
+/** PUT /api/auth/me/custom-status: the acting Member's own. */
+export function setCustomStatus(customStatus: CustomStatus): Promise<CustomStatusResponse> {
+  return requestJson<CustomStatusResponse>(OWN_CUSTOM_STATUS_PATH, {
+    method: "PUT",
+    body: JSON.stringify(customStatus),
+  });
+}
+
+/** DELETE /api/auth/me/custom-status */
+export function clearCustomStatus(): Promise<CustomStatusResponse> {
+  return requestJson<CustomStatusResponse>(OWN_CUSTOM_STATUS_PATH, { method: "DELETE" });
 }
 
 /**

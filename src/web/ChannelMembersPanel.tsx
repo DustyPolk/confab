@@ -8,6 +8,7 @@ import type {
 import { isBot } from "../shared/bots";
 import { ApiRequestError } from "./api";
 import { AuthorBadge } from "./AuthorBadge";
+import { CustomStatusText } from "./custom-status";
 import { sortMembers } from "./channel-members";
 import { CloseIcon } from "./Icons";
 import { MemberPicker } from "./MemberPicker";
@@ -230,6 +231,7 @@ export function ChannelMembersPanel({
                         {isSelf ? <span className="member-you">You</span> : null}
                       </span>
                       <span className="channel-member-handle">@{member.handle}</span>
+                      <CustomStatusText userId={member.id} className="channel-member-handle" />
                       {member.botReads !== undefined ? (
                         <span className="channel-member-handle">
                           {member.botReads === "all"

@@ -1,6 +1,7 @@
 import type { MemberDirectoryEntry } from "../shared/api";
 import { useAppMenuActions } from "./context-menu/app-actions";
 import { CloseIcon } from "./Icons";
+import { CustomStatusMark, CustomStatusText } from "./custom-status";
 import { usePresence } from "./presence";
 import { UserAvatar } from "./UserAvatar";
 
@@ -52,9 +53,11 @@ export function GroupPeoplePanel({
                 <span className="channel-member-copy">
                   <span className="channel-member-name-line">
                     <span className="channel-member-name">{member.displayName}</span>
+                    <CustomStatusMark userId={member.id} />
                     {member.id === self.id ? <span className="member-you">You</span> : null}
                   </span>
                   <span className="channel-member-handle">@{member.handle}</span>
+                  <CustomStatusText userId={member.id} className="channel-member-handle" />
                 </span>
                 {member.id !== self.id && appActions !== null ? (
                   <button

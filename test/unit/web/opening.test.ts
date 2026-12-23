@@ -42,6 +42,7 @@ const answer = {
   session: {},
   conversations: { conversations: [] },
   laterIds: { messageIds: [], reminders: [] },
+  customStatuses: { customStatuses: [] },
   channels: null,
   conversation: {
     id: ROOM,

@@ -20,6 +20,7 @@ import type {
 import { deriveOneTimeTokenStatus } from "../auth/one-time-token";
 import { isActiveAdmin, isActiveMember, revokeSessionsForUser } from "./auth";
 import { listJoinedChannels, removeFromPrivateChannels } from "./channels";
+import { readCustomStatus } from "./custom-status";
 import { ensureConversationReadPosition } from "./read-state";
 import { adminMemberRateLimitBucket, consumeRateLimit } from "./rate-limit";
 import type { DomainSqlStorage } from "./sql-storage";
@@ -261,6 +262,8 @@ export type UpdateMemberResult =
       changedChannelIds: string[];
       /** Members whose pending reset link ended because the Admin who made it lost that role. */
       endedResetUserIds: string[];
+      /** Deactivating the Member took a Custom status away that others may still show. */
+      clearedCustomStatus: boolean;
     }
   | { status: "forbidden" }
   | { status: "not_found" }
@@ -347,6 +350,7 @@ export function updateMember(
   const statusChanged = newStatus !== currentStatus;
   let changedChannelIds: string[] = [];
   let endedResetUserIds: string[] = [];
+  let clearedCustomStatus = false;
   if (roleChanged || statusChanged) {
     const now = new Date(nowMs).toISOString();
     if (roleChanged) {
@@ -359,6 +363,8 @@ export function updateMember(
     }
     if (statusChanged) {
       if (newStatus === "deactivated") {
+        // A trigger clears it with the Membership.
+        clearedCustomStatus = readCustomStatus(sql, input.targetUserId, nowMs) !== null;
         sql.exec(
           "UPDATE memberships SET status = 'deactivated', updated_at = ? WHERE user_id = ?",
           now,
@@ -439,5 +445,5 @@ export function updateMember(
   if (member === null) {
     return { status: "not_found" };
   }
-  return { status: "updated", member, changedChannelIds, endedResetUserIds };
+  return { status: "updated", member, changedChannelIds, endedResetUserIds, clearedCustomStatus };
 }

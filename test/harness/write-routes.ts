@@ -97,6 +97,8 @@ export const WRITE_ROUTES: Readonly<Record<string, WriteRoute>> = {
     file: { bytes: new Uint8Array([1]), headers: { "content-type": "image/png" } },
   },
   "DELETE /api/auth/me/avatar": {},
+  "PUT /api/auth/me/custom-status": { json: { text: "At lunch" } },
+  "DELETE /api/auth/me/custom-status": {},
   "DELETE /api/auth/sessions/:sessionId": {},
   "DELETE /api/auth/me/admin-reset/:resetId": {},
 

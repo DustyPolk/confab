@@ -2324,6 +2324,37 @@ export const MIGRATIONS: readonly Migration[] = [
       END`,
     ],
   },
+  {
+    version: 44,
+    name: "custom_statuses",
+    statements: [
+      // What a Member says they are up to. One that has ended stays until somebody
+      // sets another one, and no read gives it out.
+      `CREATE TABLE custom_statuses (
+        user_id TEXT PRIMARY KEY REFERENCES users(id),
+        emoji TEXT CHECK (length(emoji) BETWEEN 1 AND 16),
+        text TEXT NOT NULL CHECK (length(text) <= 80),
+        ends_at TEXT,
+        updated_at TEXT NOT NULL,
+        CHECK (emoji IS NOT NULL OR text <> '')
+      ) WITHOUT ROWID`,
+      `CREATE TRIGGER custom_statuses_of_active_people
+      BEFORE INSERT ON custom_statuses
+      WHEN EXISTS (SELECT 1 FROM bots WHERE id = NEW.user_id)
+        OR NOT EXISTS (
+          SELECT 1 FROM memberships WHERE user_id = NEW.user_id AND status = 'active'
+        )
+      BEGIN
+        SELECT RAISE(ABORT, 'only an active Member can have a Custom status');
+      END`,
+      `CREATE TRIGGER custom_statuses_go_with_membership
+      AFTER UPDATE OF status ON memberships
+      WHEN NEW.status = 'deactivated'
+      BEGIN
+        DELETE FROM custom_statuses WHERE user_id = NEW.user_id;
+      END`,
+    ],
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

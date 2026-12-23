@@ -123,6 +123,8 @@ test("uses the whole app by touch on a phone", async ({ page }) => {
     expect((await lost.get("/api/auth/me")).status).toBe(401);
     await tap(page, page.getByRole("button", { name: "Close" }));
     await tap(page, tabs.getByRole("button", { name: "You" }));
+    // The menu is taller than a small phone, so it scrolls.
+    await page.getByRole("menuitem", { name: "Members" }).scrollIntoViewIfNeeded();
     await tap(page, page.getByRole("menuitem", { name: "Members" }));
     await expect(page.getByRole("heading", { name: "Members", exact: true })).toBeVisible();
     await tap(page, back);

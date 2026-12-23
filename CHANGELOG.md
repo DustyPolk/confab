@@ -12,11 +12,12 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 ### Upgrade notes
 
 - **Take and check a backup first. You can't go back by starting the older version.** The database
-  migrates from schema 38 to 43 (Migration 39: the Message a Task was made from; Migration 40: the Later list;
+  migrates from schema 38 to 44 (Migration 39: the Message a Task was made from; Migration 40: the Later list;
   Migration 41: Reminders; Migration 42: the newest Reply of each Thread, for the Threads view; Migration 43: read positions that can move
-  back).
+  back; Migration 44: Custom statuses).
 - A tab that was open during the upgrade doesn't show others' changes to Tasks live until it is reloaded.
-  It also can't mark as read what you marked unread since.
+  It also can't mark as read what you marked unread since, and misses a new name or picture of someone who has a
+  Custom status.
 
 ### Added
 
@@ -40,6 +41,11 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   unread again, on all your devices. It stays unread, also when new Messages arrive, until you open the
   Conversation or Thread again or send something there. A line shows where the new Messages start. For a Reply,
   you need to take part in the Thread. Nobody else sees it, and it sends no notification.
+- **Custom status.** "Set a status" in your own menu shows an emoji, a text of up to 80 characters, or both beside
+  your name for everyone in the Workspace. Pick a ready one, such as "In a meeting" or "On vacation", or write your
+  own. It goes by itself in 30 minutes, in an hour, at the end of the day or week, or at a time you choose. Point at
+  the emoji to read the text, or look in the DM or the list of Members. It doesn't change the green dot or hold back
+  notifications.
 
 ### Changed
 

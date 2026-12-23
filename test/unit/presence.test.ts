@@ -101,7 +101,7 @@ describe("createPresenceStore", () => {
         handle: "bob",
         displayName: "Bob",
         avatar: { initials: "BO", color: "#0f766e", imageUrl: null },
-      }),
+      }, null),
     );
     realtime.emit(buildSessionRevokedEvent("session_revoked"));
     expect(notifications).toBe(3);

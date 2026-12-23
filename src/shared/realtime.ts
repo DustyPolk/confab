@@ -12,6 +12,7 @@ import {
   type AdminResetNotice,
   type ConversationReadState,
   type ConversationSummary,
+  type CustomStatus,
   type MemberDirectoryEntry,
   type Message,
   type MessageMention,
@@ -22,6 +23,7 @@ import {
 } from "./api";
 import type { PushPayload } from "./push";
 import { hasExactKeys, isAvatar } from "./avatar";
+import { isCustomStatus } from "./custom-status";
 import { isReservedMentionHandle } from "./mentions";
 import {
   isProjectUpdatedPayload,
@@ -198,12 +200,13 @@ export interface ReadStateUpdatedPayload {
 
 /**
  * `user.updated` carries one User's public Workspace directory identity
- * (`id`, `handle`, `displayName`, `avatar`) after a Display name or Avatar
- * change. Never carries emails, Membership roles/statuses, or private
+ * (`id`, `handle`, `displayName`, `avatar`) after a Display name, Avatar,
+ * or Custom status change. `customStatus` is always the one that counts now: without it, the
+ * User has none. Never carries emails, Membership roles/statuses, or private
  * Conversation metadata (ADR-0003).
  */
 export interface UserUpdatedPayload {
-  user: MemberDirectoryEntry;
+  user: MemberDirectoryEntry & { customStatus?: CustomStatus };
 }
 
 /** Whether an active Member currently has at least one live Workspace WebSocket. */
@@ -589,9 +592,14 @@ export function buildSessionRevokedEvent(reason: RealtimeRevocationReason): Sess
 
 /**
  * Builds one email-free `user.updated` envelope carrying strictly the four
- * public Workspace directory fields (ID, Handle, Display name, Avatar).
+ * public Workspace directory fields (ID, Handle, Display name, Avatar), and the
+ * Custom status when there is one. A tab from before Custom statuses ignores an
+ * event with a field it doesn't know, so none is left out instead of sent as null.
  */
-export function buildUserUpdatedEvent(user: MemberDirectoryEntry): UserUpdatedEvent {
+export function buildUserUpdatedEvent(
+  user: MemberDirectoryEntry,
+  customStatus: CustomStatus | null,
+): UserUpdatedEvent {
   return {
     type: "user.updated",
     payload: {
@@ -604,6 +612,7 @@ export function buildUserUpdatedEvent(user: MemberDirectoryEntry): UserUpdatedEv
           color: user.avatar.color,
           imageUrl: user.avatar.imageUrl,
         },
+        ...(customStatus === null ? {} : { customStatus }),
       },
     },
   };
@@ -819,7 +828,7 @@ function isUniqueNonEmptyStringList(value: unknown): value is string[] {
 }
 
 /**
- * Strict email-free User directory identity check for `user.updated` events:
+ * Strict email-free User directory identity check for Mentions and `user.updated` events:
  * exactly the four public fields (`id`, `handle`, `displayName`, `avatar`) and
  * nothing else, with `isAvatar` enforcing exact Avatar keys and `imageUrl`.
  */
@@ -837,6 +846,15 @@ function isUserDirectoryIdentity(value: unknown): value is MemberDirectoryEntry 
     return false;
   }
   return isAvatar(value.avatar);
+}
+
+/** The User of a `user.updated` event: the directory identity, with or without a Custom status. */
+function isUpdatedUser(value: unknown): value is UserUpdatedPayload["user"] {
+  if (!isRecord(value) || !Object.hasOwn(value, "customStatus")) {
+    return isUserDirectoryIdentity(value);
+  }
+  const { customStatus, ...identity } = value;
+  return isCustomStatus(customStatus) && isUserDirectoryIdentity(identity);
 }
 
 /**
@@ -1172,7 +1190,7 @@ export function parseRealtimeEvent(raw: unknown): RealtimeEvent | null {
   if (raw.type === "user.updated") {
     if (
       !hasExactKeys(payload, USER_UPDATED_PAYLOAD_KEYS) ||
-      !isUserDirectoryIdentity(payload.user)
+      !isUpdatedUser(payload.user)
     ) {
       return null;
     }
