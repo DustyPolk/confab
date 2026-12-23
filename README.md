@@ -393,7 +393,7 @@ the logs name the setting, because sending nothing silently would be worse.
 | `WEBHOOK_WRITE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `30` / `900` | Webhooks added, deleted, or given a new address, per Member. |
 | `WEBHOOK_POST_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `60` | Messages that one webhook posts. |
 | `WEBHOOK_UNKNOWN_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `60` | Posts to webhook addresses that lead nowhere, per client IP. |
-| `BOT_WRITE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `30` / `900` | Bots made, stopped, or given a new key, per Member. |
+| `BOT_WRITE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `30` / `900` | Bots made, stopped, given a new key, or switched in what they read, per Member. |
 | `BOT_POST_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `60` | Messages that one bot posts. |
 | `BOT_READ_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `300` / `60` | How often one bot asks for new Messages or a Thread. |
 | `CHANNEL_MEMBERSHIP_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `60` | Channel joins, leaves, and adding or removing a member, together, per Member. |

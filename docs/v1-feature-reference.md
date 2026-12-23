@@ -2387,7 +2387,8 @@ A bot is a program outside Confab that takes part in Channels under its own name
   of members, `botReads` says which. A Thread it may not read answers `404 message_not_found`.
 - Asking for updates: `after` is the `cursor` of an earlier answer, and says that its Messages were handled.
   Without it, the same Messages come again. `cursor` is null when nothing is new. It can also come without
-  Messages, after ones that aren't for the bot. An answer holds up to 50 Messages, oldest first in each
+  Messages, after ones that aren't for the bot. Send it back then too, or each request looks through them
+  again. An answer holds up to 50 Messages, oldest first in each
   Channel, without the bot's own.
 - `wait` is how many seconds to wait for a Message if there is none, from 0 to 10. A bot has one waiting
   request: a newer one ends it.

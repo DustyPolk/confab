@@ -653,6 +653,16 @@ describe("bots", () => {
     ]);
   });
 
+  it("skips nothing when its maker lets it read more while it waits", async () => {
+    const { bot, key } = await makeBot(bob);
+    const channelId = await channelOf([bob.id, bot.id]);
+    await post(bob, channelId, "Not for it yet");
+    const waiting = getUpdates(key, null, 2);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    await chooseReads(bob, bot.id, "all");
+    expect(texts(await waiting)).toEqual(["Not for it yet"]);
+  });
+
   it("gets what it didn't confirm again, in batches, and never moves back", async () => {
     const { bot, key } = await makeBot(bob);
     const channelId = await channelOf([bob.id, bot.id]);

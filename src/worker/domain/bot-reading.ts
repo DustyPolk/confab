@@ -168,7 +168,19 @@ export function confirmBotUpdates(
   if (admitted.status !== "ok") {
     return admitted;
   }
-  for (const [channelId, sequence] of Object.entries(input.handled)) {
+  // By the bot's Channels, because a cursor can name any number of others.
+  const channels = sql
+    .exec<{ id: string }>(
+      "SELECT conversation_id AS id FROM channel_members WHERE user_id = ?",
+      admitted.botId,
+    )
+    .toArray();
+  const handled = new Map(Object.entries(input.handled));
+  for (const { id: channelId } of channels) {
+    const sequence = handled.get(channelId);
+    if (sequence === undefined) {
+      continue;
+    }
     sql.exec(
       `UPDATE conversation_read_positions
           SET read_sequence = MIN(?1, (SELECT last_sequence FROM conversations WHERE id = ?2)),
@@ -225,9 +237,10 @@ export function readBotThread(
   const replies = sql
     .exec<BotMessageRow>(
       `${MESSAGE_SELECT}
-        WHERE m.root_message_id = ? AND m.deleted_at IS NULL
+        WHERE m.conversation_id = ? AND m.root_message_id = ? AND m.deleted_at IS NULL
         ORDER BY m.sequence DESC LIMIT ?`,
       botId,
+      message.conversation_id,
       rootMessageId,
       MAX_THREAD_REPLIES,
     )

@@ -55,4 +55,4 @@ The program asks for new Messages and can wait up to 10 seconds for one (`POST /
 - Whoever has the key can read and post as the bot until it is replaced.
 - A program that waits holds up a restart of the server for up to 10 seconds, which is why it can't wait longer.
 - Each Message costs more work for each waiting bot that may read it.
-- A Mention added later by editing a Message makes the bot take part in its Thread. It doesn't send the bot that Message if the bot has moved past it.
+- A Mention added later by editing a Message makes the bot take part in its Thread. It doesn't send the bot that Message if the bot has moved past it, or was already sent a cursor that covers it. The same goes for a switch to everything.

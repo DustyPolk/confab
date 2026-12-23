@@ -6,7 +6,6 @@ import {
 } from "../../shared/bots";
 import type { BotCursor } from "../domain/bot-reading";
 import {
-  MAX_MESSAGE_JSON_BODY_BYTES,
   botKeyInvalidResponse,
   getWorkspace,
   jsonResponse,
@@ -17,6 +16,9 @@ import {
   type ApiBotContext,
 } from "../http";
 import { base64UrlDecode, base64UrlEncode } from "../security/tokens";
+
+/** Room for a cursor over several hundred Channels. */
+const MAX_UPDATES_BODY_BYTES = 32 * 1024;
 
 const tooManyReadsResponse = (retryAfterSeconds: number): Response =>
   rateLimitedResponse(retryAfterSeconds, "Asked too often. Try again later.");
@@ -51,7 +53,7 @@ function decodeCursor(raw: unknown): BotCursor | null {
 
 /** POST /api/bot/updates, with `{ after?, wait? }`. */
 export async function handleBotUpdates({ request, ctx, botKeyHash }: ApiBotContext): Promise<Response> {
-  const body = await readJsonObject(request, MAX_MESSAGE_JSON_BODY_BYTES);
+  const body = await readJsonObject(request, MAX_UPDATES_BODY_BYTES);
   if (!body.ok) {
     return body.response;
   }

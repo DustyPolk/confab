@@ -2395,9 +2395,11 @@ export class Workspace extends DurableObject<Env> {
     }
     const wait = this.botWaits.start(confirmed.botId, input.waitMs);
     try {
-      for (;;) {
+      // Once more when the wait is over: the cursor passes what the bot may not read, so it must not
+      // come from a look before its maker let it read more.
+      for (let waiting = true; ; waiting = await wait.next()) {
         const result = await this.runner.run((sql) => readBotUpdatesInTransaction(sql, input.keyHash));
-        if (result.status !== "ok" || result.messages.length > 0 || !(await wait.next())) {
+        if (result.status !== "ok" || result.messages.length > 0 || !waiting) {
           return result;
         }
       }

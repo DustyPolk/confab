@@ -180,6 +180,7 @@ export const WRITE_ROUTES: Readonly<Record<string, WriteRoute>> = {
   "PATCH /api/bots/:botId": { json: { reads: "all" } },
   "DELETE /api/bots/:botId": {},
   "DELETE /api/admin/bots/:botId": {},
+  "POST /api/bot/updates": { json: {} },
   "POST /api/bot/channels/:channelId/messages": { json: { text: "Backup finished" } },
   "POST /api/bot/messages/:messageId/replies": { json: { text: "Details" } },
   "POST /api/bot/messages/:messageId/reactions": { json: { emoji: "👍" } },
