@@ -7,6 +7,7 @@ import type { AuthSessionResponse, CustomEmojiResponse } from "../../src/shared/
 import {
   addReaction,
   completeFirstRunSetup,
+  gifBytes,
   joinViaInvite,
   sendMessage,
   uniquePassword,
@@ -108,6 +109,7 @@ async function openPage(page: Page): Promise<void> {
   await item.scrollIntoViewIfNeeded();
   await item.click();
   await expect(page.getByRole("heading", { level: 2, name: "Custom emoji" })).toBeVisible();
+  await expect(page).toHaveTitle(/Custom emoji · .+ · Confab$/);
 }
 
 async function openPicker(page: Page, text: string) {
@@ -142,6 +144,11 @@ test("a Member adds an emoji, reacts with it, and removes it again", async ({ pa
     await expect(dialog(page).getByText("Choose a PNG, JPEG, WebP, or GIF picture.")).toBeVisible();
     await choose(page, "huge.gif", Buffer.concat([MOVING_GIF, Buffer.alloc(256 * 1024)]));
     await expect(dialog(page).getByText("A moving picture can have at most 256 KB.")).toBeVisible();
+    await choose(page, "wide.gif", Buffer.from(gifBytes({ width: 1025, frames: [[0, 0, 1, 1], [0, 0, 1, 1]] })));
+    await expect(dialog(page).getByText("A moving picture can be at most 1024 pixels")).toBeVisible();
+    // A GIF that stands still is drawn again like any other still picture.
+    await choose(page, "still.gif", Buffer.concat([gifBytes({ width: 1025 }), Buffer.alloc(256 * 1024)]));
+    await expect(dialog(page).getByRole("alert")).toHaveCount(0);
     await choose(page, "Ship It!.png", png(1200, 600));
     await expect(dialog(page).getByRole("alert")).toHaveCount(0);
     const name = dialog(page).getByLabel("Name", { exact: true });
@@ -299,6 +306,39 @@ test("a moving picture stands still for less motion, and one that doesn't load s
     await expect(chips.first().locator("img")).toBeVisible();
     await expect(canvas).toHaveCount(0);
     expect(await chips.first().boundingBox()).toEqual(still);
+
+    // Once it can be loaded it shows, without a reload.
+    await page.unroute(`**/api/custom-emoji/${brokenId}`);
+    await expect(chips.nth(1).locator("img")).toHaveJSProperty("naturalWidth", 9, { timeout: 20_000 });
+    await expect(chips.nth(1)).not.toContainText(":broken:");
+  });
+});
+
+test("adding one while the list could not be loaded doesn't hide the others", async ({ page }) => {
+  await withApp(async (app) => {
+    const { admin, bob, messageId } = await setUp(app);
+    await upload(admin, "from_ada", png(9, 9));
+    await addReaction(admin, messageId, ":from_ada:");
+    // The list comes with the opening answer, so both have to fail.
+    await page.route(/\/api\/opening/, async (route) => {
+      const response = await route.fetch();
+      const answer = await response.json();
+      delete answer.opened?.customEmoji;
+      await route.fulfill({ response, json: answer });
+    });
+    await page.route("**/api/custom-emoji", (route) => route.fulfill({ status: 500, body: "{}" }));
+    await signInThroughUi(page, app, bob.email, bob.password);
+    await openPage(page);
+    await expect(page.getByRole("button", { name: "Try again" })).toBeVisible();
+    await page.getByRole("button", { name: "Add emoji", exact: true }).click();
+    await choose(page, "mine.png", png(9, 9));
+    await expect(dialog(page).getByLabel("Name", { exact: true })).toBeFocused();
+    await page.unroute("**/api/custom-emoji");
+    await page.keyboard.press("Enter");
+    await expect(dialog(page)).toHaveCount(0);
+    await expect(row(page, "mine")).toBeVisible();
+    await expect(row(page, "from_ada")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Try again" })).toHaveCount(0);
   });
 });
 

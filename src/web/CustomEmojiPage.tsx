@@ -14,7 +14,6 @@ import { preparePicture, UnusablePictureError } from "./custom-emoji-picture";
 import {
   findCustomEmoji,
   nameFromFile,
-  NO_CUSTOM_EMOJI,
   readNameSearch,
   withEmoji,
   withoutEmoji,
@@ -152,7 +151,12 @@ function LoadedPage({
       {dialog === null ? null : dialog === "add" ? (
         <AddDialog
           onAdded={(emoji) => {
-            change((set) => withEmoji(set, emoji), NO_CUSTOM_EMOJI);
+            // Without the list the others are unknown, and starting one here would say there are none.
+            if (store.getSnapshot().value === null) {
+              retry();
+            } else {
+              change((set) => withEmoji(set, emoji));
+            }
             announce?.({ text: `${customEmojiText(emoji.name)} was added.`, failed: false });
             setDialog(null);
           }}

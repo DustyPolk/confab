@@ -7,7 +7,9 @@ import type {
 import {
   CUSTOM_EMOJI_MAX_BYTES,
   CUSTOM_EMOJI_MAX_COUNT,
+  CUSTOM_EMOJI_MAX_SIDE,
   detectCustomEmojiContentType,
+  isCustomEmojiSizeAllowed,
   validateCustomEmojiName,
   type CustomEmojiContentType,
 } from "../../shared/custom-emoji";
@@ -33,6 +35,10 @@ const PICTURE: PictureKind<CustomEmojiContentType> = {
   tooLarge: "A picture can be at most 256 KB.",
   wrongKind: "Use a PNG, JPEG, WebP, or GIF picture.",
   detect: detectCustomEmojiContentType,
+  problem: (bytes) =>
+    isCustomEmojiSizeAllowed(bytes)
+      ? null
+      : `Use a picture that is at most ${CUSTOM_EMOJI_MAX_SIDE} pixels wide and high.`,
 };
 
 const notFoundResponse = (): Response =>

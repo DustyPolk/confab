@@ -6,11 +6,17 @@
  */
 import type { CustomEmoji } from "./api";
 import { ALLOWED_AVATAR_CONTENT_TYPES, detectAvatarImageContentType } from "./avatar";
+import { pictureSize } from "./picture-bytes";
 import type { ValidationResult } from "./validation";
 
 /** With its two colons, the longest name fits the 32 characters that a stored Reaction may have. */
 export const CUSTOM_EMOJI_NAME_MAX = 30;
 export const CUSTOM_EMOJI_MAX_BYTES = 256 * 1024;
+/**
+ * The longest side, in pixels. A small file can hold an enormous picture, and
+ * every browser that shows it needs memory for all of its pixels.
+ */
+export const CUSTOM_EMOJI_MAX_SIDE = 1024;
 export const CUSTOM_EMOJI_MAX_COUNT = 500;
 
 export const CUSTOM_EMOJI_CONTENT_TYPES = [...ALLOWED_AVATAR_CONTENT_TYPES, "image/gif"] as const;
@@ -46,6 +52,12 @@ export function customEmojiNameIn(text: string): string | null {
 export function detectCustomEmojiContentType(bytes: Uint8Array): CustomEmojiContentType | null {
   const start = String.fromCharCode(...bytes.subarray(0, 6));
   return start === "GIF87a" || start === "GIF89a" ? "image/gif" : detectAvatarImageContentType(bytes);
+}
+
+/** Whether everyone's browser can be asked to draw it. False too when the bytes don't say how large it is. */
+export function isCustomEmojiSizeAllowed(bytes: Uint8Array): boolean {
+  const size = pictureSize(bytes);
+  return size !== null && Math.max(size.width, size.height) <= CUSTOM_EMOJI_MAX_SIDE;
 }
 
 /** Never gets another picture: replacing one means a new emoji with a new ID. */

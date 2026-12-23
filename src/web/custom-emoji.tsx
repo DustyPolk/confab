@@ -103,6 +103,37 @@ function whenSeen(element: Element, callback: () => void): () => void {
 }
 
 /**
+ * Tries again behind the scenes to load what didn't load, at first soon and then
+ * less and less often, so that a short trouble doesn't leave names until a reload.
+ */
+function useLoadLater(src: string | null, onLoaded: () => void): void {
+  const loaded = useRef(onLoaded);
+  loaded.current = onLoaded;
+  useEffect(() => {
+    if (src === null) {
+      return;
+    }
+    let delay = 2_000;
+    let timer = 0;
+    const image = new Image();
+    const wait = (): void => {
+      timer = window.setTimeout(() => {
+        image.src = src;
+      }, delay);
+      delay = Math.min(delay * 2, 300_000);
+    };
+    image.onload = () => loaded.current();
+    image.onerror = wait;
+    wait();
+    return () => {
+      window.clearTimeout(timer);
+      image.onload = null;
+      image.onerror = null;
+    };
+  }, [src]);
+}
+
+/**
  * A picture in a square that has its size from the start, so nothing moves when
  * it loads. `text` stands in for one that doesn't load. For people who asked for
  * less motion it stays on its first frame. Screen readers get nothing from it:
@@ -123,6 +154,7 @@ export function EmojiPicture({
   const still = useSyncExternalStore(onLessMotionChange, () => lessMotion().matches);
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
   const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
+  useLoadLater(failedSrc === src ? src : null, () => setFailedSrc(null));
   const [seen, setSeen] = useState(!inLongList);
   const slot = useRef<HTMLSpanElement>(null);
   const image = useRef<HTMLImageElement>(null);

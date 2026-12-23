@@ -19,6 +19,7 @@ import {
   addReaction,
   completeFirstRunSetup,
   connectRealtime,
+  gifBytes,
   joinViaInvite,
   minimalPngBytes,
   pollUntil,
@@ -57,7 +58,7 @@ afterAll(async () => {
   await app?.stop();
 });
 
-const gif = (mark = "") => new TextEncoder().encode(`GIF89a${mark}`);
+const gif = (comment = "") => gifBytes({ comment });
 const post = (client: HttpClient, name: string, body: Uint8Array | string = gif()) =>
   client.post(`${PATH}?name=${encodeURIComponent(name)}`, { body, headers: { "content-type": "image/png" } });
 const add = async (client: HttpClient, name: string, body = gif()): Promise<CustomEmoji> => {
@@ -121,6 +122,19 @@ it("refuses what it can't take, and says why", async () => {
     422,
     "invalid_custom_emoji_image",
   ]);
+  // Few bytes, and too many pixels for the browsers of everyone who would see it.
+  const enormous = minimalPngBytes();
+  new DataView(enormous.buffer).setUint32(16, 50_000);
+  for (const bytes of [enormous, gifBytes({ width: 1025 }), new TextEncoder().encode("GIF89a")]) {
+    const answer = await post(bob, "enormous", bytes);
+    expect([answer.status, answer.json<ApiErrorBody>().error]).toEqual([
+      422,
+      {
+        code: "invalid_custom_emoji_image",
+        message: "Use a picture that is at most 1024 pixels wide and high.",
+      },
+    ]);
+  }
   const large = new Uint8Array(CUSTOM_EMOJI_MAX_BYTES + 1);
   large.set(minimalPngBytes());
   expect(await code(post(bob, "large", large))).toEqual([413, "custom_emoji_too_large"]);

@@ -951,6 +951,8 @@ export function AppShell({
       title = `Threads · ${workspace.name} · Confab`;
     } else if (isLaterView) {
       title = `Later · ${workspace.name} · Confab`;
+    } else if (isEmojiView) {
+      title = `Custom emoji · ${workspace.name} · Confab`;
     } else if (isSearchView) {
       title = `Search · ${workspace.name} · Confab`;
     } else if (isNewDmView) {
@@ -976,6 +978,7 @@ export function AppShell({
     isMentionsView,
     isThreadsView,
     isLaterView,
+    isEmojiView,
     isSearchView,
     isNewDmView,
     dmConversationId,

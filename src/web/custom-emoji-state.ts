@@ -91,28 +91,3 @@ export function stillPictureSize(width: number, height: number): { width: number
     height: Math.max(1, Math.round(height * scale)),
   };
 }
-
-const tag = (bytes: Uint8Array, at: number): string =>
-  String.fromCharCode(...bytes.subarray(at, at + 4));
-
-/** Whether drawing the picture again could lose its movement: a GIF, or an animated PNG or WebP. */
-export function mayMove(bytes: Uint8Array): boolean {
-  if (tag(bytes, 0) === "GIF8") {
-    return true;
-  }
-  if (tag(bytes, 0) === "RIFF" && tag(bytes, 8) === "WEBP") {
-    return tag(bytes, 12) === "VP8X" && ((bytes[20] ?? 0) & 0x02) !== 0;
-  }
-  if (tag(bytes, 1) !== "PNG\r") {
-    return false;
-  }
-  // An animated PNG says so in a chunk of its own, before the picture data.
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  for (let at = 8; at + 8 <= bytes.byteLength; at += 12 + view.getUint32(at)) {
-    const chunk = tag(bytes, at + 4);
-    if (chunk === "acTL" || chunk === "IDAT") {
-      return chunk === "acTL";
-    }
-  }
-  return false;
-}

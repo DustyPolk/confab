@@ -2406,7 +2406,8 @@ A small picture with a name, such as `:party_parrot:`, for everyone in the Works
 - **A name** has 2 to 30 lowercase letters, digits, `_`, and `-`, with at least one letter (`422 validation_failed`). It
   can't change, and belongs to one emoji at a time (`409 custom_emoji_name_taken`), also when two people send it at once.
 - **A picture** is a PNG, JPEG, WebP, or GIF by its first bytes (`422 invalid_custom_emoji_image`), and at most 256 KB
-  (`413 custom_emoji_too_large`, before the body is read when its size is declared). No SVG.
+  (`413 custom_emoji_too_large`, before the body is read when its size is declared). No SVG. It is at most 1024 pixels wide
+  and high by its own header (`422 invalid_custom_emoji_image`), because a small file can hold a picture that takes gigabytes to draw.
 - **Limits:** 500 in a Workspace (`409 too_many_custom_emoji`). They count toward the storage quota
   (`507 workspace_storage_quota_exceeded`). Adding and removing share `CUSTOM_EMOJI_WRITE_RATE_LIMIT_*`.
 - **Uploads and clean-up** work as for Avatars and share their tables: a reservation before the bytes, which ends by
@@ -2419,8 +2420,8 @@ A small picture with a name, such as `:party_parrot:`, for everyone in the Works
   that its Reactions stay. People can take their own back, but nobody can add another.
 - **Web app:** "Custom emoji" in the Member's own menu, in the Quick Switcher, and "Add emoji" in the emoji picker lead to
   `/emoji`. Still pictures are drawn again in the browser, at most 128 pixels wide and high, which also leaves out where a
-  photo was taken. A moving one is sent as it is, or refused when it is over 256 KB. Pictures stand still for people who asked for less
-  motion, load only when in view, and show the name when they can't load.
+  photo was taken. A moving one is sent as it is, or refused when it is over 256 KB or 1024 pixels. Pictures stand still for people who asked for less
+  motion, load only when in view, and show the name while they can't load. The app keeps trying, less and less often.
 
 ## Renaming and archiving
 

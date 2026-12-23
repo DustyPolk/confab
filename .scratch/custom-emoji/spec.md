@@ -19,7 +19,7 @@ emoji in a Custom status, in Notes, Tasks, or names, and a search of all Unicode
 - Any Member can add one. Whoever added it, or an Admin, can remove it.
 - A name has 2 to 30 characters: lowercase letters, digits, `_`, and `-`, with at least one letter. It can't
   change. With its colons it fits the 32 characters that a stored Reaction may have.
-- A picture is PNG, JPEG, WebP, or GIF, at most 256 KB. The app makes still pictures at most 128 pixels
+- A picture is PNG, JPEG, WebP, or GIF, at most 256 KB and 1024 pixels wide and high. The app makes still pictures at most 128 pixels
   wide and high before sending. The server checks the first bytes, never the name or the claimed type. No SVG.
 - At most 500 in a Workspace. They count toward the storage quota.
 - Messages and Reactions store the name, not the picture. After an emoji is removed, its name shows as text.

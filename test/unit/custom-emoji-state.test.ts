@@ -6,13 +6,11 @@ import { buildUserUpdatedEvent, type RealtimeEvent } from "../../src/shared/real
 import {
   applyEventToCustomEmoji,
   findCustomEmoji,
-  mayMove,
   nameFromFile,
   readNameSearch,
   stillPictureSize,
   toCustomEmojiSet,
 } from "../../src/web/custom-emoji-state";
-import { minimalJpegBytes, minimalPngBytes, minimalWebpBytes } from "../harness/avatars";
 
 const emoji = (name: string, id = `id-${name}`): CustomEmoji => ({
   id,
@@ -85,36 +83,4 @@ it.each([
   [64, 32, 64, 32],
 ])("fits a still picture of %i by %i into %i by %i", (width, height, w, h) => {
   expect(stillPictureSize(width, height)).toEqual({ width: w, height: h });
-});
-
-describe("a picture that may move", () => {
-  const chunk = (type: string, size: number) => {
-    const bytes = new Uint8Array(12 + size);
-    new DataView(bytes.buffer).setUint32(0, size);
-    bytes.set(new TextEncoder().encode(type), 4);
-    return [...bytes];
-  };
-  const png = (...chunks: number[][]) =>
-    new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, ...chunk("IHDR", 13), ...chunks.flat()]);
-  const webp = (flags: number) => {
-    const bytes = new Uint8Array(30);
-    bytes.set(new TextEncoder().encode("RIFF____WEBPVP8X"));
-    bytes[20] = flags;
-    return bytes;
-  };
-
-  it("is a GIF, or a PNG or WebP that says so", () => {
-    expect(mayMove(new TextEncoder().encode("GIF89a"))).toBe(true);
-    expect(mayMove(png(chunk("tEXt", 5), chunk("acTL", 8), chunk("IDAT", 3)))).toBe(true);
-    expect(mayMove(webp(0x12))).toBe(true);
-  });
-
-  it("is no other, and nothing breaks on one that is cut off", () => {
-    expect(mayMove(png(chunk("IDAT", 3), chunk("acTL", 8)))).toBe(false);
-    expect(mayMove(png(chunk("tEXt", 500)).subarray(0, 40))).toBe(false);
-    expect(mayMove(webp(0x10))).toBe(false);
-    for (const bytes of [minimalPngBytes(), minimalJpegBytes(), minimalWebpBytes(), new Uint8Array()]) {
-      expect(mayMove(bytes)).toBe(false);
-    }
-  });
 });
