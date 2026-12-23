@@ -20,6 +20,7 @@ import type { PushPayload, PushSubscriptionInput } from "../../shared/push";
 import type { VapidKeys } from "../push/crypto";
 import type { PushTarget } from "../push/send";
 import { readConversationMembers } from "./conversation-access";
+import { listMarkedUnreadAfter } from "./mark-unread";
 import { readMentionedUserIds } from "./mentions";
 import { findMessageById } from "./messages";
 import { readConversationReadStates, readThreadReadStates } from "./read-state";
@@ -168,7 +169,8 @@ export function readUserPushTargets(
  * rules match the page's own alerts (`src/web/browser-alerts.ts`): never the
  * author, nothing from a muted Conversation, everything at `all`, and at
  * `mentions` only a Mention (by Handle or of the whole Channel) or a Reply in a Thread the Member takes
- * part in. A Member who has already read the Message is left alone.
+ * part in. A Member who has already read the Message is left alone, also when they marked it
+ * unread again.
  *
  * It runs some seconds after the send and reads current state, so a Message
  * deleted meanwhile, a lost Channel membership, or an ended session sends nothing.
@@ -223,6 +225,7 @@ export function planMessagePush(
       ? null
       : readThreadReadStates(sql, conversationId, rootMessageId, userIds);
 
+  const markedUnread = listMarkedUnreadAfter(sql, message);
   const targets = userIds
     .filter((userId) => {
       const thread = threadStates?.get(userId);
@@ -231,7 +234,7 @@ export function planMessagePush(
         level === "all" ||
         (level === "mentions" && (mentioned.has(userId) || thread?.participant === true));
       const readSequence = thread?.readSequence ?? readStates.get(userId)?.readSequence ?? 0;
-      return wanted && readSequence < message.sequence;
+      return wanted && readSequence < message.sequence && !markedUnread.has(userId);
     })
     .flatMap((userId) => devices.get(userId)!);
   if (targets.length === 0) {

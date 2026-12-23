@@ -221,6 +221,8 @@ describe("Threads and Replies", () => {
         rootMessageId: root.message.id,
         participant: true,
         readSequence: 1,
+        readRevision: expect.any(Number),
+        markedUnread: false,
         latestSequence: 3,
         unreadReplyCount: 1,
         unreadMentionCount: 0,

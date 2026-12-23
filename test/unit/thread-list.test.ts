@@ -7,7 +7,7 @@ import { PAGE_MAX_LIMIT } from "../../src/shared/page-query";
 import { UNREAD_THREADS_CAP } from "../../src/shared/read-state";
 import { parseThreadListCursor, parseThreadListQuery } from "../../src/shared/thread-list";
 import { deleteMessage } from "../../src/worker/domain/messages";
-import { listUnreadThreads, markThreadRead, registerThreadParticipant } from "../../src/worker/domain/read-state";
+import { listUnreadThreads, markThreadRead } from "../../src/worker/domain/read-state";
 import type { DomainSqlStorage } from "../../src/worker/domain/sql-storage";
 import { listThreads } from "../../src/worker/domain/thread-list";
 import { MIGRATIONS } from "../../src/worker/migrations";
@@ -40,14 +40,13 @@ function join(
   conversationId = "cnv_general",
   source: "root_author" | "reply_author" | "mention" = "mention",
 ): void {
-  registerThreadParticipant(domainSql(db), {
-    rootMessageId,
-    conversationId,
-    userId: `usr_${who}`,
-    source,
-    readSequence,
-    nowMs: clock,
-  });
+  // By hand, as a server from before the newest migrations wrote it too.
+  const at = new Date(clock).toISOString();
+  db.prepare(
+    `INSERT INTO thread_participants
+       (root_message_id, conversation_id, user_id, source, read_sequence, joined_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+  ).run(rootMessageId, conversationId, `usr_${who}`, source, readSequence, at, at);
 }
 
 function open(version?: number): void {
@@ -247,8 +246,10 @@ describe("the Threads view", () => {
     say("two_b", "ada", "two");
     say("gone_a", "ada", "gone");
     db.exec(`UPDATE messages SET body = '', deleted_at = '${NOW}' WHERE id IN ('two_b', 'gone_a')`);
-    for (const statement of MIGRATIONS[THREADS_VERSION - 1]!.statements) {
-      db.exec(statement);
+    for (const { statements } of MIGRATIONS.slice(THREADS_VERSION - 1)) {
+      for (const statement of statements) {
+        db.exec(statement);
+      }
     }
     expect(list().ids).toEqual(["one", "two"]);
     expect(list().threads[1]!.newestReply.id).toBe("two_a");

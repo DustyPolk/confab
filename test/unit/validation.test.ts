@@ -1291,22 +1291,22 @@ describe("validateEditMessageInput", () => {
 
 describe("validateReadPositionInput", () => {
   it("accepts an omitted sequence (advance to the newest Message) and non-negative integer sequences", () => {
-    expect(validateReadPositionInput({})).toEqual({ ok: true, values: { sequence: null } });
+    expect(validateReadPositionInput({})).toEqual({ ok: true, values: { sequence: null, seenRevision: null } });
     expect(validateReadPositionInput({ sequence: undefined })).toEqual({
       ok: true,
-      values: { sequence: null },
+      values: { sequence: null, seenRevision: null },
     });
     expect(validateReadPositionInput({ sequence: null })).toEqual({
       ok: true,
-      values: { sequence: null },
+      values: { sequence: null, seenRevision: null },
     });
     expect(validateReadPositionInput({ sequence: 0 })).toEqual({
       ok: true,
-      values: { sequence: 0 },
+      values: { sequence: 0, seenRevision: null },
     });
     expect(validateReadPositionInput({ sequence: 42 })).toEqual({
       ok: true,
-      values: { sequence: 42 },
+      values: { sequence: 42, seenRevision: null },
     });
   });
 

@@ -185,6 +185,11 @@ import {
   type SetConversationNotificationPreferenceResult,
 } from "./domain/conversations";
 import {
+  markUnread as markUnreadInTransaction,
+  type MarkUnreadInput,
+  type MarkUnreadResult,
+} from "./domain/mark-unread";
+import {
   markConversationRead as markConversationReadInTransaction,
   markThreadRead as markThreadReadInTransaction,
   type MarkConversationReadInput,
@@ -2109,7 +2114,8 @@ export class Workspace extends DurableObject<Env> {
           markConversationReadInTransaction(sql, input, nowMs),
         ),
       (result) =>
-        result.status === "ok"
+        // A tab that was out of date learns that from its answer. The others know already.
+        result.status === "ok" && !result.stale
           ? {
               // Every tab of the requesting Member stays in sync, including safe no-op
               // submissions; no other User's sockets receive this event.
@@ -2142,7 +2148,7 @@ export class Workspace extends DurableObject<Env> {
           markThreadReadInTransaction(sql, input, nowMs),
         ),
       (result) =>
-        result.status === "ok" && result.threadState.participant
+        result.status === "ok" && result.threadState.participant && !result.stale
           ? {
               // Participant tabs (including the requester's other tabs) receive the
               // updated Thread read state; when the Thread read also cleared Reply
@@ -2156,6 +2162,35 @@ export class Workspace extends DurableObject<Env> {
                   readState: {
                     conversationReadState: result.conversationReadState,
                     threadReadState: result.threadState,
+                  },
+                },
+              ],
+              maintenance: "ensure_alarm",
+            }
+          : PRUNE_RATE_LIMIT_BUCKETS,
+    );
+  }
+
+  /**
+   * Makes a Message and everything after it unread again for the acting Member. Only
+   * their own tabs and devices are told, and no notification follows.
+   */
+  async markUnread(input: MarkUnreadInput): Promise<MarkUnreadResult | RateLimited> {
+    return this.runner.run(
+      (sql, nowMs) =>
+        this.limited(sql, "readMark", input.actingUserId, nowMs, () =>
+          markUnreadInTransaction(sql, input, nowMs),
+        ),
+      (result) =>
+        result.status === "ok"
+          ? {
+              publishRealtime: [
+                {
+                  kind: "read-state.updated",
+                  userId: input.actingUserId,
+                  readState: {
+                    conversationReadState: result.conversationReadState,
+                    threadReadState: result.threadReadState,
                   },
                 },
               ],

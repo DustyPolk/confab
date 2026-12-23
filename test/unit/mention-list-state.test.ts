@@ -81,6 +81,8 @@ function conversationState(overrides: Partial<ConversationReadState> = {}): Conv
   return {
     conversationId: "cnv_room",
     readSequence: 0,
+    readRevision: 0,
+    markedUnread: false,
     latestSequence: 10,
     unreadCount: 0,
     unreadMentionCount: 1,
@@ -94,6 +96,8 @@ function threadState(overrides: Partial<ThreadReadState> = {}): ThreadReadState 
     rootMessageId: "msg_root",
     participant: true,
     readSequence: 0,
+    readRevision: 0,
+    markedUnread: false,
     latestSequence: 10,
     unreadReplyCount: 0,
     unreadMentionCount: 1,
@@ -122,12 +126,19 @@ describe("applyReadStateToMentionItems", () => {
     });
     expect(updated.map((entry) => entry.unread)).toEqual([false, true, true]);
 
-    // An older or equal read position changes nothing and returns the same array.
+    // The same read position changes nothing and returns the same array.
     const same = applyReadStateToMentionItems(updated, {
-      conversationReadState: conversationState({ readSequence: 2 }),
+      conversationReadState: conversationState({ readSequence: 3 }),
       threadReadState: null,
     });
     expect(same).toBe(updated);
+
+    // Marking something before it unread makes the Mention unread again.
+    const again = applyReadStateToMentionItems(updated, {
+      conversationReadState: conversationState({ readSequence: 2 }),
+      threadReadState: null,
+    });
+    expect(again.map((entry) => entry.unread)).toEqual([true, true, true]);
   });
 
   it("clears unread Reply Mentions at or before the Thread participant read position only", () => {

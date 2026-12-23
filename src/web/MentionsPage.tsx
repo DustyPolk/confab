@@ -144,7 +144,7 @@ export function MentionsPage({
     resolveMessageRegionMenu(target, {
       viewerId: userId,
       canModeratePublicChannel: false,
-      wired: { openThread: false, edit: false, delete: false, react: false, pin: false, createTask: false },
+      wired: { openThread: false, edit: false, delete: false, react: false, pin: false, createTask: false, markUnread: false },
       findMessage: (messageId) =>
         items?.find((item) => item.messageId === messageId)?.message ?? null,
       isPinned: () => false,

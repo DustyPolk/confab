@@ -236,7 +236,7 @@ _Avoid_: Object, item
 ### Reading
 
 **Read position**:
-A Membership's marker for the newest Message it has read in a Conversation or Thread.
+A Membership's marker for the newest Message it has read in a Conversation or Thread. Reading moves it forward. Marking a Message unread moves it back to just before that Message; nothing else does. A bot's only moves forward.
 _Avoid_: Read receipt, cursor
 
 **Unread**:

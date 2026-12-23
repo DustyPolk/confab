@@ -55,6 +55,8 @@ function threadState(overrides: Partial<ThreadReadState> = {}): ThreadReadState 
     rootMessageId: "msg_root",
     participant: true,
     readSequence: 1,
+    readRevision: 0,
+    markedUnread: false,
     latestSequence: 2,
     unreadReplyCount: 2,
     unreadMentionCount: 0,
@@ -77,7 +79,7 @@ describe("thread viewer state helpers", () => {
       msg_root: {
         threadParticipant: true,
         unreadReplyCount: 0,
-        order: { readSequence: 2, latestSequence: 2 },
+        order: { readRevision: 0, readSequence: 2, latestSequence: 2 },
       },
     };
     expect(seedRootThreadViewerStates(existing, [rootMessage({ unreadReplyCount: 2 })])).toBe(
@@ -107,7 +109,7 @@ describe("thread viewer state helpers", () => {
     expect(initial.msg_root).toEqual({
       threadParticipant: true,
       unreadReplyCount: 2,
-      order: { readSequence: 1, latestSequence: 2 },
+      order: { readRevision: 0, readSequence: 1, latestSequence: 2 },
     });
 
     // A newer read position on the same frontier clears unread.
@@ -118,7 +120,7 @@ describe("thread viewer state helpers", () => {
     expect(advanced.msg_root).toEqual({
       threadParticipant: true,
       unreadReplyCount: 0,
-      order: { readSequence: 2, latestSequence: 2 },
+      order: { readRevision: 0, readSequence: 2, latestSequence: 2 },
     });
 
     // A stale event (older frontier or older read position) is ignored.
@@ -141,7 +143,7 @@ describe("thread viewer state helpers", () => {
       threadState({ readSequence: 2, latestSequence: 3, unreadReplyCount: 1 }),
     );
     expect(afterReply.msg_root?.unreadReplyCount).toBe(1);
-    expect(afterReply.msg_root?.order).toEqual({ readSequence: 2, latestSequence: 3 });
+    expect(afterReply.msg_root?.order).toEqual({ readRevision: 0, readSequence: 2, latestSequence: 3 });
   });
 
   it("replaces a Message-snapshot seed with an ordered read state and supports non-participant states", () => {
@@ -155,7 +157,7 @@ describe("thread viewer state helpers", () => {
     expect(updated.msg_root).toEqual({
       threadParticipant: false,
       unreadReplyCount: 0,
-      order: { readSequence: null, latestSequence: 2 },
+      order: { readRevision: 0, readSequence: null, latestSequence: 2 },
     });
     expect(viewerThreadStateForRoot(updated, rootMessage({ threadParticipant: false }))).toEqual({
       threadParticipant: false,
@@ -195,6 +197,8 @@ describe("thread viewer state helpers", () => {
       threadState({
         participant: false,
         readSequence: null,
+        readRevision: 0,
+        markedUnread: false,
         latestSequence: 3,
         unreadReplyCount: 0,
         unreadMentionCount: 0,
@@ -203,7 +207,7 @@ describe("thread viewer state helpers", () => {
     expect(released.msg_root).toEqual({
       threadParticipant: false,
       unreadReplyCount: 0,
-      order: { readSequence: null, latestSequence: 3 },
+      order: { readRevision: 0, readSequence: null, latestSequence: 3 },
     });
     expect(viewerThreadStateForRoot(released, rootMessage({ threadParticipant: false }))).toEqual({
       threadParticipant: false,
@@ -217,6 +221,8 @@ describe("thread viewer state helpers", () => {
       threadState({
         participant: true,
         readSequence: 0,
+        readRevision: 0,
+        markedUnread: false,
         latestSequence: 3,
         unreadReplyCount: 1,
         unreadMentionCount: 0,
@@ -225,7 +231,7 @@ describe("thread viewer state helpers", () => {
     expect(rementioned.msg_root).toEqual({
       threadParticipant: true,
       unreadReplyCount: 1,
-      order: { readSequence: 0, latestSequence: 3 },
+      order: { readRevision: 0, readSequence: 0, latestSequence: 3 },
     });
 
     // A non-participant state clears a snapshot-seeded participant entry too.
@@ -237,6 +243,8 @@ describe("thread viewer state helpers", () => {
       threadState({
         participant: false,
         readSequence: null,
+        readRevision: 0,
+        markedUnread: false,
         latestSequence: 5,
         unreadReplyCount: 0,
         unreadMentionCount: 0,

@@ -32,6 +32,10 @@ export interface MessageRegionDeps {
   openDirectMessage?: (userId: string) => void;
   /** Makes a Task from a Message; only a Channel has them. */
   createTask?: (message: Message) => void;
+  /** Makes a Message, and everything after it, unread again. */
+  markUnread?: (message: Message) => void;
+  /** Whether the viewer takes part in the Thread whose Replies this region shows. */
+  takesPartInThread?: boolean;
   /** The viewer's Later list; absent outside the shell. */
   later?: Pick<LaterList, "isSaved" | "toggle" | "reminderOf" | "remind" | "pickReminder"> | null;
   /** Replaces the pin toggle where the row has no local state (the Pins panel). */
@@ -132,6 +136,7 @@ function menuForMessage(
     authorId: message.author.id,
     deleted: message.deletedAt !== null,
     isRoot: message.rootMessageId === null,
+    takesPartInThread: deps.takesPartInThread ?? false,
     viewerId: deps.viewerId,
     canModeratePublicChannel: deps.canModeratePublicChannel,
     wired: deps.wired,
@@ -172,6 +177,7 @@ function menuForMessage(
       },
       toggleLater: () => deps.later?.toggle(message.id),
       createTask: () => deps.createTask?.(message),
+      markUnread: () => deps.markUnread?.(message),
       edit: () => dispatchMessageCommand(row, { type: "edit" }),
       remove: () => dispatchMessageCommand(row, { type: "delete" }),
     },

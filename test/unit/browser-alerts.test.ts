@@ -203,6 +203,8 @@ function threadReadStateEvent(
         rootMessageId,
         participant: true,
         readSequence: 1,
+        readRevision: 0,
+        markedUnread: false,
         latestSequence: 2,
         unreadReplyCount: 1,
         unreadMentionCount: 0,
@@ -428,6 +430,8 @@ describe("createBrowserAlertController", () => {
       threadReadStateEvent("cnv_general", "root_1", {
         participant: true,
         readSequence: 5,
+        readRevision: 0,
+        markedUnread: false,
         latestSequence: 10,
         unreadReplyCount: 1,
       }),
@@ -472,6 +476,8 @@ describe("createBrowserAlertController", () => {
       threadReadStateEvent("cnv_dm_alice", "root_dm", {
         participant: true,
         readSequence: 8,
+        readRevision: 0,
+        markedUnread: false,
         latestSequence: 12,
         unreadReplyCount: 1,
       }),

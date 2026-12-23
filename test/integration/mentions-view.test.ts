@@ -256,6 +256,8 @@ describe("GET /api/mentions", () => {
       expect(rootMentionThread.threadState).toMatchObject({
         participant: true,
         readSequence: 4,
+        readRevision: expect.any(Number),
+        markedUnread: false,
         latestSequence: 6,
         unreadReplyCount: 1,
         unreadMentionCount: 1,
@@ -452,6 +454,8 @@ describe("GET /api/mentions", () => {
       expect(root1Thread.threadState).toMatchObject({
         participant: true,
         readSequence: 0,
+        readRevision: expect.any(Number),
+        markedUnread: false,
         latestSequence: 1,
         unreadReplyCount: 0,
         unreadMentionCount: 0,
@@ -530,6 +534,8 @@ describe("GET /api/mentions", () => {
       expect(bobRootTwoThreadAfterSix.threadState).toMatchObject({
         participant: true,
         readSequence: 5,
+        readRevision: expect.any(Number),
+        markedUnread: false,
         latestSequence: 7,
         unreadReplyCount: 2,
         unreadMentionCount: 1,

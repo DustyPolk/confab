@@ -68,6 +68,10 @@ export interface InMemoryTransportHandlers {
     conversationId: string,
     input?: MarkReadTransportInput,
   ) => Promise<ConversationReadResponse>;
+  markConversationUnread?: (
+    conversationId: string,
+    messageId: string,
+  ) => Promise<ConversationReadResponse>;
   sendMessage?: (
     conversationId: string,
     input: SendMessageTransportInput,
@@ -85,6 +89,11 @@ export interface InMemoryTransportHandlers {
     conversationId: string,
     rootMessageId: string,
     input?: MarkReadTransportInput,
+  ) => Promise<ThreadReadResponse>;
+  markThreadUnread?: (
+    conversationId: string,
+    rootMessageId: string,
+    messageId: string,
   ) => Promise<ThreadReadResponse>;
   sendReply?: (
     conversationId: string,
@@ -216,6 +225,12 @@ export function createInMemoryWebTransport(
         ? handlers.markConversationRead(conversationId, input)
         : unconfigured("markConversationRead");
     },
+    markConversationUnread(conversationId, messageId) {
+      return (
+        handlers.markConversationUnread?.(conversationId, messageId) ??
+        unconfigured("markConversationUnread")
+      );
+    },
     sendMessage(conversationId, input) {
       calls.sendMessage.push({ conversationId, input });
       return handlers.sendMessage !== undefined
@@ -239,6 +254,12 @@ export function createInMemoryWebTransport(
       return handlers.markThreadRead !== undefined
         ? handlers.markThreadRead(conversationId, rootMessageId, input)
         : unconfigured("markThreadRead");
+    },
+    markThreadUnread(conversationId, rootMessageId, messageId) {
+      return (
+        handlers.markThreadUnread?.(conversationId, rootMessageId, messageId) ??
+        unconfigured("markThreadUnread")
+      );
     },
     sendReply(conversationId, rootMessageId, input) {
       calls.sendReply.push({ conversationId, rootMessageId, input });

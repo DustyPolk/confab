@@ -20,7 +20,7 @@ import {
   fetchMembers,
   leaveChannel,
   restoreChannel,
-  markConversationRead,
+  markWholeConversationRead,
   updateConversationNotificationPreference,
 } from "./api";
 import {
@@ -670,7 +670,7 @@ export function AppShell({
       open: () => navigateAndClose(href),
       markRead: () => {
         void runMenuAction(async () => {
-          const result = await markConversationRead(conversationId);
+          const result = await markWholeConversationRead(conversationId);
           handleConversationReadState(result.readState);
         }, "Could not mark the conversation as read.");
       },
@@ -1032,6 +1032,18 @@ export function AppShell({
     handleSpaLinkClick(event, path, (nextPath) => navigateAndClose(nextPath));
   }
 
+  function handleConversationClick(
+    event: React.MouseEvent<HTMLAnchorElement>,
+    path: string,
+    conversationId: string,
+  ): void {
+    handleNavClick(event, path);
+    // Prevented means that it opens here and not in a new tab.
+    if (event.defaultPrevented && conversationId === activeConversationId) {
+      openedConversations.openAgain(conversationId);
+    }
+  }
+
   function renderAdminIcon(icon: AdminNavLink["icon"]): React.JSX.Element {
     switch (icon) {
       case "members":
@@ -1308,7 +1320,7 @@ export function AppShell({
                               title={activityTitle}
                               aria-label={`#${channel.slug}`}
                               aria-current={current ? "page" : undefined}
-                              onClick={(event) => handleNavClick(event, href)}
+                              onClick={(event) => handleConversationClick(event, href, channel.id)}
                             >
                               <span className="channel-link-icon">
                                 {channel.visibility === "private" ? (
@@ -1467,7 +1479,7 @@ export function AppShell({
                                 href={href}
                                 title={dmTitle}
                                 aria-current={current ? "page" : undefined}
-                                onClick={(event) => handleNavClick(event, href)}
+                                onClick={(event) => handleConversationClick(event, href, entry.id)}
                               >
                                 <DirectMessageAvatar people={entry.people} size="xs" showPresence />
                                 <span className="channel-link-label">
@@ -1689,6 +1701,7 @@ export function AppShell({
               conversationsError={conversationsError}
               onRefreshConversations={refreshConversations}
               onConversationReadState={handleConversationReadState}
+              onMarkedUnread={sidebarStore.showMarkedUnread}
               onNotificationPreferenceChange={handleNotificationPreferenceChange}
               initialThreadRootId={initialThreadRootId}
               targetMessageSequence={targetMessageSequence}
@@ -1713,6 +1726,7 @@ export function AppShell({
                 onArchive={handleArchiveChannel}
                 onWebhooks={handleWebhooks}
                 onConversationReadState={handleConversationReadState}
+                onMarkedUnread={sidebarStore.showMarkedUnread}
                 onNotificationPreferenceChange={handleNotificationPreferenceChange}
                 initialThreadRootId={initialThreadRootId}
                 targetMessageSequence={targetMessageSequence}

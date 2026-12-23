@@ -29,12 +29,15 @@ import {
   validateAddChannelMemberInput,
   validateChannelTopicInput,
   validateCreateChannelInput,
+  validateMessageIdInput,
   validateNotificationPreferenceInput,
-  validatePinMessageInput,
   validateReadPositionInput,
   validateRenameChannelInput,
+  type ReadPositionFormValues,
 } from "../../shared/validation";
 import { resolveRateLimit } from "../config";
+import type { RateLimited } from "../domain/channel-content";
+import type { MarkUnreadResult } from "../domain/mark-unread";
 import {
   MAX_JSON_BODY_BYTES,
   activeMembershipRequiredResponse,
@@ -84,11 +87,12 @@ function slugTakenResponse(): Response {
 /**
  * Reads and validates an optional read-position body for a POST read request:
  * `{}` (or an empty body) advances to the newest Message, while
- * `{ "sequence": <non-negative integer> }` advances to that sequence.
+ * `{ "sequence": <non-negative integer> }` advances to that sequence. `seenRevision` says how new
+ * the sender's read state was; one from before the Member marked something unread changes nothing.
  */
 async function readReadPositionRequest(
   request: Request,
-): Promise<{ ok: true; sequence: number | null } | { ok: false; response: Response }> {
+): Promise<{ ok: true; values: ReadPositionFormValues } | { ok: false; response: Response }> {
   const body = await readJsonObject(request, MAX_JSON_BODY_BYTES, { allowEmpty: true });
   if (!body.ok) {
     return { ok: false, response: body.response };
@@ -97,7 +101,21 @@ async function readReadPositionRequest(
   if (!validation.ok) {
     return { ok: false, response: validationErrorResponse(validation.fields) };
   }
-  return { ok: true, sequence: validation.values.sequence };
+  return { ok: true, values: validation.values };
+}
+
+/** Reads a body that names one Message, to pin it or to mark it unread. */
+async function readMessageIdRequest(
+  request: Request,
+): Promise<{ ok: true; messageId: string } | { ok: false; response: Response }> {
+  const body = await readJsonObject(request);
+  if (!body.ok) {
+    return { ok: false, response: body.response };
+  }
+  const validation = validateMessageIdInput(body.value);
+  return validation.ok
+    ? { ok: true, messageId: validation.values.messageId }
+    : { ok: false, response: validationErrorResponse(validation.fields) };
 }
 
 /** GET /api/channels — lists public Channels (including `#general`) with joined status. */
@@ -538,7 +556,8 @@ export async function handleConversationRead({
   const result = await workspace.markConversationRead({
     actingUserId: auth.identity.user.id,
     conversationId: params.conversationId,
-    requestedSequence: parsed.sequence,
+    requestedSequence: parsed.values.sequence,
+    seenRevision: parsed.values.seenRevision,
   });
   switch (result.status) {
     case "ok": {
@@ -579,7 +598,8 @@ export async function handleThreadRead({
     actingUserId: auth.identity.user.id,
     conversationId: params.conversationId,
     rootMessageId: params.rootMessageId,
-    requestedSequence: parsed.sequence,
+    requestedSequence: parsed.values.sequence,
+    seenRevision: parsed.values.seenRevision,
   });
   switch (result.status) {
     case "ok": {
@@ -598,6 +618,94 @@ export async function handleThreadRead({
         "Too many read updates. Try again shortly.",
       );
   }
+}
+
+/** Answers a "mark unread" that was refused. */
+function markUnreadErrorResponse(
+  result: Exclude<MarkUnreadResult, { status: "ok" }> | RateLimited,
+): Response {
+  switch (result.status) {
+    case "forbidden":
+    case "not_found":
+    case "member_required":
+      return conversationAccessErrorResponse(result.status);
+    case "thread_not_found":
+      return threadNotFoundResponse();
+    case "message_not_found":
+      return messageNotFoundResponse();
+    case "message_deleted":
+      return errorResponse(409, "message_deleted", "Deleted Messages cannot be marked as unread.");
+    case "own_message":
+      return errorResponse(409, "own_message", "Your own Messages are never unread.");
+    case "not_participant":
+      return errorResponse(
+        409,
+        "not_thread_participant",
+        "You can only mark a Reply as unread in a Thread you take part in.",
+      );
+    case "rate_limited":
+      return rateLimitedResponse(
+        result.retryAfterSeconds,
+        "Too many read updates. Try again shortly.",
+      );
+  }
+}
+
+/**
+ * POST /api/conversations/:conversationId/unread — makes a root Message and everything after it
+ * unread again for the acting Member.
+ */
+export async function handleConversationUnread({
+  request,
+  auth,
+  workspace,
+  params,
+}: ApiAuthContext<{ readonly conversationId: string }>): Promise<Response> {
+  const parsed = await readMessageIdRequest(request);
+  if (!parsed.ok) {
+    return parsed.response;
+  }
+  const result = await workspace.markUnread({
+    actingUserId: auth.identity.user.id,
+    conversationId: params.conversationId,
+    rootMessageId: null,
+    messageId: parsed.messageId,
+  });
+  if (result.status !== "ok") {
+    return markUnreadErrorResponse(result);
+  }
+  const body: ConversationReadResponse = { readState: result.conversationReadState! };
+  return jsonResponse(body);
+}
+
+/**
+ * POST /api/conversations/:conversationId/threads/:rootMessageId/unread — makes a Reply and
+ * everything after it in the Thread unread again. Only a Thread participant can.
+ */
+export async function handleThreadUnread({
+  request,
+  auth,
+  workspace,
+  params,
+}: ApiAuthContext<{
+  readonly conversationId: string;
+  readonly rootMessageId: string;
+}>): Promise<Response> {
+  const parsed = await readMessageIdRequest(request);
+  if (!parsed.ok) {
+    return parsed.response;
+  }
+  const result = await workspace.markUnread({
+    actingUserId: auth.identity.user.id,
+    conversationId: params.conversationId,
+    rootMessageId: params.rootMessageId,
+    messageId: parsed.messageId,
+  });
+  if (result.status !== "ok") {
+    return markUnreadErrorResponse(result);
+  }
+  const body: ThreadReadResponse = { threadState: result.threadReadState! };
+  return jsonResponse(body);
 }
 
 /**
@@ -737,20 +845,15 @@ export async function handleConversationPinAdd({
   workspace,
   params,
 }: ApiAuthContext<{ readonly conversationId: string }>): Promise<Response> {
-  const body = await readJsonObject(request);
-  if (!body.ok) {
-    return body.response;
-  }
-
-  const validation = validatePinMessageInput(body.value);
-  if (!validation.ok) {
-    return validationErrorResponse(validation.fields);
+  const parsed = await readMessageIdRequest(request);
+  if (!parsed.ok) {
+    return parsed.response;
   }
 
   const result = await workspace.pinMessage({
     actingUserId: auth.identity.user.id,
     conversationId: params.conversationId,
-    messageId: validation.values.messageId,
+    messageId: parsed.messageId,
   });
 
   switch (result.status) {

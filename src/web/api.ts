@@ -90,6 +90,7 @@ import {
   type FetchMessagesTransportOptions,
   type WebRealtimePort,
   type WebTransportPort,
+  type MarkReadTransportInput,
 } from "./transport";
 
 export { ApiRequestError };
@@ -691,19 +692,45 @@ export function fetchMessages(
  * POST /api/conversations/:conversationId/read — advances the acting Member's
  * Conversation read position monotonically, capped at the newest Message. The
  * optional explicit `sequence` is the newest loaded root Message; omitting it
- * advances to the server's newest sequence.
+ * advances to the server's newest sequence. With a `seenRevision` from before the
+ * Member marked something unread, it changes nothing and answers how things are.
  */
 export function markConversationRead(
   conversationId: string,
-  input: { sequence?: number | null } = {},
+  input: MarkReadTransportInput = {},
 ): Promise<ConversationReadResponse> {
-  const body: { sequence?: number } = {};
-  if (input.sequence !== undefined && input.sequence !== null) {
-    body.sequence = input.sequence;
-  }
   return requestJson<ConversationReadResponse>(
     `/api/conversations/${encodeURIComponent(conversationId)}/read`,
-    { method: "POST", body: JSON.stringify(body) },
+    { method: "POST", body: JSON.stringify(markReadBody(input)) },
+  );
+}
+
+function markReadBody({ sequence, seenRevision }: MarkReadTransportInput): MarkReadTransportInput {
+  return {
+    ...(sequence == null ? {} : { sequence }),
+    ...(seenRevision == null ? {} : { seenRevision }),
+  };
+}
+
+/** Marks all of a Conversation read because the Member asked for it, whatever was marked unread. */
+export async function markWholeConversationRead(
+  conversationId: string,
+): Promise<ConversationReadResponse> {
+  const answer = await markConversationRead(conversationId);
+  const { readSequence, latestSequence, readRevision } = answer.readState;
+  return readSequence < latestSequence
+    ? markConversationRead(conversationId, { seenRevision: readRevision })
+    : answer;
+}
+
+/** POST /api/conversations/:conversationId/unread — unread from this root Message on. */
+export function markConversationUnread(
+  conversationId: string,
+  messageId: string,
+): Promise<ConversationReadResponse> {
+  return requestJson<ConversationReadResponse>(
+    `/api/conversations/${encodeURIComponent(conversationId)}/unread`,
+    { method: "POST", body: JSON.stringify({ messageId }) },
   );
 }
 
@@ -760,15 +787,26 @@ export function fetchThread(
 export function markThreadRead(
   conversationId: string,
   rootMessageId: string,
-  input: { sequence?: number | null } = {},
+  input: MarkReadTransportInput = {},
 ): Promise<ThreadReadResponse> {
-  const body: { sequence?: number } = {};
-  if (input.sequence !== undefined && input.sequence !== null) {
-    body.sequence = input.sequence;
-  }
   return requestJson<ThreadReadResponse>(
     `/api/conversations/${encodeURIComponent(conversationId)}/threads/${encodeURIComponent(rootMessageId)}/read`,
-    { method: "POST", body: JSON.stringify(body) },
+    { method: "POST", body: JSON.stringify(markReadBody(input)) },
+  );
+}
+
+/**
+ * POST /api/conversations/:conversationId/threads/:rootMessageId/unread — unread from
+ * this Reply on, for someone who takes part in the Thread.
+ */
+export function markThreadUnread(
+  conversationId: string,
+  rootMessageId: string,
+  messageId: string,
+): Promise<ThreadReadResponse> {
+  return requestJson<ThreadReadResponse>(
+    `/api/conversations/${encodeURIComponent(conversationId)}/threads/${encodeURIComponent(rootMessageId)}/unread`,
+    { method: "POST", body: JSON.stringify({ messageId }) },
   );
 }
 
@@ -1074,10 +1112,12 @@ export function createBrowserWebTransport(realtime: WebRealtimePort): WebTranspo
     removeChannelMember,
     fetchMessages,
     markConversationRead,
+    markConversationUnread,
     sendMessage,
     sendDirectMessage,
     fetchThread,
     markThreadRead,
+    markThreadUnread,
     sendReply,
     editMessage,
     deleteMessage,

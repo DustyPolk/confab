@@ -37,10 +37,12 @@ import {
   handleConversationPinRemove,
   handleConversationPinsList,
   handleConversationRead,
+  handleConversationUnread,
   handleConversationsList,
   handleMentionsList,
   handleSearch,
   handleThreadRead,
+  handleThreadUnread,
 } from "./routes/conversations";
 import {
   handleAdminInviteCreate,
@@ -240,6 +242,12 @@ export const API_ROUTES = defineRoutes<Env, ExecutionContext, AuthContext>((r) =
     "POST",
     "/api/conversations/:conversationId/threads/:rootMessageId/read",
     handleThreadRead,
+  ),
+  r.member("POST", "/api/conversations/:conversationId/unread", handleConversationUnread),
+  r.member(
+    "POST",
+    "/api/conversations/:conversationId/threads/:rootMessageId/unread",
+    handleThreadUnread,
   ),
   r.member("GET", "/api/mentions", handleMentionsList),
   r.member("GET", "/api/search", handleSearch),

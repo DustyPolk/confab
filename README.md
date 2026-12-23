@@ -27,6 +27,8 @@ A one-minute walkthrough. Select the preview for the full-quality video, or reco
   unread indicators, and a `/mentions` view.
 - **Threads view:** every Thread you take part in on one page at `/threads`, the newest Reply first, with a badge for
   the ones that have unread Replies.
+- **Mark unread:** in the menu of a Message or Reply by someone else. It and everything after it stay unread on
+  all your devices until you open the Conversation or Thread again, or send something there.
 - **Attachments:** up to 10 files per Message and 25 MB each, with clipboard image paste,
   drag-and-drop, inline image previews, and a Lightbox.
 - **Search and navigation:** full-text Message search with `in:`, `from:`, and `has:attachment`

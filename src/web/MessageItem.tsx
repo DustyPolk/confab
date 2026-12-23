@@ -172,6 +172,7 @@ export const MessageItem = memo(function MessageItem({
     authorId: sentMessage !== null ? sentMessage.author.id : null,
     deleted: isTombstone,
     isRoot: sentMessage !== null && sentMessage.rootMessageId === null,
+    takesPartInThread: false,
     viewerId: currentUserId,
     canModeratePublicChannel,
     wired: {
@@ -182,6 +183,7 @@ export const MessageItem = memo(function MessageItem({
       pin: onPinMessage !== undefined && onUnpinMessage !== undefined && !archived,
       // Only in the menu, which its region builds.
       createTask: false,
+      markUnread: false,
     },
   });
   const canReact = capabilities.canReact;

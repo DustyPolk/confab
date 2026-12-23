@@ -6,6 +6,7 @@ import { isWebhookAuthor } from "../shared/webhooks";
  * and the context menu both read this, so a permission is decided in one
  * place. It never adds a rule: the server remains the authority (authors edit
  * and delete their own Messages; an Admin may also delete in public Channels;
+ * only what others wrote can be unread, and a Reply only for who takes part;
  * anyone in the Channel may delete what a webhook or a bot posted).
  */
 export interface MessageCapabilityInput {
@@ -14,6 +15,8 @@ export interface MessageCapabilityInput {
   deleted: boolean;
   /** True for a root Message, which can host a Thread. */
   isRoot: boolean;
+  /** The viewer takes part in the Thread of this Reply. */
+  takesPartInThread: boolean;
   viewerId: string;
   /** Active Admin viewing a public Channel (may delete, never edit, others' Messages). */
   canModeratePublicChannel: boolean;
@@ -25,6 +28,7 @@ export interface MessageCapabilityInput {
     react: boolean;
     pin: boolean;
     createTask: boolean;
+    markUnread: boolean;
   };
 }
 
@@ -34,6 +38,7 @@ export interface MessageCapabilities {
   canReplyInThread: boolean;
   canPin: boolean;
   canCreateTask: boolean;
+  canMarkUnread: boolean;
   canEdit: boolean;
   canDelete: boolean;
 }
@@ -49,6 +54,8 @@ export function resolveMessageCapabilities(input: MessageCapabilityInput): Messa
     canReplyInThread: live && input.isRoot && input.wired.openThread,
     canPin: live && input.wired.pin,
     canCreateTask: live && input.wired.createTask,
+    canMarkUnread:
+      live && !isAuthor && (input.isRoot || input.takesPartInThread) && input.wired.markUnread,
     canEdit: live && isAuthor && input.wired.edit,
     canDelete:
       live &&

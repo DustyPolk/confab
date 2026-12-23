@@ -48,6 +48,8 @@ export interface OpenedConversations {
   /** The kept Conversation, or a new empty one. Counts as opening it. */
   get(conversationId: string): OpenedConversation;
   has(conversationId: string): boolean;
+  /** The Member asked for a Conversation that may be on screen already. */
+  openAgain(conversationId: string): void;
   /** Adds Conversations from the Device copy, the one opened last first, behind those opened here. */
   restore(saved: readonly SavedConversation[]): void;
   /** Saves now what still waits to be saved. */
@@ -86,6 +88,7 @@ interface Entry extends OpenedConversation {
   /** Nothing was loaded for it, or all of it was forgotten. */
   isEmpty(): boolean;
   save(): void;
+  openAgain(): void;
   /** Starts following events with what was saved, without requesting anything. */
   follow(currentUser: MessageAuthor): void;
   dispose(): void;
@@ -252,6 +255,7 @@ export function createOpenedConversations(options: OpenedConversationsOptions): 
         }
         engine?.pause(entry.place?.sequence ?? null);
       },
+      openAgain: () => engine?.openAgain(),
       save,
       follow(currentUser) {
         const followed = entry.timeline(currentUser);
@@ -285,6 +289,7 @@ export function createOpenedConversations(options: OpenedConversationsOptions): 
       return entry;
     },
     has: (conversationId) => entries.has(conversationId),
+    openAgain: (conversationId) => entries.get(conversationId)?.openAgain(),
     restore(saved) {
       const { currentUser } = options;
       if (currentUser === undefined) {

@@ -2274,6 +2274,56 @@ export const MIGRATIONS: readonly Migration[] = [
         WHERE newest_reply_sequence > read_sequence`,
     ],
   },
+  {
+    version: 43,
+    name: "mark_unread",
+    statements: [
+      // A Member can mark a Message unread, which moves a read position back. The
+      // revision grows with every change of the position, in either direction, and
+      // says which of two states is newer. `unread_revision` is the revision at which
+      // something was last marked unread.
+      `ALTER TABLE conversation_read_positions ADD COLUMN read_revision INTEGER NOT NULL DEFAULT 0`,
+      `ALTER TABLE conversation_read_positions ADD COLUMN unread_revision INTEGER NOT NULL DEFAULT 0`,
+      `ALTER TABLE thread_participants ADD COLUMN read_revision INTEGER NOT NULL DEFAULT 0`,
+      `ALTER TABLE thread_participants ADD COLUMN unread_revision INTEGER NOT NULL DEFAULT 0`,
+      // A position still can't move back by accident, and that of a bot can't at all:
+      // it is the bot's place in the Channel (ADR-0016).
+      `DROP TRIGGER conversation_read_positions_monotonic`,
+      `CREATE TRIGGER conversation_read_positions_moves_back
+      BEFORE UPDATE OF read_sequence ON conversation_read_positions
+      WHEN NEW.read_sequence < OLD.read_sequence
+        AND (
+          NEW.read_revision <= OLD.read_revision
+          OR EXISTS (SELECT 1 FROM bots b WHERE b.id = NEW.user_id)
+        )
+      BEGIN
+        SELECT RAISE(ABORT, 'conversation read position cannot move backward');
+      END`,
+      `CREATE TRIGGER conversation_read_positions_revision_grows
+      BEFORE UPDATE OF read_revision ON conversation_read_positions
+      WHEN NEW.read_revision < OLD.read_revision
+      BEGIN
+        SELECT RAISE(ABORT, 'conversation read revision cannot fall');
+      END`,
+      `DROP TRIGGER thread_participants_read_sequence_monotonic`,
+      `CREATE TRIGGER thread_participants_moves_back
+      BEFORE UPDATE OF read_sequence ON thread_participants
+      WHEN NEW.read_sequence < OLD.read_sequence
+        AND (
+          NEW.read_revision <= OLD.read_revision
+          OR EXISTS (SELECT 1 FROM bots b WHERE b.id = NEW.user_id)
+        )
+      BEGIN
+        SELECT RAISE(ABORT, 'thread read position cannot move backward');
+      END`,
+      `CREATE TRIGGER thread_participants_revision_grows
+      BEFORE UPDATE OF read_revision ON thread_participants
+      WHEN NEW.read_revision < OLD.read_revision
+      BEGIN
+        SELECT RAISE(ABORT, 'thread read revision cannot fall');
+      END`,
+    ],
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

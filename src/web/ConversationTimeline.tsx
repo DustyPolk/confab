@@ -24,11 +24,12 @@ import { findSentMessage, resolveMessageRegionMenu } from "./context-menu/messag
 import { useContextMenuTargets } from "./context-menu/use-context-menu-targets";
 import { useLaterList } from "./later-list";
 import { LoadingNote, useConnection } from "./connection";
-import type { ConversationSyncTarget } from "./conversation-sync";
+import type { ConversationSyncTarget, MarkedUnread } from "./conversation-sync";
 import { useMentionCandidates } from "./MentionAutocomplete";
 import { isBot } from "../shared/bots";
 import { groupTimelineEntries } from "./message-grouping";
 import { messageJumpPath } from "./message-links";
+import { firstNewEntry, markUnread, NewMessagesLine } from "./mark-unread";
 import { MessageItem } from "./MessageItem";
 import {
   HIGHLIGHT_DURATION_MS,
@@ -76,6 +77,7 @@ export interface ConversationTimelineProps {
   onAccessLost: (caught?: unknown) => Promise<void>;
   mentionScope?: ConversationMentionScope;
   onConversationReadState?: (state: ConversationReadState) => void;
+  onMarkedUnread?: (marked: MarkedUnread) => () => void;
   initialThreadRootId?: string | null;
   onThreadRouteChange?: (rootMessageId: string | null) => void;
   /** Optional root Message sequence from `?message=` to anchor, scroll to, and highlight. */
@@ -120,6 +122,7 @@ export function ConversationTimeline({
   onRefreshConversations,
   onAccessLost,
   onConversationReadState,
+  onMarkedUnread,
   initialThreadRootId = null,
   onThreadRouteChange,
   targetMessageSequence = null,
@@ -202,6 +205,7 @@ export function ConversationTimeline({
       onAccessLost,
       onRefreshConversations,
       onConversationReadState,
+      onMarkedUnread,
       onDirectMessageSent,
     }),
     [
@@ -209,6 +213,7 @@ export function ConversationTimeline({
       onAccessLost,
       onRefreshConversations,
       onConversationReadState,
+      onMarkedUnread,
       onDirectMessageSent,
     ],
   );
@@ -224,12 +229,11 @@ export function ConversationTimeline({
   const { timeline, thread } = snapshot;
 
   useReadMarker({
-    resetKey,
-    enabled: conversationId !== null,
+    resetKey: `${resetKey}:${timeline.reading.visit}`,
+    enabled: conversationId !== null && !timeline.reading.held,
     newestSequence: timeline.newestReadableSequence,
-    knownReadSequence: timeline.knownReadSequence,
+    knownReadSequence: timeline.reading.readSequence,
     advance: engine.markConversationRead,
-    onAdvanced: engine.recordConversationReadSequence,
   });
 
   const mentionsChannel = mentionScope?.kind === "channel";
@@ -298,6 +302,8 @@ export function ConversationTimeline({
   const shownEntries = newestOnly
     ? groupedEntries.slice(-Math.ceil(window.innerHeight / MIN_ROW_HEIGHT))
     : groupedEntries;
+
+  const firstNew = firstNewEntry(timeline.entries, timeline.reading.newAfter, timeline.older.hasMore);
 
   const lastEntryKey = useMemo(() => {
     const last = timeline.entries[timeline.entries.length - 1];
@@ -440,6 +446,14 @@ export function ConversationTimeline({
     timeline.loading,
   ]);
 
+  // The line pushes the newest Message down.
+  useLayoutEffect(() => {
+    const container = scrollRef.current;
+    if (container !== null && pinnedToBottomRef.current) {
+      container.scrollTop = container.scrollHeight;
+    }
+  }, [timeline.reading.newAfter]);
+
   // The timeline gets shorter when a phone's keyboard opens or the composer grows,
   // and changes shape when a foldable phone opens. Stay on the newest Message then.
   useEffect(() => {
@@ -492,8 +506,12 @@ export function ConversationTimeline({
     (rootMessageId: string): void => {
       setSelectedRootId(rootMessageId);
       onThreadRouteChange?.(rootMessageId);
+      if (rootMessageId === selectedRootId) {
+        // Nothing else changes for the Thread that is open already.
+        engine.openThread(rootMessageId);
+      }
     },
-    [onThreadRouteChange],
+    [engine, onThreadRouteChange, selectedRootId],
   );
 
   const handleCloseThread = useCallback((): void => {
@@ -516,6 +534,7 @@ export function ConversationTimeline({
         react: !archived,
         pin: !archived && onPinMessage !== undefined && onUnpinMessage !== undefined,
         createTask: !archived && onCreateTask !== undefined,
+        markUnread: conversationId !== null,
       },
       findMessage: (messageId) => findSentMessage(timeline.entries, messageId),
       isPinned: (messageId) => pinnedMessageIds?.has(messageId) ?? false,
@@ -525,6 +544,7 @@ export function ConversationTimeline({
       openDirectMessage: appActions?.openDirectMessage,
       later,
       createTask: onCreateTask,
+      markUnread: (message) => markUnread(engine, message, later),
     }),
   );
 
@@ -583,10 +603,11 @@ export function ConversationTimeline({
                             <span className="date-divider-pill">{dateLabel}</span>
                           </li>
                         ) : null}
+                        {entry === firstNew ? <NewMessagesLine label="New messages" /> : null}
                         <MessageItem
                           entry={entry}
                           currentUserId={userId}
-                          compact={compact}
+                          compact={compact && entry !== firstNew}
                           highlighted={
                             entry.kind === "sent" &&
                             highlightedMessageId !== null &&

@@ -163,6 +163,7 @@ function ThreadList({
         react: false,
         pin: false,
         createTask: false,
+        markUnread: false,
       },
       findMessage: (messageId) => {
         const item = findItem(messageId);

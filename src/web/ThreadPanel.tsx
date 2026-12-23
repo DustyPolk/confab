@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { AuthSessionResponse, MemberDirectoryEntry, Message } from "../shared/api";
 import { formatThreadReplyCount } from "../shared/threads";
@@ -12,6 +12,7 @@ import type { ConversationSyncEngine, ThreadSyncSnapshot } from "./conversation-
 import { CloseIcon } from "./Icons";
 import { groupTimelineEntries } from "./message-grouping";
 import { messageJumpPath } from "./message-links";
+import { firstNewEntry, markUnread, NewMessagesLine } from "./mark-unread";
 import { MessageItem } from "./MessageItem";
 import {
   HIGHLIGHT_DURATION_MS,
@@ -150,12 +151,11 @@ export function ThreadPanel({
   ]);
 
   useReadMarker({
-    resetKey,
-    enabled: thread.root !== null,
+    resetKey: `${resetKey}:${thread.reading.visit}`,
+    enabled: thread.root !== null && !thread.reading.held,
     newestSequence: thread.newestReadableSequence,
-    knownReadSequence: thread.knownReadSequence,
+    knownReadSequence: thread.reading.readSequence,
     advance: engine.markThreadRead,
-    onAdvanced: engine.recordThreadReadSequence,
   });
 
   const composer = useMessageComposer({
@@ -198,6 +198,7 @@ export function ThreadPanel({
         react: !archived,
         pin: !archived && onPinMessage !== undefined && onUnpinMessage !== undefined,
         createTask: !archived && onCreateTask !== undefined,
+        markUnread: true,
       },
       findMessage: (messageId) =>
         (rootEntry !== null ? findSentMessage([rootEntry], messageId) : null) ??
@@ -210,8 +211,12 @@ export function ThreadPanel({
       openDirectMessage: appActions?.openDirectMessage,
       later,
       createTask: onCreateTask,
+      markUnread: (message) => markUnread(engine, message, later),
+      takesPartInThread: thread.takesPart,
     }),
   );
+
+  const firstNew = firstNewEntry(thread.entries, thread.reading.newAfter, thread.older.hasMore);
 
   return (
     <aside className="thread-panel" data-testid="thread-panel" role="region" aria-label="Thread">
@@ -311,33 +316,37 @@ export function ThreadPanel({
             ) : (
               <ol className="message-list thread-reply-list" aria-label="Replies">
                 {groupedReplies.map(({ entry, compact }) => (
-                  <MessageItem
+                  <Fragment
                     key={
                       entry.kind === "sent" ? entry.message.id : `local:${entry.clientMessageId}`
                     }
-                    entry={entry}
-                    currentUserId={userId}
-                    compact={compact}
-                    highlighted={
-                      entry.kind === "sent" &&
-                      highlightedReplyId !== null &&
-                      entry.message.id === highlightedReplyId
-                    }
-                    canModeratePublicChannel={canModeratePublicChannel}
-                    onRetry={handleRetryReply}
-                    retryDisabled={thread.sending}
-                    onEditMessage={engine.editMessage}
-                    onDeleteMessage={engine.deleteMessage}
-                    onAddReaction={engine.addReaction}
-                    onRemoveReaction={engine.removeReaction}
-                    isPinned={
-                      entry.kind === "sent" &&
-                      pinnedMessageIds !== undefined &&
-                      pinnedMessageIds.has(entry.message.id)
-                    }
-                    onPinMessage={onPinMessage}
-                    onUnpinMessage={onUnpinMessage}
-                  />
+                  >
+                    {entry === firstNew ? <NewMessagesLine label="New replies" /> : null}
+                    <MessageItem
+                      entry={entry}
+                      currentUserId={userId}
+                      compact={compact && entry !== firstNew}
+                      highlighted={
+                        entry.kind === "sent" &&
+                        highlightedReplyId !== null &&
+                        entry.message.id === highlightedReplyId
+                      }
+                      canModeratePublicChannel={canModeratePublicChannel}
+                      onRetry={handleRetryReply}
+                      retryDisabled={thread.sending}
+                      onEditMessage={engine.editMessage}
+                      onDeleteMessage={engine.deleteMessage}
+                      onAddReaction={engine.addReaction}
+                      onRemoveReaction={engine.removeReaction}
+                      isPinned={
+                        entry.kind === "sent" &&
+                        pinnedMessageIds !== undefined &&
+                        pinnedMessageIds.has(entry.message.id)
+                      }
+                      onPinMessage={onPinMessage}
+                      onUnpinMessage={onUnpinMessage}
+                    />
+                  </Fragment>
                 ))}
               </ol>
             )}

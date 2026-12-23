@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 
 import type {
+  ConversationReadState,
   ConversationSummary,
   Message,
   MessageAuthor,
   MessageListResponse,
   ThreadReadState,
+  ThreadResponse,
   ThreadSummary,
 } from "../../src/shared/api";
 import type {
@@ -15,7 +17,7 @@ import type {
   ReactionUpdatedEvent,
   ReadStateUpdatedEvent,
 } from "../../src/shared/realtime";
-import { createConversationSyncEngine } from "../../src/web/conversation-sync";
+import { createConversationSyncEngine, type MarkedUnread } from "../../src/web/conversation-sync";
 import type { LocalEntry } from "../../src/web/timeline-state";
 import { ApiRequestError } from "../../src/web/transport";
 import {
@@ -104,6 +106,8 @@ function makeThreadReadState(overrides: Partial<ThreadReadState> = {}): ThreadRe
     rootMessageId: "msg_root",
     participant: true,
     readSequence: 1,
+    readRevision: 0,
+    markedUnread: false,
     latestSequence: 1,
     unreadReplyCount: 0,
     unreadMentionCount: 0,
@@ -562,6 +566,8 @@ describe("createConversationSyncEngine", () => {
             threadState: makeThreadReadState({
               rootMessageId: "msg_root",
               readSequence: 1,
+              readRevision: 0,
+              markedUnread: false,
               latestSequence: 2,
               unreadReplyCount: 1,
             }),
@@ -576,6 +582,8 @@ describe("createConversationSyncEngine", () => {
           threadState: makeThreadReadState({
             rootMessageId: "msg_root",
             readSequence: 1,
+            readRevision: 0,
+            markedUnread: false,
             latestSequence: 3,
             unreadReplyCount: 2,
           }),
@@ -598,6 +606,8 @@ describe("createConversationSyncEngine", () => {
         makeThreadReadState({
           rootMessageId: "msg_root",
           readSequence: 2,
+          readRevision: 0,
+          markedUnread: false,
           latestSequence: 2,
           unreadReplyCount: 0,
         }),
@@ -666,6 +676,8 @@ describe("createConversationSyncEngine", () => {
         threadState: makeThreadReadState({
           rootMessageId: "msg_root",
           readSequence: 1,
+          readRevision: 0,
+          markedUnread: false,
           latestSequence: 2,
           unreadReplyCount: 1,
         }),
@@ -752,6 +764,8 @@ describe("createConversationSyncEngine", () => {
         threadState: makeThreadReadState({
           rootMessageId: "msg_root",
           readSequence: 3,
+          readRevision: 0,
+          markedUnread: false,
           latestSequence: 3,
           unreadReplyCount: 0,
         }),
@@ -1005,6 +1019,8 @@ describe("createConversationSyncEngine", () => {
       readState: {
         conversationId: string;
         readSequence: number;
+        readRevision: number;
+        markedUnread: boolean;
         latestSequence: number;
         unreadCount: number;
         unreadMentionCount: number;
@@ -1049,6 +1065,8 @@ describe("createConversationSyncEngine", () => {
         conversationReadState: {
           conversationId: "cnv_general",
           readSequence: 1,
+          readRevision: 0,
+          markedUnread: false,
           latestSequence: 2,
           unreadCount: 0,
           unreadMentionCount: 0,
@@ -1056,6 +1074,8 @@ describe("createConversationSyncEngine", () => {
         threadReadState: makeThreadReadState({
           rootMessageId: "msg_root",
           readSequence: 2,
+          readRevision: 0,
+          markedUnread: false,
           latestSequence: 2,
           unreadReplyCount: 0,
           unreadMentionCount: 0,
@@ -1068,6 +1088,8 @@ describe("createConversationSyncEngine", () => {
       readState: {
         conversationId: "cnv_general",
         readSequence: 1,
+        readRevision: 0,
+        markedUnread: false,
         latestSequence: 2,
         unreadCount: 0,
         unreadMentionCount: 1,
@@ -1316,6 +1338,152 @@ describe("createConversationSyncEngine", () => {
       engine.getSnapshot().timeline.entries.map((e) => (e.kind === "sent" ? e.message.sequence : -1)),
     ).toEqual([1, 2, 3, 4]);
 
+    engine.dispose();
+  });
+});
+
+describe("marking a Message unread", () => {
+  const readState = (overrides: Partial<ConversationReadState>): ConversationReadState => ({
+    conversationId: "cnv_general",
+    readSequence: 3,
+    readRevision: 1,
+    markedUnread: false,
+    latestSequence: 3,
+    unreadCount: 0,
+    unreadMentionCount: 0,
+    ...overrides,
+  });
+  const MARKED = readState({ readSequence: 1, readRevision: 2, markedUnread: true, unreadCount: 2 });
+  const messages = [
+    makeMessage({ id: "m1", sequence: 1, author: BOB }),
+    makeMessage({ id: "m2", sequence: 2, author: BOB, mentions: [ADA] }),
+    makeMessage({ id: "m3", sequence: 3, author: BOB }),
+  ];
+  const reply = makeMessage({ id: "t2", sequence: 5, rootMessageId: "m1", author: BOB });
+
+  /** Ada in #general, all read, with what the engine told the sidebar and asked the server. */
+  async function open(unread: () => Promise<{ readState: ConversationReadState }>) {
+    const shown: MarkedUnread[] = [];
+    let takenBack = 0;
+    const reads: Array<number | null | undefined> = [];
+    const transport = createInMemoryWebTransport({
+      fetchMessages: async () => makeMessagePage(messages, { latestSequence: 3 }),
+      markConversationRead: async (_id, input) => {
+        reads.push(input?.seenRevision);
+        return { readState: readState({ readRevision: reads.length === 1 ? 1 : 3 }) };
+      },
+      markConversationUnread: unread,
+      markThreadUnread: async () => ({
+        threadState: makeThreadReadState({
+          rootMessageId: "m1",
+          readSequence: 4,
+          readRevision: 1,
+          markedUnread: true,
+          latestSequence: 5,
+          unreadReplyCount: 1,
+        }),
+      }),
+      fetchThread: async (): Promise<ThreadResponse> => ({
+        root: messages[0]!,
+        replies: [reply],
+        nextCursor: null,
+        replyCount: 1,
+        latestSequence: 5,
+        threadState: makeThreadReadState({ rootMessageId: "m1", readSequence: 5, latestSequence: 5 }),
+      }),
+      sendMessage: async (_id, input) => ({
+        message: makeMessage({ id: "m4", sequence: 4, clientMessageId: input.clientMessageId }),
+      }),
+    });
+    const engine = createConversationSyncEngine({
+      target: { kind: "conversation", conversationId: "cnv_general" },
+      currentUser: ADA,
+      transport,
+      callbacks: {
+        onMarkedUnread(marked) {
+          shown.push(marked);
+          return () => {
+            takenBack += 1;
+          };
+        },
+      },
+    });
+    await flushMicrotasks();
+    await engine.markConversationRead(3);
+    return {
+      engine,
+      transport,
+      shown,
+      reads,
+      takenBack: () => takenBack,
+      reading: () => engine.getSnapshot().timeline.reading,
+    };
+  }
+
+  it("shows before the server answers, and holds the view until it is opened again", async () => {
+    const answer = createDeferred<{ readState: ConversationReadState }>();
+    const { engine, shown, reads, reading } = await open(() => answer.promise);
+    const done = engine.markUnread("m2");
+    expect(shown).toEqual([
+      { conversationId: "cnv_general", rootMessageId: null, unreadCount: 2, unreadMentionCount: 1 },
+    ]);
+    expect(reading()).toMatchObject({ held: true, newAfter: 1 });
+    answer.resolve({ readState: MARKED });
+    await done;
+    expect(reading()).toMatchObject({ held: true, marking: false, revision: 2, newAfter: 1 });
+
+    engine.openAgain();
+    expect(reading()).toMatchObject({ held: false, newAfter: 1 });
+    await engine.markConversationRead(3);
+    expect(reads).toEqual([null, 2]);
+    expect(reading()).toMatchObject({ readSequence: 3, newAfter: 1 });
+    engine.dispose();
+  });
+
+  it("puts everything back when the server refuses, and says why", async () => {
+    const { engine, takenBack, reading } = await open(async () => {
+      throw new ApiRequestError(409, "message_deleted", "Deleted Messages cannot be marked as unread.");
+    });
+    await expect(engine.markUnread("m2")).rejects.toThrow("Deleted Messages");
+    expect(takenBack()).toBe(1);
+    expect(reading()).toMatchObject({ held: false, newAfter: null, readSequence: 3 });
+    engine.dispose();
+  });
+
+  it("is held when another tab does it, also when a new Message arrives", async () => {
+    const { engine, transport, reading } = await open(async () => ({ readState: MARKED }));
+    transport.realtime.emit({
+      type: "read-state.updated",
+      payload: { conversationId: "cnv_general", conversationReadState: MARKED, threadReadState: null },
+    });
+    transport.realtime.emit(messageCreated(makeMessage({ id: "m4", sequence: 4, author: BOB, clientMessageId: "c4" })));
+    expect(reading()).toMatchObject({ held: true, newAfter: 1 });
+    engine.dispose();
+  });
+
+  it("ends when the Member sends something", async () => {
+    const { engine, reading } = await open(async () => ({ readState: MARKED }));
+    await engine.markUnread("m2");
+    await engine.send({ body: "Seen", attachmentIds: [], attachments: [] } as never);
+    expect(reading()).toMatchObject({ held: false, newAfter: null });
+    engine.dispose();
+  });
+
+  it("marks a Reply in the open Thread, and leaves the Conversation alone", async () => {
+    const { engine, shown, reading } = await open(async () => ({ readState: MARKED }));
+    engine.openThread("m1");
+    await flushMicrotasks();
+    await engine.markUnread("t2");
+    expect(shown).toEqual([
+      { conversationId: "cnv_general", rootMessageId: "m1", unreadCount: 1, unreadMentionCount: 0 },
+    ]);
+    expect(engine.getSnapshot().thread!.reading).toMatchObject({ held: true, newAfter: 4 });
+    const root = engine.getSnapshot().timeline.entries[0]!;
+    expect(root.kind === "sent" && root.message.unreadReplyCount).toBe(1);
+    expect(reading().held).toBe(false);
+    engine.closeThread();
+    engine.openThread("m1");
+    expect(engine.getSnapshot().thread!.reading.held).toBe(false);
     engine.dispose();
   });
 });

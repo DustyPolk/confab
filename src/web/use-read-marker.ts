@@ -69,8 +69,6 @@ export interface ReadMarkerOptions {
    * failed and a later trigger may retry).
    */
   advance: (sequence: number) => Promise<number | null>;
-  /** Called after a successful advance with the authoritative read sequence. */
-  onAdvanced?: (readSequence: number) => void;
   /** Debounce before submitting, coalescing bursts of live updates. */
   delayMs?: number;
 }
@@ -90,7 +88,6 @@ export function useReadMarker(options: ReadMarkerOptions): void {
     newestSequence,
     knownReadSequence,
     advance,
-    onAdvanced,
     delayMs = DEFAULT_READ_MARK_DELAY_MS,
   } = options;
   const { visible, activityTick } = usePageActivity();
@@ -103,8 +100,6 @@ export function useReadMarker(options: ReadMarkerOptions): void {
   newestRef.current = newestSequence;
   const advanceRef = useRef(advance);
   advanceRef.current = advance;
-  const onAdvancedRef = useRef(onAdvanced);
-  onAdvancedRef.current = onAdvanced;
 
   const prevResetKeyRef = useRef<string | undefined>(resetKey);
   const knownRef = useRef<number>(knownReadSequence ?? 0);
@@ -157,9 +152,11 @@ export function useReadMarker(options: ReadMarkerOptions): void {
     }
     lastRequestedRef.current = newest;
     inFlightRef.current = newest;
+    const key = prevResetKeyRef.current;
+    const isCurrent = (): boolean => mountedRef.current && prevResetKeyRef.current === key;
     try {
       const advancedTo = await advanceRef.current(newest);
-      if (!mountedRef.current) {
+      if (!isCurrent()) {
         return;
       }
       if (advancedTo === null) {
@@ -168,10 +165,12 @@ export function useReadMarker(options: ReadMarkerOptions): void {
         return;
       }
       knownRef.current = Math.max(knownRef.current, advancedTo);
-      onAdvancedRef.current?.(advancedTo);
     } finally {
-      inFlightRef.current = null;
-      if (retryPendingRef.current && mountedRef.current) {
+      // After a reset, what is in flight belongs to somebody else.
+      if (isCurrent()) {
+        inFlightRef.current = null;
+      }
+      if (retryPendingRef.current && isCurrent()) {
         retryPendingRef.current = false;
         const nextNewest = newestRef.current;
         if (

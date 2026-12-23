@@ -92,6 +92,8 @@ const MESSAGE_KEYS = [
 const CONVERSATION_READ_STATE_KEYS = [
   "conversationId",
   "latestSequence",
+  "markedUnread",
+  "readRevision",
   "readSequence",
   "unreadCount",
   "unreadMentionCount",
@@ -99,7 +101,9 @@ const CONVERSATION_READ_STATE_KEYS = [
 const THREAD_READ_STATE_KEYS = [
   "conversationId",
   "latestSequence",
+  "markedUnread",
   "participant",
+  "readRevision",
   "readSequence",
   "rootMessageId",
   "unreadMentionCount",
@@ -480,6 +484,8 @@ export function assertConversationReadState(
     !isNonNegativeInteger(record.readSequence) ||
     !isNonNegativeInteger(record.latestSequence) ||
     record.readSequence > record.latestSequence ||
+    !isNonNegativeInteger(record.readRevision) ||
+    typeof record.markedUnread !== "boolean" ||
     !isNonNegativeInteger(record.unreadCount) ||
     !isNonNegativeInteger(record.unreadMentionCount)
   ) {
@@ -502,6 +508,8 @@ export function assertThreadReadState(
     !isNonEmptyString(record.conversationId) ||
     !isNonEmptyString(record.rootMessageId) ||
     typeof record.participant !== "boolean" ||
+    !isNonNegativeInteger(record.readRevision) ||
+    typeof record.markedUnread !== "boolean" ||
     !isNonNegativeInteger(record.latestSequence) ||
     !isNonNegativeInteger(record.unreadReplyCount) ||
     !isNonNegativeInteger(record.unreadMentionCount)
