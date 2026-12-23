@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import type { MemberDirectoryEntry } from "../shared/api";
+import { isBot } from "../shared/bots";
 import { fetchMembers } from "./api";
+import { AuthorBadge } from "./AuthorBadge";
 import { usePresence } from "./presence";
 import { useLiveResource } from "./use-live-resource";
 import { useUserIdentity } from "./user-identity";
@@ -15,6 +17,10 @@ export interface MemberPickerProps {
   placeholder?: string;
   /** Exclude these User IDs from results (for example the current User in a DM picker). */
   excludeIds?: readonly string[];
+  /** Which Users can be chosen at all; everyone when omitted. */
+  offers?: (userId: string) => boolean;
+  /** Said when there is nobody at all to choose. */
+  emptyText?: string;
   /** Currently selected Member, or null when nothing is selected. */
   selected: MemberDirectoryEntry | null;
   /**
@@ -49,6 +55,8 @@ export function MemberPicker({
   hint,
   placeholder,
   excludeIds,
+  offers,
+  emptyText = "No active Members are available.",
   selected,
   onSelect,
   disabled = false,
@@ -73,8 +81,11 @@ export function MemberPicker({
   const resolvedSelected = selected !== null ? resolveUser(selected) : null;
   const excluded = useMemo(() => new Set(excludeIds ?? []), [excludeIds]);
   const allCandidates = useMemo(
-    () => (loaded ?? []).filter((member) => !excluded.has(member.id)).map(resolveUser),
-    [loaded, excluded, resolveUser],
+    () =>
+      (loaded ?? [])
+        .filter((member) => !excluded.has(member.id) && (offers?.(member.id) ?? true))
+        .map(resolveUser),
+    [loaded, excluded, offers, resolveUser],
   );
   const normalizedQuery = query.trim().toLowerCase();
   const handleQuery = normalizedQuery.startsWith("@")
@@ -195,10 +206,12 @@ export function MemberPicker({
         <div className="member-picker-selected" data-testid={`${id}-selected`}>
           <UserAvatar
             avatar={resolvedSelected.avatar}
-            presence={presence.statusOf(resolvedSelected.id)}
+            presence={isBot(resolvedSelected.id) ? null : presence.statusOf(resolvedSelected.id)}
           />
           <span className="member-picker-selected-copy">
-            <span className="member-picker-name">{resolvedSelected.displayName}</span>
+            <span className="member-picker-name">
+              {resolvedSelected.displayName} <AuthorBadge authorId={resolvedSelected.id} />
+            </span>
             <span className="member-picker-handle">@{resolvedSelected.handle}</span>
           </span>
           <button
@@ -283,10 +296,12 @@ export function MemberPicker({
               >
                 <UserAvatar
                   avatar={member.avatar}
-                  presence={presence.statusOf(member.id)}
+                  presence={isBot(member.id) ? null : presence.statusOf(member.id)}
                 />
                 <span className="member-picker-option-copy">
-                  <span className="member-picker-name">{member.displayName}</span>
+                  <span className="member-picker-name">
+                    {member.displayName} <AuthorBadge authorId={member.id} />
+                  </span>
                   <span className="member-picker-handle">@{member.handle}</span>
                 </span>
               </li>
@@ -298,7 +313,7 @@ export function MemberPicker({
       {showList && candidates.length === 0 ? (
         <p className="member-picker-empty muted" role="status">
           {allCandidates.length === 0
-            ? "No active Members are available."
+            ? emptyText
             : "No active Members match your search."}
         </p>
       ) : null}

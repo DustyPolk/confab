@@ -1,3 +1,4 @@
+import { isBot } from "../../../shared/bots";
 import type { MemberAdminCapabilities } from "../../member-capabilities";
 import { action, composeItems, SEPARATOR } from "../items";
 import type { ContextMenuItem } from "../types";
@@ -13,6 +14,8 @@ export interface MemberAdminMenuContext {
 }
 
 export interface MemberMenuContext {
+  /** Whose menu it is; a DM with a bot is never offered. */
+  memberId: string;
   /** The viewing Member; a DM with yourself is not offered. */
   isSelf: boolean;
   /** False where the surrounding view cannot open a DM. */
@@ -31,6 +34,7 @@ export function buildMemberMenu(context: MemberMenuContext): ContextMenuItem[] {
   return composeItems([
     context.canMessage &&
       !context.isSelf &&
+      !isBot(context.memberId) &&
       action("message-member", "Message", actions.message, { icon: "message" }),
     action("copy-handle", "Copy handle", actions.copyHandle, { icon: "at-sign" }),
     admin !== undefined && SEPARATOR,

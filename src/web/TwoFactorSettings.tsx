@@ -9,6 +9,7 @@ import {
 } from "../shared/two-factor";
 import { ApiRequestError, confirmTwoFactor, startTwoFactor, turnOffTwoFactor } from "./api";
 import { copyToClipboard } from "./context-menu/menu-clipboard";
+import { FormField } from "./FormField";
 import { qrCode } from "./qr-code";
 import { isTouchPrimary } from "./touch";
 import { useTwoFactorState } from "./use-two-factor-state";
@@ -98,7 +99,7 @@ export function TwoFactorSettings({
   }
 
   const passwordField = (
-    <CodeOrPasswordField
+    <FormField
       id="two-factor-password"
       label="Your password"
       type="password"
@@ -113,7 +114,7 @@ export function TwoFactorSettings({
     />
   );
   const codeField = (label: string, numeric: boolean): React.JSX.Element => (
-    <CodeOrPasswordField
+    <FormField
       id="two-factor-code"
       label={label}
       type="text"
@@ -279,46 +280,6 @@ export function TwoFactorSettings({
         </p>
       )}
     </section>
-  );
-}
-
-function CodeOrPasswordField({
-  id,
-  label,
-  value,
-  error,
-  onChange,
-  ...input
-}: {
-  id: string;
-  label: string;
-  value: string;
-  error: string | undefined;
-  onChange: (value: string) => void;
-} & Pick<
-  React.ComponentProps<"input">,
-  "type" | "autoComplete" | "inputMode" | "readOnly"
->): React.JSX.Element {
-  return (
-    <div className="field">
-      <label htmlFor={id}>{label}</label>
-      <input
-        {...input}
-        id={id}
-        value={value}
-        autoCapitalize="none"
-        autoCorrect="off"
-        spellCheck={false}
-        aria-invalid={error !== undefined ? true : undefined}
-        aria-describedby={error !== undefined ? `${id}-error` : undefined}
-        onChange={(event) => onChange(event.target.value)}
-      />
-      {error !== undefined ? (
-        <p className="field-error" id={`${id}-error`} role="alert">
-          {error}
-        </p>
-      ) : null}
-    </div>
   );
 }
 

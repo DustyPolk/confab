@@ -80,6 +80,12 @@ describe("resolveMessageCapabilities", () => {
     expect(other).toMatchObject({ canEdit: false, canDelete: false, canReact: true });
   });
 
+  it("lets anyone delete, but not edit, what a bot posted", () => {
+    const bot = capabilityInput({ authorId: "bot_deploys", viewerId: "usr_other" });
+    expect(resolveMessageCapabilities(bot)).toMatchObject({ canEdit: false, canDelete: true });
+    expect(resolveMessageCapabilities({ ...bot, deleted: true }).canDelete).toBe(false);
+  });
+
   it("lets anyone delete, but not edit, what a webhook posted", () => {
     const webhook = capabilityInput({ authorId: "whk_backups", viewerId: "usr_other" });
     expect(resolveMessageCapabilities(webhook)).toMatchObject({ canEdit: false, canDelete: true });

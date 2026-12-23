@@ -21,6 +21,7 @@ import {
 } from "./project-state";
 import { PropertyPopup } from "./PropertyPopup";
 import { useUserIdentity } from "./user-identity";
+import { isBot } from "../shared/bots";
 import { UserAvatar } from "./UserAvatar";
 
 /** Lists longer than this get a search field. */
@@ -320,7 +321,9 @@ export function AssigneeField({
 }): React.JSX.Element {
   const { resolveUser } = useUserIdentity();
   const hasLeft = current !== null && !members.some((member) => member.id === current.id);
-  const people = hasLeft ? [current, ...members] : members;
+  // A bot can't be assigned a Task.
+  const assignable = members.filter((member) => !isBot(member.id));
+  const people = hasLeft ? [current, ...assignable] : assignable;
   const options: Option<string | null>[] = [
     { value: null, text: "Unassigned", node: <span className="option-clear">Unassigned</span> },
     ...people.map((person) => ({

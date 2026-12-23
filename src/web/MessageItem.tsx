@@ -25,7 +25,7 @@ import { QUICK_REACTIONS } from "./quick-reactions";
 import { ReactionBar, useMessageReactions } from "./ReactionBar";
 import { useUserIdentity } from "./user-identity";
 import { UserAvatar } from "./UserAvatar";
-import { WebhookBadge } from "./WebhookBadge";
+import { AuthorBadge } from "./AuthorBadge";
 
 const dayAndTimeText = dateText({ month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 const timeText = dateText({ hour: "numeric", minute: "2-digit" });
@@ -602,7 +602,7 @@ export const MessageItem = memo(function MessageItem({
             >
               {author.displayName}
             </span>
-            <WebhookBadge authorId={author.id} />
+            <AuthorBadge authorId={author.id} />
             <time
               className="message-time"
               dateTime={view.createdAt}

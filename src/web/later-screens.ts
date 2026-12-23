@@ -14,6 +14,9 @@ export const AdminMembersPage = laterScreen(() =>
 export const AdminWorkspacePage = laterScreen(() =>
   import("./AdminWorkspacePage").then((module) => module.AdminWorkspacePage),
 );
+export const BotsPanel = laterScreen(() =>
+  import("./BotsPanel").then((module) => module.BotsPanel),
+);
 export const ChannelDirectoryPage = laterScreen(() =>
   import("./ChannelDirectoryPage").then((module) => module.ChannelDirectoryPage),
 );
@@ -69,6 +72,7 @@ export async function loadLaterScreens(
     ChannelNotes,
     ChannelWhiteboards,
     TwoFactorSettings,
+    BotsPanel,
     ...(manageMembers ? [AdminMembersPage] : []),
     ...(manageInvites ? [AdminInvitesPage] : []),
     ...(manageWorkspace ? [AdminWorkspacePage] : []),

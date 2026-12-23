@@ -27,14 +27,20 @@ import { CloseIcon } from "./Icons";
 import { PushNotificationSetting } from "./PushNotificationSetting";
 import type { PushStore } from "./push-store";
 import { SignedInDevices } from "./SignedInDevices";
-import { TwoFactorSettings } from "./later-screens";
+import { BotsPanel, TwoFactorSettings } from "./later-screens";
 import { useUserIdentity } from "./user-identity";
 import { UserAvatar } from "./UserAvatar";
 import { isTouchPrimary } from "./touch";
 
-export type ProfileTab = "profile" | "password" | "devices" | "notifications";
+export type ProfileTab = "profile" | "password" | "devices" | "notifications" | "bots";
 
-const PROFILE_TABS: readonly ProfileTab[] = ["profile", "password", "devices", "notifications"];
+const PROFILE_TABS: readonly { id: ProfileTab; label: string }[] = [
+  { id: "profile", label: "Profile" },
+  { id: "password", label: "Password" },
+  { id: "devices", label: "Devices" },
+  { id: "notifications", label: "Notifications" },
+  { id: "bots", label: "Bots" },
+];
 
 function permissionStatusLabel(permission: BrowserNotificationPermission): string {
   switch (permission) {
@@ -72,6 +78,7 @@ interface ProfileDialogProps {
  * - Password: clean current/new password form, and two-factor sign-in.
  * - Devices: where the Member is signed in.
  * - Notifications: this browser's alert settings.
+ * - Bots: the Member's bots and their keys.
  */
 export function ProfileDialog({
   initialTab,
@@ -123,10 +130,7 @@ export function ProfileDialog({
   const avatarFileInputRef = useRef<HTMLInputElement>(null);
   const currentPasswordRef = useRef<HTMLInputElement>(null);
   const newPasswordRef = useRef<HTMLInputElement>(null);
-  const profileTabRef = useRef<HTMLButtonElement>(null);
-  const passwordTabRef = useRef<HTMLButtonElement>(null);
-  const devicesTabRef = useRef<HTMLButtonElement>(null);
-  const notificationsTabRef = useRef<HTMLButtonElement>(null);
+  const tabRefs = useRef<Partial<Record<ProfileTab, HTMLButtonElement | null>>>({});
 
   useEffect(() => {
     setDisplayName(user.displayName);
@@ -134,7 +138,7 @@ export function ProfileDialog({
 
   useEffect(() => {
     // On a phone, focusing the name would open the keyboard over the dialog.
-    (isTouchPrimary() ? profileTabRef : nameInputRef).current?.focus();
+    (isTouchPrimary() ? tabRefs.current.profile : nameInputRef.current)?.focus();
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key === "Escape") {
         event.preventDefault();
@@ -158,7 +162,7 @@ export function ProfileDialog({
 
   useEffect(() => {
     if (initialTab === "notifications") {
-      notificationsTabRef.current?.focus();
+      tabRefs.current.notifications?.focus();
     }
   }, [initialTab]);
 
@@ -173,20 +177,12 @@ export function ProfileDialog({
     (event: React.KeyboardEvent<HTMLDivElement>): void => {
       if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
         event.preventDefault();
-        const currentIndex = PROFILE_TABS.indexOf(activeTab);
+        const currentIndex = PROFILE_TABS.findIndex(({ id }) => id === activeTab);
         const delta = event.key === "ArrowRight" ? 1 : -1;
         const nextTab =
-          PROFILE_TABS[(currentIndex + delta + PROFILE_TABS.length) % PROFILE_TABS.length]!;
+          PROFILE_TABS[(currentIndex + delta + PROFILE_TABS.length) % PROFILE_TABS.length]!.id;
         handleSwitchTab(nextTab);
-        if (nextTab === "profile") {
-          profileTabRef.current?.focus();
-        } else if (nextTab === "password") {
-          passwordTabRef.current?.focus();
-        } else if (nextTab === "devices") {
-          devicesTabRef.current?.focus();
-        } else {
-          notificationsTabRef.current?.focus();
-        }
+        tabRefs.current[nextTab]?.focus();
       }
     },
     [activeTab, handleSwitchTab],
@@ -508,59 +504,25 @@ export function ProfileDialog({
           aria-label="Profile sections"
           onKeyDown={handleTabKeyDown}
         >
-          <button
-            ref={profileTabRef}
-            id="profile-tab-profile"
-            type="button"
-            role="tab"
-            className={`profile-tab${activeTab === "profile" ? " profile-tab--active" : ""}`}
-            aria-selected={activeTab === "profile"}
-            aria-controls="profile-panel-profile"
-            tabIndex={activeTab === "profile" ? 0 : -1}
-            onClick={() => handleSwitchTab("profile")}
-          >
-            Profile
-          </button>
-          <button
-            ref={passwordTabRef}
-            id="profile-tab-password"
-            type="button"
-            role="tab"
-            className={`profile-tab${activeTab === "password" ? " profile-tab--active" : ""}`}
-            aria-selected={activeTab === "password"}
-            aria-controls="profile-panel-password"
-            tabIndex={activeTab === "password" ? 0 : -1}
-            onClick={() => handleSwitchTab("password")}
-          >
-            Password
-          </button>
-          <button
-            ref={devicesTabRef}
-            id="profile-tab-devices"
-            type="button"
-            role="tab"
-            className={`profile-tab${activeTab === "devices" ? " profile-tab--active" : ""}`}
-            aria-selected={activeTab === "devices"}
-            aria-controls="profile-panel-devices"
-            tabIndex={activeTab === "devices" ? 0 : -1}
-            onClick={() => handleSwitchTab("devices")}
-          >
-            Devices
-          </button>
-          <button
-            ref={notificationsTabRef}
-            id="profile-tab-notifications"
-            type="button"
-            role="tab"
-            data-testid="profile-tab-notifications"
-            className={`profile-tab${activeTab === "notifications" ? " profile-tab--active" : ""}`}
-            aria-selected={activeTab === "notifications"}
-            aria-controls="profile-panel-notifications"
-            tabIndex={activeTab === "notifications" ? 0 : -1}
-            onClick={() => handleSwitchTab("notifications")}
-          >
-            Notifications
-          </button>
+          {PROFILE_TABS.map(({ id, label }) => (
+            <button
+              key={id}
+              ref={(button) => {
+                tabRefs.current[id] = button;
+              }}
+              id={`profile-tab-${id}`}
+              type="button"
+              role="tab"
+              data-testid={`profile-tab-${id}`}
+              className={`profile-tab${activeTab === id ? " profile-tab--active" : ""}`}
+              aria-selected={activeTab === id}
+              aria-controls={`profile-panel-${id}`}
+              tabIndex={activeTab === id ? 0 : -1}
+              onClick={() => handleSwitchTab(id)}
+            >
+              {label}
+            </button>
+          ))}
         </div>
 
         <div className="profile-dialog-body">
@@ -818,6 +780,15 @@ export function ProfileDialog({
               className="profile-devices-panel"
             >
               <SignedInDevices onSignedOut={onSignedOut} />
+            </div>
+          ) : activeTab === "bots" ? (
+            <div
+              id="profile-panel-bots"
+              role="tabpanel"
+              aria-labelledby="profile-tab-bots"
+              className="profile-bots-panel"
+            >
+              <BotsPanel onSignedOut={onSignedOut} onHoldOpen={handleHoldOpen} />
             </div>
           ) : (
             <div
