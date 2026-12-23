@@ -387,6 +387,16 @@ const CASES: readonly AudienceCase[] = [
     audience: { "user.updated": USABLE },
     staleCandidates: STALE,
   },
+  {
+    name: "publishCustomEmojiEvent",
+    publish: ({ harness }) =>
+      hub.publishCustomEmojiEvent(harness.state, {
+        type: "custom-emoji.removed",
+        payload: { id: "emj_1" },
+      }),
+    audience: { "custom-emoji.removed": USABLE },
+    staleCandidates: STALE,
+  },
 ];
 
 describe("security audit: the audience of each realtime publish function", () => {

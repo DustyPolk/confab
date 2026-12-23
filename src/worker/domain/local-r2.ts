@@ -1,6 +1,6 @@
 /**
  * Shared local-R2 Workspace storage quota accounting and bounded cleanup-queue
- * SQL helpers for Attachments and User Avatars (ADR-0005).
+ * SQL helpers for Attachments, User Avatars, and Custom emoji (ADR-0005).
  *
  * Both `attachments` and `avatars` store their bytes in the same local R2
  * volume (`FILES`), so Workspace storage capacity sums live + pending
@@ -42,7 +42,7 @@ export type CleanupQueueRowMap = {
 export interface WorkspaceStorage {
   /**
    * Bytes of objects the database references: live and pending Attachments,
-   * active User Avatars (`users.avatar_byte_size`), and in-flight
+   * active User Avatars (`users.avatar_byte_size`), Custom emoji, and in-flight
    * `pending_avatars` reservations.
    */
   readonly referencedBytes: number;
@@ -60,6 +60,7 @@ export function measureWorkspaceStorage(sql: DomainSqlStorage): WorkspaceStorage
       `SELECT
          (SELECT COALESCE(SUM(byte_size), 0) FROM attachments)
          + (SELECT COALESCE(SUM(avatar_byte_size), 0) FROM users WHERE avatar_byte_size IS NOT NULL)
+         + (SELECT COALESCE(SUM(byte_size), 0) FROM custom_emoji)
          + (SELECT COALESCE(SUM(byte_size), 0) FROM pending_avatars) AS referenced_bytes,
          (SELECT COALESCE(SUM(bytes), 0) FROM r2_queued_bytes) AS queued_bytes`,
     )

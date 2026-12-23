@@ -575,6 +575,15 @@ describe("RATE_LIMIT_POLICIES and resolveRateLimit", () => {
       resetOnSuccess: false,
     },
     {
+      policy: "customEmojiWrite",
+      maxEnvVar: "CUSTOM_EMOJI_WRITE_RATE_LIMIT_MAX",
+      windowEnvVar: "CUSTOM_EMOJI_WRITE_RATE_LIMIT_WINDOW_SECONDS",
+      defaultMaxAttempts: 60,
+      defaultWindowSeconds: 900,
+      partition: "user",
+      resetOnSuccess: false,
+    },
+    {
       policy: "messageSend",
       maxEnvVar: "MESSAGE_SEND_RATE_LIMIT_MAX",
       windowEnvVar: "MESSAGE_SEND_RATE_LIMIT_WINDOW_SECONDS",

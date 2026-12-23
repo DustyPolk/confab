@@ -53,6 +53,7 @@ import {
   PRESENCE_CHANGES,
   PRESENCE_QUERY_PARAM,
   type ChannelContentEvent,
+  type CustomEmojiEvent,
   type PinUpdatedPayload,
   type PresenceStatus,
   type RealtimeRevocationReason,
@@ -1173,6 +1174,12 @@ export function publishAlertSettingsUpdated(
   deliverToAudience(state, { kind: "users", userIds: [userId] }, () => (candidateUserId) =>
     candidateUserId === userId ? [payload] : [],
   );
+}
+
+/** Tells everyone in the Workspace about an added or removed Custom emoji. */
+export function publishCustomEmojiEvent(state: DurableObjectState, event: CustomEmojiEvent): void {
+  const payload = JSON.stringify(event);
+  deliverToAudience(state, { kind: "workspace" }, () => () => [payload]);
 }
 
 /** Publishes `later.updated` strictly to every active socket of the Member whose list changed. */

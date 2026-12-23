@@ -7,28 +7,28 @@
  * SQLite holds only metadata, in-flight reservations (`pending_avatars`), and
  * an async `avatar_cleanup` queue so no R2 I/O ever runs inside a SQLite
  * transaction and interrupted uploads cannot leak permanent R2 orphans.
+ *
+ * Uploads of Custom emoji use the same reservations and queue (`pictures.ts`), so
+ * discarding, expiring, and clearing the queue here covers them too.
  */
 import { MAX_AVATAR_BYTES, type AvatarContentType } from "../../shared/avatar";
 import type { RateLimitConfig } from "../config";
 import { isActiveMember, readUserIdentity, type SessionIdentity } from "./auth";
 import {
   CLEANUP_QUEUE_BATCH_LIMIT,
-  hasWorkspaceStorageCapacity,
   listCleanupQueueRows,
   removeCleanupQueueRows,
   type CleanupQueueRowMap,
 } from "./local-r2";
+import {
+  assertPictureSize,
+  queuePictureCleanup,
+  reservePicture,
+  takePictureReservation,
+  type PictureReservationLimits,
+} from "./pictures";
 import { avatarUploadRateLimitBucket, consumeRateLimit } from "./rate-limit";
 import type { DomainSqlStorage } from "./sql-storage";
-
-/**
- * Provisional content type written to `pending_avatars.content_type` when
- * pre-body admission runs before magic-byte detection. Migration 14 enforces
- * `CHECK (content_type IN ('image/png', 'image/jpeg', 'image/webp'))` on the
- * reservation table; `setUserAvatar` always overwrites `users.avatar_content_type`
- * with the authoritative magic-byte-detected content type on commit.
- */
-const PROVISIONAL_PENDING_AVATAR_CONTENT_TYPE: AvatarContentType = "image/png";
 
 export interface BeginAvatarUploadInput {
   userId: string;
@@ -38,11 +38,8 @@ export interface BeginAvatarUploadInput {
   byteSize: number;
 }
 
-export interface BeginAvatarUploadLimits {
-  pendingTtlSeconds: number;
+export interface BeginAvatarUploadLimits extends PictureReservationLimits {
   uploadRateLimit: RateLimitConfig;
-  maxPendingCount: number;
-  maxWorkspaceBytes: number;
 }
 
 export type BeginAvatarUploadResult =
@@ -107,24 +104,6 @@ type ExistingAvatarRow = {
   avatar_byte_size: number | null;
 };
 
-/** Queues an Avatar object for the grace-delayed delete; `byteSize` keeps it counted in the storage quota until then. */
-function queueAvatarCleanup(
-  sql: DomainSqlStorage,
-  object: { objectKey: string; avatarId: string; byteSize: number },
-  reason: "replaced" | "removed" | "abandoned",
-  queuedAtIso: string,
-): void {
-  sql.exec(
-    `INSERT OR IGNORE INTO avatar_cleanup (object_key, avatar_id, reason, queued_at, byte_size)
-     VALUES (?, ?, ?, ?, ?)`,
-    object.objectKey,
-    object.avatarId,
-    reason,
-    queuedAtIso,
-    object.byteSize,
-  );
-}
-
 /**
  * Atomically checks active Membership, consumes the Member's Avatar upload
  * rate-limit bucket, enforces the per-Member concurrent pending-Avatar cap and
@@ -140,13 +119,7 @@ export function beginAvatarUpload(
   if (!isActiveMember(sql, input.userId)) {
     return { status: "unauthenticated" };
   }
-  if (
-    !Number.isInteger(input.byteSize) ||
-    input.byteSize <= 0 ||
-    input.byteSize > MAX_AVATAR_BYTES
-  ) {
-    throw new RangeError("Avatar byte size is outside the allowed range.");
-  }
+  assertPictureSize(input.byteSize, MAX_AVATAR_BYTES);
 
   const rateLimit = consumeRateLimit(
     sql,
@@ -161,35 +134,20 @@ export function beginAvatarUpload(
     return { status: "rate_limited", retryAfterSeconds: rateLimit.retryAfterSeconds };
   }
 
-  const pendingRow = sql
-    .exec<{ pending_count: number }>(
-      "SELECT COUNT(*) AS pending_count FROM pending_avatars WHERE user_id = ?",
-      input.userId,
-    )
-    .one();
-  if (Number(pendingRow.pending_count) + 1 > limits.maxPendingCount) {
-    return { status: "too_many_pending_avatars" };
-  }
-
-  if (!hasWorkspaceStorageCapacity(sql, input.byteSize, limits.maxWorkspaceBytes)) {
-    return { status: "workspace_storage_quota_exceeded" };
-  }
-
-  const createdAt = new Date(nowMs).toISOString();
-  const expiresAt = new Date(nowMs + limits.pendingTtlSeconds * 1000).toISOString();
-  sql.exec(
-    `INSERT INTO pending_avatars (
-       avatar_id, user_id, object_key, content_type, byte_size, created_at, expires_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    input.avatarId,
-    input.userId,
-    input.objectKey,
-    input.contentType ?? PROVISIONAL_PENDING_AVATAR_CONTENT_TYPE,
-    input.byteSize,
-    createdAt,
-    expiresAt,
+  const reserved = reservePicture(
+    sql,
+    {
+      userId: input.userId,
+      pictureId: input.avatarId,
+      objectKey: input.objectKey,
+      contentType: input.contentType,
+      byteSize: input.byteSize,
+      maxBytes: MAX_AVATAR_BYTES,
+    },
+    limits,
+    nowMs,
   );
-  return { status: "reserved", expiresAt };
+  return reserved.status === "too_many_pending" ? { status: "too_many_pending_avatars" } : reserved;
 }
 
 /**
@@ -218,9 +176,9 @@ export function discardPendingAvatar(
   if (queuedCleanup) {
     const nowIso = new Date(nowMs).toISOString();
     // The reservation's size: at least what the failed put can have written.
-    queueAvatarCleanup(
+    queuePictureCleanup(
       sql,
-      { objectKey: row.object_key, avatarId: input.avatarId, byteSize: Number(row.byte_size) },
+      { objectKey: row.object_key, pictureId: input.avatarId, byteSize: Number(row.byte_size) },
       "abandoned",
       nowIso,
     );
@@ -241,35 +199,22 @@ export function setUserAvatar(
   input: SetUserAvatarInput,
   nowMs: number = Date.now(),
 ): SetUserAvatarResult {
-  if (
-    !Number.isInteger(input.byteSize) ||
-    input.byteSize <= 0 ||
-    input.byteSize > MAX_AVATAR_BYTES
-  ) {
-    throw new RangeError("Avatar byte size is outside the allowed range.");
-  }
+  assertPictureSize(input.byteSize, MAX_AVATAR_BYTES);
   const now = new Date(nowMs).toISOString();
-  const pending = sql
-    .exec<{ avatar_id: string }>(
-      `SELECT avatar_id
-         FROM pending_avatars
-        WHERE avatar_id = ? AND user_id = ? AND object_key = ?`,
-      input.avatarId,
-      input.userId,
-      input.objectKey,
-    )
-    .toArray()[0];
+  const picture = {
+    pictureId: input.avatarId,
+    objectKey: input.objectKey,
+    byteSize: input.byteSize,
+  };
+  const reserved = takePictureReservation(sql, { ...picture, userId: input.userId });
 
   if (!isActiveMember(sql, input.userId)) {
-    if (pending !== undefined) {
-      sql.exec("DELETE FROM pending_avatars WHERE avatar_id = ?", input.avatarId);
-    }
-    queueAvatarCleanup(sql, input, "abandoned", now);
+    queuePictureCleanup(sql, picture, "abandoned", now);
     return { status: "unauthenticated", queuedCleanup: true };
   }
 
-  if (pending === undefined) {
-    queueAvatarCleanup(sql, input, "abandoned", now);
+  if (!reserved) {
+    queuePictureCleanup(sql, picture, "abandoned", now);
     return { status: "expired", queuedCleanup: true };
   }
 
@@ -280,12 +225,10 @@ export function setUserAvatar(
     )
     .toArray()[0];
   if (existing === undefined) {
-    sql.exec("DELETE FROM pending_avatars WHERE avatar_id = ?", input.avatarId);
-    queueAvatarCleanup(sql, input, "abandoned", now);
+    queuePictureCleanup(sql, picture, "abandoned", now);
     return { status: "unauthenticated", queuedCleanup: true };
   }
 
-  sql.exec("DELETE FROM pending_avatars WHERE avatar_id = ?", input.avatarId);
   sql.exec(
     `UPDATE users
         SET avatar_id = ?,
@@ -310,11 +253,11 @@ export function setUserAvatar(
     existing.avatar_id !== null &&
     existing.avatar_object_key !== input.objectKey
   ) {
-    queueAvatarCleanup(
+    queuePictureCleanup(
       sql,
       {
         objectKey: existing.avatar_object_key,
-        avatarId: existing.avatar_id,
+        pictureId: existing.avatar_id,
         byteSize: Number(existing.avatar_byte_size ?? 0),
       },
       "replaced",
@@ -368,11 +311,11 @@ export function removeUserAvatar(
       now,
       input.userId,
     );
-    queueAvatarCleanup(
+    queuePictureCleanup(
       sql,
       {
         objectKey: existing.avatar_object_key,
-        avatarId: existing.avatar_id,
+        pictureId: existing.avatar_id,
         byteSize: Number(existing.avatar_byte_size ?? 0),
       },
       "removed",
@@ -439,9 +382,9 @@ export function expirePendingAvatars(sql: DomainSqlStorage, nowMs: number): numb
     )
     .toArray();
   for (const row of expired) {
-    queueAvatarCleanup(
+    queuePictureCleanup(
       sql,
-      { objectKey: row.object_key, avatarId: row.avatar_id, byteSize: Number(row.byte_size) },
+      { objectKey: row.object_key, pictureId: row.avatar_id, byteSize: Number(row.byte_size) },
       "abandoned",
       nowIso,
     );

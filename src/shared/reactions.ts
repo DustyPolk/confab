@@ -14,9 +14,13 @@
  * multiple adjacent emoji are rejected. A practical bound of
  * `REACTION_EMOJI_MAX_CODE_POINTS` code points keeps every real Unicode emoji
  * sequence (including family and kiss ZWJ sequences and tag flags) valid while
- * rejecting overlong chains. No custom emoji, images, shortcodes, or external
- * data are accepted; the exact code-point sequence is the storage key, so
+ * rejecting overlong chains. The exact code-point sequence is the storage key, so
  * `❤` and `❤️` are distinct Reactions.
+ *
+ * Custom emoji:
+ * a Reaction may also be `:name:` of a Custom emoji (`custom-emoji.ts`). This module
+ * checks only its form. The server takes a new one only while that emoji exists;
+ * one that was removed since stays, and shows as its name.
  *
  * Summary rule:
  * Reaction summaries are viewer-specific (`reactedByMe`) and deterministic:
@@ -27,14 +31,14 @@
  *
  * Picker scope:
  * `REACTION_PICKER_EMOJIS` is the built-in picker's fixed grid of common
- * Unicode emoji; it is intentionally a small curated set (no custom emoji,
- * images, skin-tone variants, or search). A free-entry field beside the grid
- * lets a Member enter any other Unicode emoji, validated with the same rule
- * via `validateReactionEmojiEntry`, so the API's full Unicode contract is
- * reachable in the browser.
+ * Unicode emoji; it is intentionally a small curated set (no skin-tone variants
+ * or search). The field above the grid finds Custom emoji by name, and takes any
+ * other Unicode emoji, validated with the same rule via `validateReactionEmojiEntry`,
+ * so the API's full Unicode contract is reachable in the browser.
  */
 import { deriveAvatar, isAvatar } from "./avatar";
 import type { MessageAuthor, ReactionSummary } from "./api";
+import { customEmojiNameIn } from "./custom-emoji";
 import type { ValidationResult } from "./validation";
 
 /** Maximum Unicode code points in one Reaction emoji (real sequences use at most 10-11). */
@@ -66,11 +70,18 @@ const EMOJI_CORE = `(?:${PICTOGRAPHIC}${VARIATION_SELECTOR_16}?${EMOJI_MODIFIER}
  */
 const REACTION_EMOJI_PATTERN = new RegExp(`^(?:${EMOJI_CORE})(?:${ZERO_WIDTH_JOINER}${EMOJI_CORE})*$`, "u");
 
+/** Validates one Reaction emoji: a Unicode emoji, or `:name:` in the form of a Custom emoji's. */
+export function validateReactionEmoji(raw: unknown): ValidationResult<string> {
+  return typeof raw === "string" && customEmojiNameIn(raw) !== null
+    ? { ok: true, value: raw }
+    : validateUnicodeEmoji(raw);
+}
+
 /**
- * Validates one Reaction emoji. Missing/non-string values and invalid
+ * Validates one Unicode emoji. Missing/non-string values and invalid
  * sequences are rejected with messages that never echo the submitted value.
  */
-export function validateReactionEmoji(raw: unknown): ValidationResult<string> {
+export function validateUnicodeEmoji(raw: unknown): ValidationResult<string> {
   if (raw === undefined || raw === null) {
     return { ok: false, message: "Reaction emoji is required." };
   }
@@ -96,12 +107,12 @@ export function validateReactionEmoji(raw: unknown): ValidationResult<string> {
  * Validates free-text emoji entry in the Reactions picker. Surrounding
  * whitespace is trimmed for entry convenience only (mobile keyboards and
  * pasted text often include it); the trimmed value is then checked with the
- * same `validateReactionEmoji` rule the API enforces. The API itself never
+ * same `validateUnicodeEmoji` rule the API enforces. The API itself never
  * trims or normalizes, and the emoji sequence is otherwise untouched, so `❤`
  * and `❤️` remain distinct.
  */
 export function validateReactionEmojiEntry(raw: string): ValidationResult<string> {
-  return validateReactionEmoji(raw.trim());
+  return validateUnicodeEmoji(raw.trim());
 }
 
 export interface AddReactionFormValues {
@@ -114,7 +125,7 @@ export type AddReactionValidationResult =
 
 /**
  * Validates the add-Reaction body: exactly one `emoji` field holding a valid
- * Unicode emoji. Every other field is rejected explicitly rather than silently
+ * emoji. Every other field is rejected explicitly rather than silently
  * ignored, using own properties so unusual keys (for example `__proto__`) are
  * reported without mutating a prototype; error messages never echo submitted
  * values.
@@ -335,8 +346,7 @@ export function isReactionSummaryList(value: unknown): value is ReactionSummary[
 /**
  * The built-in picker's fixed grid of common Unicode emoji. This is a UI
  * convenience only: the picker's free-entry field and the API accept any emoji
- * satisfying `validateReactionEmoji`, and no custom emoji, images, or external
- * data exist.
+ * satisfying `validateReactionEmoji`.
  */
 export const REACTION_PICKER_EMOJIS: readonly string[] = [
   "😀",

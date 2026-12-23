@@ -75,6 +75,12 @@ import {
   handleLaterSave,
 } from "./routes/later-list";
 import {
+  handleCustomEmojiAdd,
+  handleCustomEmojiList,
+  handleCustomEmojiPicture,
+  handleCustomEmojiRemove,
+} from "./routes/custom-emoji";
+import {
   handleCustomStatusClear,
   handleCustomStatusList,
   handleCustomStatusSet,
@@ -210,6 +216,10 @@ export const API_ROUTES = defineRoutes<Env, ExecutionContext, AuthContext>((r) =
   r.member("PUT", "/api/auth/me/avatar", handleAvatarUpload),
   r.member("DELETE", "/api/auth/me/avatar", handleAvatarRemove),
   r.member("GET", "/api/avatars/:avatarId", handleAvatarDownload),
+  r.member("GET", "/api/custom-emoji", handleCustomEmojiList),
+  r.member("POST", "/api/custom-emoji", handleCustomEmojiAdd),
+  r.member("GET", "/api/custom-emoji/:emojiId", handleCustomEmojiPicture),
+  r.member("DELETE", "/api/custom-emoji/:emojiId", handleCustomEmojiRemove),
   r.member("GET", "/api/custom-statuses", handleCustomStatusList),
   r.member("PUT", "/api/auth/me/custom-status", handleCustomStatusSet),
   r.member("DELETE", "/api/auth/me/custom-status", handleCustomStatusClear),

@@ -24,6 +24,7 @@ const WORKSPACE = `${"a".repeat(64)}.sqlite`;
 const SCHEMA = `
   CREATE TABLE users (id TEXT PRIMARY KEY, avatar_object_key TEXT);
   CREATE TABLE pending_avatars (object_key TEXT PRIMARY KEY);
+  CREATE TABLE custom_emoji (object_key TEXT PRIMARY KEY);
   CREATE TABLE attachments (id TEXT PRIMARY KEY, object_key TEXT NOT NULL, stored INTEGER NOT NULL DEFAULT 1, attached_at TEXT, message_id TEXT REFERENCES messages(id));
   CREATE TABLE messages (id TEXT PRIMARY KEY, body TEXT);
   CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT, applied_at TEXT);
@@ -34,6 +35,7 @@ const SCHEMA = `
   CREATE VIEW r2_object_references AS
     SELECT object_key, 'attachment' AS kind, stored AS required FROM attachments
     UNION ALL SELECT avatar_object_key, 'avatar', 1 FROM users WHERE avatar_object_key IS NOT NULL
+    UNION ALL SELECT object_key, 'custom_emoji', 1 FROM custom_emoji
     UNION ALL SELECT object_key, 'pending_avatar', 0 FROM pending_avatars;
 `;
 
@@ -259,11 +261,25 @@ describe("what it refuses instead of skipping", () => {
     expect(failure.message).toMatch(/not WAL/);
   });
 
+  it("holds every Custom emoji, and leaves out one whose upload is still running", () => {
+    fixture.writer.exec("INSERT INTO custom_emoji VALUES ('emjobj_1'); INSERT INTO pending_avatars VALUES ('emjobj_2')");
+    expect(failureOf(() => takeOnlineSnapshot(options())).code).toBe("reference_missing");
+    fs.rmSync(fixture.out, { recursive: true });
+    fs.mkdirSync(fixture.out);
+    putObject(fixture.data, "emjobj_1", Buffer.from("picture"));
+    expect(takeOnlineSnapshot(options()).objects).toMatchObject({ required: 1, optionalMissing: 1 });
+  });
+
+  it("refuses a kind of file it does not know, because it would leave it out", () => {
+    fixture.writer.exec("DROP VIEW r2_object_references; CREATE VIEW r2_object_references AS SELECT 'k' AS object_key, 'sticker' AS kind, 1 AS required");
+    expect(failureOf(() => takeOnlineSnapshot(options())).message).toMatch(/a kind .* does not know/);
+  });
+
   it("refuses a contract version it does not know", () => {
-    fixture.writer.exec("DROP VIEW backup_contract; CREATE VIEW backup_contract AS SELECT 2 AS version, seconds AS r2_delete_grace_seconds FROM r2_delete_grace");
+    fixture.writer.exec("DROP VIEW backup_contract; CREATE VIEW backup_contract AS SELECT 3 AS version, seconds AS r2_delete_grace_seconds FROM r2_delete_grace");
     const failure = failureOf(() => takeOnlineSnapshot(options()));
     expect(failure.code).toBe("online_impossible");
-    expect(failure.message).toMatch(/version 2/);
+    expect(failure.message).toMatch(/version 3.*Upgrade the backup scripts/);
   });
 
   it("refuses data that has no backup contract", () => {

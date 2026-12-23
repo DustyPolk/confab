@@ -5,7 +5,7 @@
  */
 import type { CustomStatus } from "./api";
 import { isInstant } from "./page-query";
-import { validateReactionEmoji } from "./reactions";
+import { validateUnicodeEmoji } from "./reactions";
 
 export const CUSTOM_STATUS_MAX_CHARACTERS = 80;
 
@@ -43,7 +43,7 @@ export function validateSetCustomStatusInput(
     }
   }
   const emoji = raw.emoji ?? null;
-  if (emoji !== null && !validateReactionEmoji(emoji).ok) {
+  if (emoji !== null && !validateUnicodeEmoji(emoji).ok) {
     fields.set("emoji", "Choose one Unicode emoji.");
   }
   const text = typeof raw.text === "string" ? raw.text.trim() : "";
@@ -77,7 +77,7 @@ export function isCustomStatus(value: unknown): value is CustomStatus {
   }
   const { emoji, text, endsAt } = value as Record<string, unknown>;
   return (
-    (emoji === null || validateReactionEmoji(emoji).ok) &&
+    (emoji === null || validateUnicodeEmoji(emoji).ok) &&
     typeof text === "string" &&
     textError(text) === null &&
     (emoji !== null || text !== "") &&

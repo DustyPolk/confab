@@ -388,6 +388,7 @@ the logs name the setting, because sending nothing silently would be worse.
 | `CHANNEL_CREATE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Channel creation and rename attempts per Member, counted together (`resetOnSuccess: false`). |
 | `ATTACHMENT_UPLOAD_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `900` | Attachment upload attempts per Member. |
 | `AVATAR_UPLOAD_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `900` | User Avatar upload and removal attempts per Member. |
+| `CUSTOM_EMOJI_WRITE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `900` | Custom emoji added or removed, per Member. |
 | `AVATAR_PENDING_TTL_SECONDS` | No | `900` | Pending Avatar upload reservation lifetime before alarm expiry (15 minutes). |
 | `AVATAR_PENDING_MAX_COUNT` | No | `2` | Per-Member cap on concurrent in-flight pending Avatar reservations. |
 | `MESSAGE_SEND_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `120` / `60` | Message and Thread Reply creation attempts per Member. |

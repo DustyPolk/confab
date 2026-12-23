@@ -4,6 +4,7 @@ import { expect } from "vitest";
 
 import type { AdminResetNotice, AlertSettings, MemberDirectoryEntry, Message, NotificationPreferenceLevel, ThreadSummary } from "../../src/shared/api";
 import type {
+  CustomEmojiEvent,
   NoteUpdatedEvent,
   LaterUpdatedPayload,
   PinUpdatedPayload,
@@ -58,6 +59,7 @@ export interface HubApi {
     userId: string,
     alertSettings: AlertSettings,
   ): void;
+  publishCustomEmojiEvent(state: FakeState, event: CustomEmojiEvent): void;
   publishLaterUpdated(state: FakeState, userId: string, change: LaterUpdatedPayload): void;
   publishPinUpdated(state: FakeState, payload: PinUpdatedPayload): void;
   publishChannelContentEvent(state: FakeState, event: ProjectUpdatedEvent | TaskUpdatedEvent | WhiteboardUpdatedEvent | NoteUpdatedEvent): void;

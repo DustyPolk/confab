@@ -6,6 +6,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 
+import type { CustomEmojiResponse } from "../../src/shared/api";
 import { R2_DELETE_GRACE_SECONDS } from "../../src/worker/config";
 import {
   createChannel,
@@ -15,6 +16,7 @@ import {
   sendMessage,
   startApp,
   uploadPendingAttachment,
+  type HttpClient,
   type RunningApp,
 } from "../harness";
 import { uploadAvatar } from "../harness/avatars";
@@ -91,6 +93,15 @@ function startUnfinishedAvatarUpload(app: RunningApp, cookie: string): http.Clie
   return request;
 }
 
+async function addCustomEmoji(client: HttpClient, name: string): Promise<string> {
+  const answer = await client.post(`/api/custom-emoji?name=${name}`, {
+    body: minimalPngBytes(),
+    headers: { "content-type": "image/png" },
+  });
+  expect(answer.status).toBe(201);
+  return answer.json<CustomEmojiResponse>().customEmoji.id;
+}
+
 describe("the backup contract against the bucket", () => {
   it("names every object the bucket holds, for every kind of object the app stores", async () => {
     const dataDir = await mkdtemp(path.join(tmpdir(), "confab-contract-"));
@@ -111,6 +122,11 @@ describe("the backup contract against the bucket", () => {
           // An Avatar, replaced once (the first object waits out the grace), and an Avatar upload that is still in flight.
           await uploadAvatar(admin.client, { bytes: minimalPngBytes(), contentType: "image/png" });
           await uploadAvatar(admin.client, { bytes: minimalPngBytes(), contentType: "image/png" });
+          // A Custom emoji, and one that was removed (its object waits out the grace).
+          const keptEmoji = await addCustomEmoji(admin.client, "kept");
+          const removedEmoji = await addCustomEmoji(admin.client, "removed");
+          expect((await admin.client.delete(`/api/custom-emoji/${removedEmoji}`)).status).toBe(200);
+          expect(keptEmoji).not.toBe(removedEmoji);
           const inFlight = startUnfinishedAvatarUpload(app, `confab_session=${admin.client.jar.get("confab_session") ?? ""}`);
           try {
             const state = await pollUntil(
@@ -121,15 +137,16 @@ describe("the backup contract against the bucket", () => {
               { timeoutMs: 10_000, intervalMs: 50, description: "the in-flight Avatar reservation in the database" },
             );
 
-            expect(state.contract).toEqual({ version: 1, r2_delete_grace_seconds: R2_DELETE_GRACE_SECONDS });
+            expect(state.contract).toEqual({ version: 2, r2_delete_grace_seconds: R2_DELETE_GRACE_SECONDS });
             // A pending Attachment whose upload answered 201 is stored, so its object is required too.
             expect(state.references.map(({ kind, required }) => `${kind}:${required}`).sort()).toEqual([
               "attachment:1",
               "attachment:1",
               "avatar:1",
+              "custom_emoji:1",
               "pending_avatar:0",
             ]);
-            expect(state.queued).toHaveLength(2);
+            expect(state.queued).toHaveLength(3);
 
             const bucket = await listBucket(dataDir);
             const referenced = new Set(state.references.map((reference) => reference.object_key));
@@ -148,7 +165,7 @@ describe("the backup contract against the bucket", () => {
             for (const key of queued) {
               expect(bucket.has(key), `queued ${key} was deleted inside the grace`).toBe(true);
             }
-            expect(bucket.size).toBe(5);
+            expect(bucket.size).toBe(7);
           } finally {
             inFlight.destroy();
           }

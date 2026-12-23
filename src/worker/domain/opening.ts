@@ -14,6 +14,7 @@ import { authenticateSession, type AuthenticatedSession } from "./auth";
 import { readAlertSettings } from "./alert-settings";
 import { listChannelMembers, listPublicChannels } from "./channels";
 import { listConversations } from "./conversations";
+import { listCustomEmoji } from "./custom-emoji";
 import { listCustomStatuses } from "./custom-status";
 import { listLaterIds } from "./later-list";
 import { listDirectoryMembers } from "./members";
@@ -93,7 +94,13 @@ export function openConfab(
   const listed = listConversations(sql, { actingUserId });
   const later = listLaterIds(sql, actingUserId);
   const statuses = listCustomStatuses(sql, actingUserId, nowMs);
-  if (listed.status !== "ok" || later.status !== "ok" || statuses.status !== "ok") {
+  const customEmoji = listCustomEmoji(sql, actingUserId);
+  if (
+    listed.status !== "ok" ||
+    later.status !== "ok" ||
+    statuses.status !== "ok" ||
+    customEmoji.status !== "ok"
+  ) {
     return null;
   }
   const { conversations } = listed;
@@ -105,6 +112,7 @@ export function openConfab(
     laterIds: { messageIds: later.messageIds, reminders: later.reminders },
     customStatuses: { customStatuses: statuses.customStatuses },
     alertSettings: { alertSettings: readAlertSettings(sql, actingUserId) },
+    customEmoji: { customEmoji: customEmoji.customEmoji },
     channels: null,
     conversation: null,
   };

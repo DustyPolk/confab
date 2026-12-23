@@ -90,7 +90,8 @@ export function reactionFailureResponse(
           | "archived"
           | "message_not_found"
           | "message_deleted"
-          | "reaction_limit_reached";
+          | "reaction_limit_reached"
+          | "unknown_emoji";
       }
     | { status: "rate_limited"; retryAfterSeconds: number },
 ): Response {
@@ -100,6 +101,8 @@ export function reactionFailureResponse(
         result.retryAfterSeconds,
         "Too many Reaction attempts. Try again later.",
       );
+    case "unknown_emoji":
+      return validationErrorResponse({ emoji: "No Custom emoji has this name." });
     case "reaction_limit_reached":
       return reactionLimitReachedResponse();
     case "message_deleted":
@@ -577,7 +580,7 @@ export async function handleMessageReactionAdd({
 
 /**
  * DELETE /api/messages/:messageId/reactions/:emoji — removes the acting
- * Conversation member's own Reaction for the decoded Unicode emoji.
+ * Conversation member's own Reaction for the decoded emoji.
  */
 export async function handleMessageReactionRemove({
   auth,
