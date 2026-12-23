@@ -33,7 +33,13 @@ interface TestAuth {
 const APP_ORIGIN = "https://chat.example.test";
 const TEST_ENV: ConfigEnv = { APP_URL: APP_ORIGIN };
 
+/** For routers in which no route takes a bot's key. */
+const noBots = () => {
+  throw new Error("No route here takes a bot key.");
+};
+
 const ALLOW_ALL_AUTH: RouterAuthHandlers<ConfigEnv, null, TestAuth> = {
+  authenticateBot: noBots,
   authenticateMember: () => ({ ok: true, context: { userId: "usr_1", role: "member" } }),
   authenticateAdmin: () => ({ ok: true, context: { userId: "usr_1", role: "admin" } }),
 };
@@ -217,6 +223,7 @@ describe("createRouter — method allowlists (405)", () => {
       }),
     ]);
     const auth: RouterAuthHandlers<ConfigEnv, null, TestAuth> = {
+      authenticateBot: noBots,
       authenticateMember: () => {
         authCalls += 1;
         return { ok: true, context: { userId: "usr_1", role: "member" } };
@@ -281,6 +288,7 @@ describe("createRouter — CSRF Origin enforcement", () => {
       }),
     ]);
     const auth: RouterAuthHandlers<ConfigEnv, null, TestAuth> = {
+      authenticateBot: noBots,
       authenticateMember: () => {
         authCalls += 1;
         return { ok: true, context: { userId: "usr_1", role: "member" } };
@@ -359,7 +367,7 @@ describe("createRouter — webhook routes", () => {
         }),
         r.public("POST", "/api/thing", () => jsonResponse({})),
       ]),
-      auth: { authenticateMember: refuse, authenticateAdmin: refuse },
+      auth: { authenticateMember: refuse, authenticateAdmin: refuse, authenticateBot: noBots },
     });
     for (const origin of [null, "https://evil.example"]) {
       const post = (path: string) =>
@@ -368,6 +376,60 @@ describe("createRouter — webhook routes", () => {
       expect((await post("/api/thing")).status).toBe(403);
     }
     expect(Object.keys(seen!).sort()).toEqual(["ctx", "env", "params", "request"]);
+  });
+});
+
+describe("createRouter — bot routes", () => {
+  const reads = () => {
+    throw new Error("A bot route must not authenticate by cookie.");
+  };
+
+  it("skips the Origin check, passes on only the key's hash, and never refreshes a cookie", async () => {
+    let seen: object | null = null;
+    const router = createRouter({
+      routes: defineRoutes<ConfigEnv, null, TestAuth>((r) => [
+        r.bot("POST", "/api/bot/things", (context) => {
+          seen = context;
+          return jsonResponse({});
+        }),
+      ]),
+      auth: {
+        authenticateMember: reads,
+        authenticateAdmin: reads,
+        authenticateBot: () => ({ ok: true, context: { botKeyHash: "hash" } }),
+      },
+      onAuthenticatedResponse: () => {
+        throw new Error("A bot route has no session to refresh.");
+      },
+    });
+    for (const origin of [null, "https://evil.example"]) {
+      const response = await router.handle(
+        makeRequest("/api/bot/things", { method: "POST", origin, headers: { cookie: "a=b" } }),
+        TEST_ENV,
+        null,
+      );
+      expect(response.status).toBe(200);
+      expect(response.headers.get("set-cookie")).toBeNull();
+    }
+    expect(seen).toMatchObject({ botKeyHash: "hash" });
+    expect(Object.keys(seen!).sort()).toEqual(["botKeyHash", "ctx", "env", "params", "request"]);
+  });
+
+  it("answers what the key check answers, without running the handler", async () => {
+    const router = createRouter({
+      routes: defineRoutes<ConfigEnv, null, TestAuth>((r) => [
+        r.bot("GET", "/api/bot/things", () => {
+          throw new Error("No key, no handler.");
+        }),
+      ]),
+      auth: {
+        authenticateMember: reads,
+        authenticateAdmin: reads,
+        authenticateBot: () => ({ ok: false, response: jsonResponse({}, { status: 401 }) }),
+      },
+    });
+    const response = await router.handle(makeRequest("/api/bot/things"), TEST_ENV, null);
+    expect(response.status).toBe(401);
   });
 });
 
@@ -394,6 +456,7 @@ describe("createRouter — declarative auth gating (public, member, admin)", () 
     ]);
 
     const auth: RouterAuthHandlers<ConfigEnv, null, TestAuth> = {
+      authenticateBot: noBots,
       authenticateMember(request) {
         const token = request.headers.get("x-test-auth");
         if (token === "member") {
@@ -534,6 +597,7 @@ describe("createRouter — declarative auth gating (public, member, admin)", () 
     ]);
 
     const auth: RouterAuthHandlers<ConfigEnv, null, RolledAuth> = {
+      authenticateBot: noBots,
       authenticateMember(request) {
         const mode = request.headers.get("x-roll");
         if (mode === "rolled" || mode === "unrolled") {

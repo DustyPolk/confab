@@ -248,6 +248,10 @@ Coverage in these tickets:
   nobody can be added or removed, and posting while others are deactivated.
 - `test/unit/webhook-formats.test.ts` — what scripts, Alertmanager, Grafana, Uptime Kuma, and GitHub send,
   as the text of a Message, and which GitHub events are ignored.
+- `test/unit/bots-migration.test.ts` — what the database itself holds for bots: in a Channel only while
+  their maker is, stopped with them for good, keys ended by a password change, and nothing that is only for
+  people.
+- `test/unit/bot-alert.test.ts` — the alert for a bot's Message.
 - `test/unit/password.test.ts` — PBKDF2-HMAC-SHA-256 published vectors, hash encoding/decoding,
   random salting, verification, and recorded parameters.
 - `test/unit/tokens.test.ts` — base64url, token/ID formats, SHA-256 vectors, constant-time compare.
@@ -407,6 +411,8 @@ Coverage in these tickets:
   works. Also restoring, searching, and what outsiders see.
 - `test/integration/webhooks.test.ts` — posting through a webhook's address, its limits, who can manage it,
   when it stops, that its address stays out of lists and logs, and that it is never treated as a person.
+- `test/integration/bots.test.ts` — making a bot and what that takes, posting, replying, and reacting with
+  its key, when it is refused, who can re-key, stop, add, and remove it, and everything that refuses it.
 - `test/integration/channels.test.ts` — public directory (only public Channels, `#general` first,
   per-Member joined state, 401 for unauthenticated/deactivated callers, 405/allow); Channel
   creation (normalization, 1–50 boundaries, reserved `general`, duplicate/global conflicts,

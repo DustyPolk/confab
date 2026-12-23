@@ -469,6 +469,30 @@ import {
   recentChangesOf,
 } from "./realtime/hub";
 import {
+  addBotReaction as addBotReactionInTransaction,
+  createBot as createBotInTransaction,
+  listAllBots as listAllBotsInTransaction,
+  listBotChannels as listBotChannelsInTransaction,
+  listBots as listBotsInTransaction,
+  removeBotReaction as removeBotReactionInTransaction,
+  replaceBotKey as replaceBotKeyInTransaction,
+  sendBotMessage as sendBotMessageInTransaction,
+  sendBotReply as sendBotReplyInTransaction,
+  stopBot as stopBotInTransaction,
+  type BotKeyInput,
+  type BotReactionInput,
+  type CreateBotInput,
+  type CreateBotResult,
+  type ListBotChannelsResult,
+  type ListBotsResult,
+  type ReplaceBotKeyResult,
+  type SendBotMessageInput,
+  type SendBotMessageResult,
+  type SendBotReplyResult,
+  type StopBotInput,
+  type StopBotResult,
+} from "./domain/bots";
+import {
   admitWebhookPost as admitWebhookPostInTransaction,
   createWebhook as createWebhookInTransaction,
   deleteWebhook as deleteWebhookInTransaction,
@@ -572,6 +596,45 @@ function channelMembershipEffects(
     ],
     maintenance: "ensure_alarm",
   };
+}
+
+/** A used recovery code is news for the Member's other devices. */
+function botKeyEffects(
+  result: CreateBotResult | ReplaceBotKeyResult,
+  userId: string,
+): WorkspacePostCommitEffects {
+  return {
+    publishRealtime:
+      result.status === "ok" && result.usedRecoveryCode
+        ? [{ kind: "two-factor.updated", userId }]
+        : undefined,
+    maintenance: "ensure_alarm",
+  };
+}
+
+/** Post-commit effects of what a bot did with its key. A key that isn't one leaves no trace. */
+function botEffects(
+  status: string,
+  ...publishRealtime: RealtimePublishEffect[]
+): WorkspacePostCommitEffects | undefined {
+  return status === "unknown_key" ? undefined : { publishRealtime, maintenance: "ensure_alarm" };
+}
+
+function reactionEffects(
+  result: AddReactionResult | RemoveReactionResult | { status: "unknown_key" },
+): WorkspacePostCommitEffects | undefined {
+  return botEffects(
+    result.status,
+    ...(result.status === "ok" && result.changed
+      ? [
+          {
+            kind: "reaction.updated" as const,
+            conversationId: result.message.conversationId,
+            messageId: result.message.id,
+          },
+        ]
+      : []),
+  );
 }
 
 /** Post-commit effects of a write to Channel content, with an event for each thing it changed. */
@@ -2223,6 +2286,122 @@ export class Workspace extends DurableObject<Env> {
 
   private noteWriteLimit(): RateLimitConfig {
     return resolveRateLimit(this.env, "noteWrite");
+  }
+
+  async listBots(input: { actingUserId: string }): Promise<ListBotsResult> {
+    return this.runner.run((sql) => listBotsInTransaction(sql, input));
+  }
+
+  async listAllBots(input: { actingUserId: string }): Promise<ListBotsResult> {
+    return this.runner.run((sql) => listAllBotsInTransaction(sql, input));
+  }
+
+  private botKeyLimits() {
+    return {
+      write: resolveRateLimit(this.env, "botWrite"),
+      twoFactorCode: resolveRateLimit(this.env, "twoFactorCode"),
+    };
+  }
+
+  async createBot(input: CreateBotInput): Promise<CreateBotResult> {
+    return this.runner.run(
+      (sql, nowMs) => createBotInTransaction(sql, input, this.botKeyLimits(), nowMs),
+      (result) => botKeyEffects(result, input.userId),
+    );
+  }
+
+  async replaceBotKey(input: BotKeyInput): Promise<ReplaceBotKeyResult> {
+    return this.runner.run(
+      (sql, nowMs) => replaceBotKeyInTransaction(sql, input, this.botKeyLimits(), nowMs),
+      (result) => botKeyEffects(result, input.userId),
+    );
+  }
+
+  /** Stops a bot, and tells the members of every Channel it was in that the list changed. */
+  async stopBot(input: StopBotInput): Promise<StopBotResult> {
+    return this.runner.run(
+      (sql, nowMs) =>
+        stopBotInTransaction(
+          sql,
+          input,
+          resolveRateLimit(this.env, input.asAdmin ? "adminMember" : "botWrite"),
+          nowMs,
+        ),
+      (result) => ({
+        publishRealtime:
+          result.status === "ok"
+            ? result.changedChannelIds.map((channelId) => ({
+                kind: "channel-members.updated" as const,
+                channelId,
+              }))
+            : undefined,
+        maintenance: "ensure_alarm",
+      }),
+    );
+  }
+
+  async listBotChannels(input: { keyHash: string }): Promise<ListBotChannelsResult> {
+    return this.runner.run((sql) => listBotChannelsInTransaction(sql, input));
+  }
+
+  async sendBotMessage(
+    input: SendBotMessageInput & { conversationId: string },
+  ): Promise<SendBotMessageResult> {
+    return this.runner.run(
+      (sql, nowMs) =>
+        sendBotMessageInTransaction(sql, input, resolveRateLimit(this.env, "botPost"), nowMs),
+      (result) =>
+        botEffects(
+          result.status,
+          ...(result.status === "created"
+            ? [{ kind: "message.created" as const, input: { message: result.message } }]
+            : []),
+        ),
+    );
+  }
+
+  async sendBotReply(
+    input: SendBotMessageInput & { threadMessageId: string },
+  ): Promise<SendBotReplyResult> {
+    return this.runner.run(
+      (sql, nowMs) =>
+        sendBotReplyInTransaction(sql, input, resolveRateLimit(this.env, "botPost"), nowMs),
+      (result) =>
+        botEffects(
+          result.status,
+          ...(result.status === "created"
+            ? [
+                {
+                  kind: "reply.created" as const,
+                  input: { message: result.message, rootThread: result.thread },
+                },
+              ]
+            : []),
+        ),
+    );
+  }
+
+  async addBotReaction(input: BotReactionInput): Promise<AddReactionResult | { status: "unknown_key" }> {
+    return this.runner.run(
+      (sql, nowMs) =>
+        addBotReactionInTransaction(sql, input, resolveRateLimit(this.env, "reactionToggle"), nowMs),
+      reactionEffects,
+    );
+  }
+
+  async removeBotReaction(
+    input: BotReactionInput,
+  ): Promise<RemoveReactionResult | { status: "unknown_key" }> {
+    return this.runner.run(
+      (sql, nowMs) =>
+        removeBotReactionInTransaction(
+          sql,
+          input,
+          resolveRateLimit(this.env, "reactionToggle"),
+          nowMs,
+        ),
+      reactionEffects,
+    );
   }
 
   /** Lists a Channel's webhooks, without their addresses. */

@@ -38,7 +38,7 @@ import {
 import type { DomainSqlStorage } from "./sql-storage";
 
 /** Not a password hash, so no password matches it. */
-const NO_PASSWORD = "!";
+export const NO_PASSWORD = "!";
 
 type WebhookRow = {
   id: string;

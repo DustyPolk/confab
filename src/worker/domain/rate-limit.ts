@@ -138,6 +138,8 @@ const POLICY_BUCKET_PREFIX: Readonly<Record<RateLimitPolicyName, string>> = {
   webhookWrite: "webhook_write:",
   webhookPost: "webhook_post:",
   webhookUnknown: "webhook_unknown:",
+  botWrite: "bot_write:",
+  botPost: "bot_post:",
 };
 
 /** Policies whose budget belongs to one signed-in Member. */
@@ -318,6 +320,16 @@ export function webhookWriteRateLimitBucket(userId: string): string {
 /** What tools post is throttled per webhook. */
 export function webhookPostRateLimitBucket(webhookId: string): string {
   return `${POLICY_BUCKET_PREFIX.webhookPost}${webhookId}`;
+}
+
+/** Making and stopping bots and giving them new keys are throttled per Member. */
+export function botWriteRateLimitBucket(userId: string): string {
+  return `${POLICY_BUCKET_PREFIX.botWrite}${userId}`;
+}
+
+/** What bots post is throttled per bot. */
+export function botPostRateLimitBucket(botId: string): string {
+  return `${POLICY_BUCKET_PREFIX.botPost}${botId}`;
 }
 
 /** Posts to an address that leads nowhere are throttled per client IP. */

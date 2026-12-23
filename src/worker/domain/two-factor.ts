@@ -223,7 +223,8 @@ export interface VerifiedPasswordInput extends SessionOwner {
   readonly expectedPasswordHash: string;
 }
 
-function recheckPassword(
+/** For a change that takes the password: it still has to hold in the transaction that makes it. */
+export function recheckPassword(
   sql: DomainSqlStorage,
   { userId, sessionId, expectedPasswordHash }: VerifiedPasswordInput,
   nowMs: number,

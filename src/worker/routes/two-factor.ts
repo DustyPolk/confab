@@ -39,12 +39,12 @@ export function wrongCodeResponse(status: 401 | 403): Response {
   return errorResponse(status, "two_factor_wrong_code", message, undefined, { code: message });
 }
 
-function wrongPasswordResponse(): Response {
+export function wrongPasswordResponse(): Response {
   const message = "Password is incorrect.";
   return errorResponse(403, "invalid_current_password", message, undefined, { password: message });
 }
 
-function tooManyPasswordsResponse(retryAfterSeconds: number): Response {
+export function tooManyPasswordsResponse(retryAfterSeconds: number): Response {
   return rateLimitedResponse(retryAfterSeconds, "Too many password attempts. Try again later.");
 }
 
@@ -64,7 +64,7 @@ export async function proveSecondStep(
     : { kind: "recovery", codeHash: await hashRecoveryCode(code.code) };
 }
 
-const sessionOf = ({ auth }: Pick<ApiAuthContext, "auth">) => ({
+export const sessionOf = ({ auth }: Pick<ApiAuthContext, "auth">) => ({
   userId: auth.identity.user.id,
   sessionId: auth.sessionId,
 });

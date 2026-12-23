@@ -3,6 +3,7 @@ import { resolveCookieSecure } from "./config";
 import type { Env } from "./env";
 import {
   authenticateAdminContext,
+  authenticateBotContext,
   authenticateMemberContext,
   notFoundResponse,
   type AuthContext,
@@ -110,6 +111,19 @@ import {
   handleWebhookPost,
   handleWebhooksList,
 } from "./routes/webhooks";
+import {
+  handleAdminBotStop,
+  handleAdminBotsList,
+  handleBotChannelsList,
+  handleBotCreate,
+  handleBotKeyReplace,
+  handleBotMessageSend,
+  handleBotReactionAdd,
+  handleBotReactionRemove,
+  handleBotReplySend,
+  handleBotStop,
+  handleBotsList,
+} from "./routes/bots";
 import { handleSessionEnd, handleSessionsList } from "./routes/sessions";
 import { handleHealth, handleRealtime } from "./routes/system";
 import {
@@ -282,6 +296,21 @@ export const API_ROUTES = defineRoutes<Env, ExecutionContext, AuthContext>((r) =
   r.member("DELETE", "/api/webhooks/:webhookId", handleWebhookDelete),
   r.webhook("POST", "/api/hooks/:token", handleWebhookPost),
 
+  // Bots: what people do with them
+  r.member("GET", "/api/bots", handleBotsList),
+  r.member("POST", "/api/bots", handleBotCreate),
+  r.member("POST", "/api/bots/:botId/key", handleBotKeyReplace),
+  r.member("DELETE", "/api/bots/:botId", handleBotStop),
+  r.admin("GET", "/api/admin/bots", handleAdminBotsList),
+  r.admin("DELETE", "/api/admin/bots/:botId", handleAdminBotStop),
+
+  // Bots: what their programs do, with a key
+  r.bot("GET", "/api/bot/channels", handleBotChannelsList),
+  r.bot("POST", "/api/bot/channels/:channelId/messages", handleBotMessageSend),
+  r.bot("POST", "/api/bot/messages/:messageId/replies", handleBotReplySend),
+  r.bot("POST", "/api/bot/messages/:messageId/reactions", handleBotReactionAdd),
+  r.bot("DELETE", "/api/bot/messages/:messageId/reactions/:emoji", handleBotReactionRemove),
+
   // Attachments
   r.member("POST", "/api/attachments", handleAttachmentUpload),
   r.member("GET", "/api/attachments/:attachmentId", handleAttachmentDownload),
@@ -292,6 +321,7 @@ const apiRouter = createRouter({
   auth: {
     authenticateMember: authenticateMemberContext,
     authenticateAdmin: authenticateAdminContext,
+    authenticateBot: authenticateBotContext,
   },
   onAuthenticatedResponse: (response, { env, auth }) =>
     attachRolledSessionCookie(

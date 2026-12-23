@@ -23,9 +23,15 @@ export type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
 /**
  * Who may call a route. `webhook` is for tools, which send no Origin: the secret in the path is the
- * permission, and the handler must read no cookie.
+ * permission, and the handler must read no cookie. `bot` is for a bot's program, which sends no
+ * Origin either: the key in `Authorization` is the permission, and no cookie is read.
  */
-export type AuthLevel = "public" | "webhook" | "member" | "admin";
+export type AuthLevel = "public" | "webhook" | "bot" | "member" | "admin";
+
+/** All that a bot route knows about its caller. The Workspace DO says whose key it is, if anyone's. */
+export interface BotAuth {
+  readonly botKeyHash: string;
+}
 
 /** Extracts `:param` names from a route path pattern into a readonly string record. */
 export type PathParams<TPath extends string> =
@@ -68,6 +74,8 @@ export interface RouterAuthHandlers<TEnv extends ConfigEnv, TCtx, TAuth extends 
     env: TEnv,
     ctx: TCtx,
   ) => Promise<AuthOutcome<TAuth>> | AuthOutcome<TAuth>;
+  /** Refuses a request without a well-formed key. It gets no `env` or `ctx`, so it can't look one up. */
+  readonly authenticateBot: (request: Request) => Promise<AuthOutcome<BotAuth>> | AuthOutcome<BotAuth>;
 }
 
 type PublicRouteHandler<TEnv extends ConfigEnv, TCtx, TParams extends Readonly<Record<string, string>>> = (
@@ -94,6 +102,12 @@ export type RouteDefinition<TEnv extends ConfigEnv, TCtx, TAuth extends object> 
   | {
       readonly method: HttpMethod;
       readonly path: string;
+      readonly auth: "bot";
+      readonly handler: AuthRouteHandler<TEnv, TCtx, BotAuth, Readonly<Record<string, string>>>;
+    }
+  | {
+      readonly method: HttpMethod;
+      readonly path: string;
       readonly auth: "member" | "admin";
       readonly handler: AuthRouteHandler<TEnv, TCtx, TAuth, Readonly<Record<string, string>>>;
     };
@@ -108,6 +122,11 @@ export interface RouteBuilder<TEnv extends ConfigEnv, TCtx, TAuth extends object
     method: HttpMethod,
     path: TPath,
     handler: PublicRouteHandler<TEnv, TCtx, PathParams<TPath>>,
+  ): RouteDefinition<TEnv, TCtx, TAuth>;
+  bot<TPath extends string>(
+    method: HttpMethod,
+    path: TPath,
+    handler: AuthRouteHandler<TEnv, TCtx, BotAuth, PathParams<TPath>>,
   ): RouteDefinition<TEnv, TCtx, TAuth>;
   member<TPath extends string>(
     method: HttpMethod,
@@ -256,6 +275,14 @@ export function defineRoutes<TEnv extends ConfigEnv, TCtx, TAuth extends object>
         path,
         auth: "webhook",
         handler: handler as PublicRouteHandler<TEnv, TCtx, Readonly<Record<string, string>>>,
+      };
+    },
+    bot(method, path, handler) {
+      return {
+        method,
+        path,
+        auth: "bot",
+        handler: handler as AuthRouteHandler<TEnv, TCtx, BotAuth, Readonly<Record<string, string>>>,
       };
     },
     member(method, path, handler) {
@@ -444,7 +471,7 @@ export function createRouter<TEnv extends ConfigEnv, TCtx, TAuth extends object>
         if (route === undefined) {
           return methodNotAllowedResponse(Array.from(group.methods.keys()));
         }
-        if (!isSafeHttpMethod(method) && route.auth !== "webhook") {
+        if (!isSafeHttpMethod(method) && route.auth !== "webhook" && route.auth !== "bot") {
           const originRejection = rejectDisallowedOrigin(request, env);
           if (originRejection !== null) {
             return originRejection;
@@ -452,6 +479,10 @@ export function createRouter<TEnv extends ConfigEnv, TCtx, TAuth extends object>
         }
         if (route.auth === "public" || route.auth === "webhook") {
           return route.handler({ request, env, ctx, params });
+        }
+        if (route.auth === "bot") {
+          const bot = await options.auth.authenticateBot(request);
+          return bot.ok ? route.handler({ request, env, ctx, params, ...bot.context }) : bot.response;
         }
         const outcome =
           route.auth === "admin"

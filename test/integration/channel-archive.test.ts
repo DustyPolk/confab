@@ -46,8 +46,10 @@ const STILL_ALLOWED = [
 const IN_A_CHANNEL =
   /:(channelId|conversationId|messageId|projectId|taskId|whiteboardId|noteId|webhookId)\b/;
 
+// The routes of bots' programs take a key, not a session: test/integration/bots.test.ts has them.
 const refusedRoutes = Object.keys(WRITE_ROUTES).filter(
-  (route) => IN_A_CHANNEL.test(route) && !STILL_ALLOWED.includes(route),
+  (route) =>
+    IN_A_CHANNEL.test(route) && !STILL_ALLOWED.includes(route) && !route.includes(" /api/bot/"),
 );
 
 type Ids = Readonly<Record<string, string>>;

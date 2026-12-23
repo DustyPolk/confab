@@ -23,6 +23,7 @@ import {
   inviteAcceptRateLimitBucket,
   inviteInspectRateLimitBucket,
 } from "./rate-limit";
+import type { DomainSqlStorage } from "./sql-storage";
 
 type InviteSummaryRow = {
   id: string;
@@ -110,7 +111,7 @@ export function userEmailExists(sql: SqlStorage, email: string): boolean {
 }
 
 /** Whether any User (active or deactivated) already owns this Handle. */
-export function userHandleExists(sql: SqlStorage, handle: string): boolean {
+export function userHandleExists(sql: DomainSqlStorage, handle: string): boolean {
   return (
     sql.exec<{ present: number }>("SELECT 1 AS present FROM users WHERE handle = ?", handle).toArray()
       .length > 0
