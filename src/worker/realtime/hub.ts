@@ -19,6 +19,7 @@
  */
 import type {
   AdminResetNotice,
+  AlertSettings,
   ConversationReadState,
   MemberDirectoryEntry,
   Message,
@@ -37,6 +38,7 @@ import {
   buildMessageDeletedEvent,
   buildMessageUpdatedEvent,
   buildAdminResetUpdatedEvent,
+  buildAlertSettingsUpdatedEvent,
   buildLaterUpdatedEvent,
   buildNotificationPreferenceUpdatedEvent,
   buildOpeningOutdatedEvent,
@@ -1156,6 +1158,18 @@ export function publishNotificationPreferenceUpdated(
   level: NotificationPreferenceLevel,
 ): void {
   const payload = JSON.stringify(buildNotificationPreferenceUpdatedEvent(conversationId, level));
+  deliverToAudience(state, { kind: "users", userIds: [userId] }, () => (candidateUserId) =>
+    candidateUserId === userId ? [payload] : [],
+  );
+}
+
+/** Publishes `alert-settings.updated` strictly to every active socket of the Member they belong to. */
+export function publishAlertSettingsUpdated(
+  state: DurableObjectState,
+  userId: string,
+  alertSettings: AlertSettings,
+): void {
+  const payload = JSON.stringify(buildAlertSettingsUpdatedEvent(alertSettings));
   deliverToAudience(state, { kind: "users", userIds: [userId] }, () => (candidateUserId) =>
     candidateUserId === userId ? [payload] : [],
   );

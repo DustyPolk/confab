@@ -110,7 +110,7 @@ test("turns push on, receives a message while closed, and opens the DM from the 
 
       // It stays on after a reload.
       await page.reload();
-      await (await openAccountMenu(page)).getByRole("menuitem", { name: "Notifications" }).click();
+      await (await openAccountMenu(page)).getByRole("menuitem", { name: "Notifications", exact: true }).click();
       await expect(page.getByRole("tab", { name: "Notifications" })).toBeFocused();
       await expect(setting).toHaveAttribute("data-push-status", "on");
       await page.keyboard.press("Escape");

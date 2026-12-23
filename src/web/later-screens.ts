@@ -41,6 +41,9 @@ export const MentionsPage = laterScreen(() =>
 export const NewDirectMessagePage = laterScreen(() =>
   import("./NewDirectMessagePage").then((module) => module.NewDirectMessagePage),
 );
+export const QuietHoursSetting = laterScreen(() =>
+  import("./QuietHoursSetting").then((module) => module.QuietHoursSetting),
+);
 export const SearchPage = laterScreen(() =>
   import("./SearchPage").then((module) => module.SearchPage),
 );

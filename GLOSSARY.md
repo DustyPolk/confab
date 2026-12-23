@@ -260,6 +260,14 @@ _Avoid_: Cache, offline mode, local database
 A Member's per-Conversation setting controlling whether new Messages trigger alerts (`all`, `mentions`, or `muted`).
 _Avoid_: Alert level, mute state, subscription mode
 
+**Quiet hours**:
+The time each day when Confab sends a Member no alerts, on all their devices. Private to the Member.
+_Avoid_: Do not disturb, night mode, notification schedule
+
+**Pause**:
+No alerts for a Member until a time they pick, on all their devices. Private to the Member.
+_Avoid_: Snooze, mute (that is for one Conversation)
+
 **Push notification**:
 An alert for a new Message sent to a device through its browser's push service, so it arrives while Confab is closed. Turned on per device.
 _Avoid_: Mobile alert, native notification

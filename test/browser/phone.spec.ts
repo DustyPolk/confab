@@ -97,7 +97,10 @@ test("uses the whole app by touch on a phone", async ({ page }) => {
     await tap(page, tabs.getByRole("link", { name: "Search" }));
     await expect(page.getByTestId("search-query-input")).toBeVisible();
     await tap(page, tabs.getByRole("button", { name: "You" }));
-    await tap(page, page.getByRole("menuitem", { name: "Notifications" }));
+    // The menu is taller than a small phone, so it scrolls.
+    const notifications = page.getByRole("menuitem", { name: "Notifications", exact: true });
+    await notifications.scrollIntoViewIfNeeded();
+    await tap(page, notifications);
     await expect(page.getByTestId("push-setting")).toBeInViewport();
     // Where else this Member is signed in, and ending it.
     const lost = app.client({
@@ -123,7 +126,6 @@ test("uses the whole app by touch on a phone", async ({ page }) => {
     expect((await lost.get("/api/auth/me")).status).toBe(401);
     await tap(page, page.getByRole("button", { name: "Close" }));
     await tap(page, tabs.getByRole("button", { name: "You" }));
-    // The menu is taller than a small phone, so it scrolls.
     await page.getByRole("menuitem", { name: "Members" }).scrollIntoViewIfNeeded();
     await tap(page, page.getByRole("menuitem", { name: "Members" }));
     await expect(page.getByRole("heading", { name: "Members", exact: true })).toBeVisible();
@@ -384,6 +386,8 @@ test("renames, archives, and restores a Channel by touch", async ({ page }) => {
     await tap(page, page.getByRole("link", { name: "Back" }));
     await expect(page.getByRole("link", { name: /general/ })).toBeVisible();
     await expect(page.getByRole("link", { name: /dreams/ })).toHaveCount(0);
+    // The browser needs a moment to save the Draft. A person can't reload that fast.
+    await page.waitForTimeout(300);
     await page.goto(`${app.baseUrl}/channels`);
     const archived = page.getByRole("region", { name: "Archived" });
     await archived.scrollIntoViewIfNeeded();

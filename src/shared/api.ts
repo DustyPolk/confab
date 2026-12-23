@@ -821,6 +821,8 @@ export interface OpenedConfab {
   laterIds: LaterIdsResponse;
   /** For the emoji beside names. */
   customStatuses: CustomStatusListResponse;
+  /** The signed-in Member's own Quiet hours and Pause. */
+  alertSettings: AlertSettingsResponse;
   /** Only for the address of a Channel that the Member is not in, which has to be looked up. */
   channels: ChannelDirectoryResponse | null;
   /** The addressed Conversation; null when there is none that the Member is in. */
@@ -992,6 +994,31 @@ export interface MemberDirectoryEntry {
   avatar: Avatar;
   /** What a bot reads. Only in a Channel's list of members, and only for bots. */
   botReads?: BotReads;
+}
+
+/** The time each day when Confab doesn't alert a Member. */
+export interface QuietHours {
+  /** Times of day as "HH:MM". An end before the start is on the next day. */
+  start: string;
+  end: string;
+  /** The days they start on, 0 for Sunday, in ascending order. */
+  days: number[];
+  /** An IANA name, such as "Europe/Paris". */
+  timeZone: string;
+}
+
+/** When Confab doesn't alert the signed-in Member. Nobody else may see it. */
+export interface AlertSettings {
+  quietHours: QuietHours | null;
+  /** The end of a Pause. One in the past counts for nothing. */
+  pausedUntil: string | null;
+  /** Until then Quiet hours don't count, because the Member turned alerts on during them. */
+  alertsOnUntil: string | null;
+}
+
+/** Response of the routes that change them. */
+export interface AlertSettingsResponse {
+  alertSettings: AlertSettings;
 }
 
 /** What a Member says they are up to. It has an emoji, a text, or both (`shared/custom-status.ts`). */

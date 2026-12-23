@@ -40,6 +40,8 @@ A one-minute walkthrough. Select the preview for the full-quality video, or reco
   preferences (`all`, `mentions`, `muted`), tab-title and favicon unread indicators, and optional
   desktop notifications and sound. Confab can be added to a phone's home screen, and with push
   notifications turned on it notifies the phone while closed (off by default).
+- **Quiet hours and pausing:** turn your notifications off for a while, or at the same time every day, on all your
+  devices. Only you can see it. Your Reminders still arrive.
 - **Projects:** each Channel has a Projects tab with Projects made of Tasks, shown as a table, a
   drag-and-drop board, or charts. Tasks have a status, priority, assignee, due date, and description, and
   changes appear live for everyone in the Channel. "Create task" in a Message's menu makes a Task that
@@ -391,7 +393,7 @@ the logs name the setting, because sending nothing silently would be worse.
 | `MESSAGE_SEND_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `120` / `60` | Message and Thread Reply creation attempts per Member. |
 | `MESSAGE_EDIT_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `60` | Message editing attempts per Member. |
 | `REACTION_TOGGLE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `120` / `60` | Reaction add/remove attempts per Member (hard 50-distinct-emoji cap per Message). |
-| `PROFILE_UPDATE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `20` / `900` | Profile change attempts per Member, such as a new Display name or Custom status. |
+| `PROFILE_UPDATE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `20` / `900` | Profile change attempts per Member, such as a new Display name, Custom status, Quiet hours, or a pause. |
 | `SESSION_END_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `900` | Devices a Member signs out from "Where you're signed in". |
 | `ADMIN_RESET_CANCEL_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `20` / `900` | Attempts per Member to cancel a reset link that an Admin made for them. |
 | `REALTIME_UPGRADE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `60` | `/ws` WebSocket upgrade attempts per authenticated User. |

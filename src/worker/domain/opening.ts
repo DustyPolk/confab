@@ -11,6 +11,7 @@ import { MESSAGE_PAGE_DEFAULT_LIMIT } from "../../shared/messages";
 import { isConversationRoute, type AppRoute } from "../../shared/routes";
 import type { SessionDevice } from "../auth/device";
 import { authenticateSession, type AuthenticatedSession } from "./auth";
+import { readAlertSettings } from "./alert-settings";
 import { listChannelMembers, listPublicChannels } from "./channels";
 import { listConversations } from "./conversations";
 import { listCustomStatuses } from "./custom-status";
@@ -103,6 +104,7 @@ export function openConfab(
     conversations: { conversations },
     laterIds: { messageIds: later.messageIds, reminders: later.reminders },
     customStatuses: { customStatuses: statuses.customStatuses },
+    alertSettings: { alertSettings: readAlertSettings(sql, actingUserId) },
     channels: null,
     conversation: null,
   };

@@ -12,12 +12,12 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 ### Upgrade notes
 
 - **Take and check a backup first. You can't go back by starting the older version.** The database
-  migrates from schema 38 to 44 (Migration 39: the Message a Task was made from; Migration 40: the Later list;
+  migrates from schema 38 to 45 (Migration 39: the Message a Task was made from; Migration 40: the Later list;
   Migration 41: Reminders; Migration 42: the newest Reply of each Thread, for the Threads view; Migration 43: read positions that can move
-  back; Migration 44: Custom statuses).
+  back; Migration 44: Custom statuses; Migration 45: Quiet hours and pauses).
 - A tab that was open during the upgrade doesn't show others' changes to Tasks live until it is reloaded.
   It also can't mark as read what you marked unread since, and misses a new name or picture of someone who has a
-  Custom status.
+  Custom status. It also keeps alerting during your Quiet hours and a pause.
 
 ### Added
 
@@ -46,6 +46,11 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   own. It goes by itself in 30 minutes, in an hour, at the end of the day or week, or at a time you choose. Point at
   the emoji to read the text, or look in the DM or the list of Members. It doesn't change the green dot or hold back
   notifications.
+- **Quiet hours and pausing.** "Pause notifications" in your own menu turns them off for 30 minutes, an hour, two hours,
+  until tomorrow at 9:00, or until a time you choose, up to 31 days ahead. In the Notifications settings, Quiet hours do
+  it every day, or on the days you pick. Both count on all your devices, for push and desktop notifications and the sound,
+  also when someone mentions you. Messages wait as unread, and nothing is sent later. Your Reminders still arrive. A small
+  bell by your name shows you that notifications are off, and you can turn them on again at any time. Nobody else sees it.
 
 ### Changed
 

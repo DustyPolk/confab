@@ -31,6 +31,7 @@ import {
   createDefaultBrowserAlertAdapter,
   updateFaviconUnreadIndicator,
 } from "./browser-alerts-dom";
+import { AlertsOffMark, PauseMenuItems, useAlertSettingsControl } from "./alert-settings";
 import { ArchivedProvider } from "./archived";
 import { ChannelPage } from "./ChannelPage";
 import { ArchiveChannelDialog, RenameChannelDialog } from "./ChannelSettingsDialogs";
@@ -100,6 +101,7 @@ import { OpenedConversationsProvider } from "./opened-conversations-context";
 import { dropOpeningAnswers } from "./opening-answers";
 import { createDefaultPushBrowser, listenForNotificationOpen, pushApi } from "./push-dom";
 import { createPushStore } from "./push-store";
+import { PauseDialog } from "./PauseDialog";
 import { ProfileDialog, type ProfileTab } from "./ProfileDialog";
 import { DirectMessageAvatar } from "./DirectMessageAvatar";
 import { UserAvatar } from "./UserAvatar";
@@ -414,22 +416,27 @@ export function AppShell({
     setOwn: setOwnStatus,
     clearOwn: clearOwnStatus,
   } = useCustomStatusSource(opened, user.id, onSignedOut);
+  const alertSettings = useAlertSettingsControl(opened, onSignedOut);
+  const [pauseDialogOpen, setPauseDialogOpen] = useState(false);
+  const closePauseDialog = useCallback((): void => setPauseDialogOpen(false), []);
   const [statusDialogOpen, setStatusDialogOpen] = useState(false);
   const closeStatusDialog = useCallback((): void => setStatusDialogOpen(false), []);
-  async function clearStatus(): Promise<void> {
+  /** For a menu item, which closes with its menu: does it, and says how it went. */
+  async function runFromMenu(
+    action: () => Promise<void>,
+    done: string,
+    failure: string,
+  ): Promise<void> {
     try {
-      await clearOwnStatus();
-      laterList.announce({ text: "Status cleared.", failed: false });
+      await action();
+      laterList.announce({ text: done, failed: false });
     } catch (caught) {
       if (caught instanceof ApiRequestError && caught.status === 401) {
         onSignedOut();
         return;
       }
       laterList.announce({
-        text:
-          caught instanceof ApiRequestError
-            ? caught.message
-            : "Could not clear your status. Please try again.",
+        text: caught instanceof ApiRequestError ? caught.message : failure,
         failed: true,
       });
     }
@@ -783,11 +790,13 @@ export function AppShell({
   const alertRefs = useRef({
     currentUserId: session.user.id,
     activeConversationId: visibleConversationId,
+    alertSettings,
     onNavigate,
   });
   alertRefs.current = {
     currentUserId: session.user.id,
     activeConversationId: visibleConversationId,
+    alertSettings,
     onNavigate,
   };
 
@@ -821,6 +830,7 @@ export function AppShell({
         getCurrentUserId: () => alertRefs.current.currentUserId,
         getActiveConversationId: () => alertRefs.current.activeConversationId,
         getConversations: () => sidebarStore.getSnapshot().conversations,
+        areAlertsOff: () => alertRefs.current.alertSettings.offUntil() !== null,
         onNavigate: (path) => alertRefs.current.onNavigate(path),
       }),
     [sidebarStore, alertAdapter, pushStore],
@@ -1639,12 +1649,14 @@ export function AppShell({
                 aria-haspopup="menu"
                 aria-expanded={accountMenuOpen}
                 aria-label={`Account menu for ${user.displayName} (@${user.handle})`}
+                aria-describedby="alerts-off-mark"
                 title={`${user.displayName} (@${user.handle}) · ${roleLabel}`}
                 onClick={() => setAccountMenuOpen((open) => !open)}
               >
                 <UserAvatar avatar={user.avatar} size="sm" testId="avatar-initials" />
                 <span className="slack-account-trigger-name">{user.displayName}</span>
                 <CustomStatusMark userId={user.id} />
+                <AlertsOffMark control={alertSettings} id="alerts-off-mark" />
               </button>
 
               <button
@@ -1800,6 +1812,7 @@ export function AppShell({
             onClick={() => setAccountMenuOpen((open) => !open)}
           >
             <UserAvatar avatar={user.avatar} size="xs" />
+            <AlertsOffMark control={alertSettings} />
             <span>You</span>
           </button>
         </nav>
@@ -1837,7 +1850,27 @@ export function AppShell({
             }}
             onClear={() => {
               setAccountMenuOpen(false);
-              void clearStatus();
+              void runFromMenu(
+                clearOwnStatus,
+                "Status cleared.",
+                "Could not clear your status. Please try again.",
+              );
+            }}
+          />
+          <PauseMenuItems
+            control={alertSettings}
+            disabled={!serverReached}
+            onPause={() => {
+              setAccountMenuOpen(false);
+              setPauseDialogOpen(true);
+            }}
+            onTurnOn={() => {
+              setAccountMenuOpen(false);
+              void runFromMenu(
+                alertSettings.turnOn,
+                "Notifications are on.",
+                "Could not turn notifications on. Please try again.",
+              );
             }}
           />
 
@@ -1969,11 +2002,16 @@ export function AppShell({
         />
       ) : null}
 
+      {pauseDialogOpen ? (
+        <PauseDialog control={alertSettings} onClose={closePauseDialog} onSignedOut={onSignedOut} />
+      ) : null}
+
       {profileTab !== null ? (
         <ProfileDialog
           initialTab={profileTab}
           session={session}
           alertController={alertController}
+          alertSettings={alertSettings}
           pushStore={pushStore}
           onSessionChange={onSessionChange}
           onSignedOut={onSignedOut}

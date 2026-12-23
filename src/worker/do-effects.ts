@@ -22,6 +22,7 @@
 import { attachmentMaintenanceAt } from "../shared/attachments";
 import type {
   AdminResetNotice,
+  AlertSettings,
   ConversationReadState,
   MemberDirectoryEntry,
   Message,
@@ -134,6 +135,11 @@ export type RealtimePublishEffect =
       readonly kind: "later.updated";
       readonly userId: string;
       readonly change: LaterUpdatedPayload;
+    }
+  | {
+      readonly kind: "alert-settings.updated";
+      readonly userId: string;
+      readonly alertSettings: AlertSettings;
     }
   | {
       readonly kind: "admin-reset.updated";

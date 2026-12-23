@@ -2355,6 +2355,36 @@ export const MIGRATIONS: readonly Migration[] = [
       END`,
     ],
   },
+  {
+    version: 45,
+    name: "alert_settings",
+    statements: [
+      // When a Member wants no alerts. Private to them. quiet_days has a digit for
+      // each day of the week that Quiet hours start on, 0 for Sunday.
+      `CREATE TABLE alert_settings (
+        user_id TEXT PRIMARY KEY REFERENCES users(id),
+        quiet_start TEXT CHECK (quiet_start GLOB '[0-2][0-9]:[0-5][0-9]'),
+        quiet_end TEXT CHECK (quiet_end GLOB '[0-2][0-9]:[0-5][0-9]'),
+        quiet_days TEXT CHECK (length(quiet_days) BETWEEN 1 AND 7 AND quiet_days NOT GLOB '*[^0-6]*'),
+        time_zone TEXT CHECK (length(time_zone) BETWEEN 1 AND 64),
+        paused_until TEXT,
+        alerts_on_until TEXT,
+        updated_at TEXT NOT NULL,
+        CHECK (quiet_start <> quiet_end),
+        CHECK (
+          (quiet_start IS NULL) = (quiet_end IS NULL)
+          AND (quiet_start IS NULL) = (quiet_days IS NULL)
+          AND (quiet_start IS NULL) = (time_zone IS NULL)
+        )
+      ) WITHOUT ROWID`,
+      `CREATE TRIGGER alert_settings_of_people
+      BEFORE INSERT ON alert_settings
+      WHEN EXISTS (SELECT 1 FROM bots WHERE id = NEW.user_id)
+      BEGIN
+        SELECT RAISE(ABORT, 'a bot gets no alerts');
+      END`,
+    ],
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

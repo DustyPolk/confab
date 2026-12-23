@@ -10,6 +10,7 @@
 import {
   isNotificationPreferenceLevel,
   type AdminResetNotice,
+  type AlertSettings,
   type ConversationReadState,
   type ConversationSummary,
   type CustomStatus,
@@ -24,6 +25,7 @@ import {
 import type { PushPayload } from "./push";
 import { hasExactKeys, isAvatar } from "./avatar";
 import { isCustomStatus } from "./custom-status";
+import { isAlertSettings } from "./quiet-hours";
 import { isReservedMentionHandle } from "./mentions";
 import {
   isProjectUpdatedPayload,
@@ -348,6 +350,11 @@ export interface LaterUpdatedPayload {
   /** What to tell the Member, only at the moment the Reminder comes due. */
   alert: PushPayload | null;
 }
+/** Tells one Member's own open tabs that their Quiet hours or Pause changed. Nobody else gets it. */
+export type AlertSettingsUpdatedEvent = RealtimeEventEnvelope<
+  "alert-settings.updated",
+  { alertSettings: AlertSettings }
+>;
 export type LaterUpdatedEvent = RealtimeEventEnvelope<"later.updated", LaterUpdatedPayload>;
 export type AdminResetUpdatedEvent = RealtimeEventEnvelope<
   "admin-reset.updated",
@@ -391,6 +398,7 @@ export type RealtimeEvent =
   | ChannelContentEvent
   | NotificationPreferenceUpdatedEvent
   | LaterUpdatedEvent
+  | AlertSettingsUpdatedEvent
   | AdminResetUpdatedEvent
   | OpeningOutdatedEvent
   | TwoFactorUpdatedEvent
@@ -679,6 +687,13 @@ export function buildNotificationPreferenceUpdatedEvent(
     type: "notification-preference.updated",
     payload: { conversationId, level },
   };
+}
+
+/** Builds the `alert-settings.updated` envelope for the Member whose settings changed. */
+export function buildAlertSettingsUpdatedEvent(
+  alertSettings: AlertSettings,
+): AlertSettingsUpdatedEvent {
+  return { type: "alert-settings.updated", payload: { alertSettings } };
 }
 
 /** Builds the `later.updated` envelope for the Member whose list changed. */
@@ -1305,6 +1320,12 @@ export function parseRealtimeEvent(raw: unknown): RealtimeEvent | null {
       type: "notification-preference.updated",
       payload: { conversationId: payload.conversationId, level: payload.level },
     };
+  }
+
+  if (raw.type === "alert-settings.updated") {
+    return hasExactKeys(payload, ["alertSettings"]) && isAlertSettings(payload.alertSettings)
+      ? buildAlertSettingsUpdatedEvent(payload.alertSettings)
+      : null;
   }
 
   if (raw.type === "later.updated") {
