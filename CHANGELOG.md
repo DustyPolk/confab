@@ -38,6 +38,9 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   bot reads only Messages that mention it, and the Threads it takes part in. Its maker can let it read every
   Message in its Channels, under "Bots" in their profile. The Members list says which. A bot that was off
   gets what it missed.
+- **An example AI assistant, and a guide to writing bots.** `examples/ai-assistant.mjs` answers when somebody
+  mentions it, with your own key for the Claude API. [docs/bots.md](docs/bots.md) says how to run it, and
+  has a ten-line bot to start from. Confab itself never contacts an AI company.
 
 ## [0.6.0-beta.1] - 2026-12-23
 

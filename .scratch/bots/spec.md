@@ -1,6 +1,6 @@
 # Bots
 
-**Status:** in progress
+**Status:** done
 
 A bot is a program outside Confab that takes part in Channels under a name of its own. It ships in
 three pull requests:
