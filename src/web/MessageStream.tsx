@@ -204,6 +204,8 @@ export interface UseMessageComposerOptions {
 
 export interface MessageStreamComposerController {
   draft: string;
+  /** Whether the text is kept when the composer goes away. */
+  keepsDraft: boolean;
   bodyError: string | null;
   sending: boolean;
   composerDisabled: boolean;
@@ -262,6 +264,21 @@ export function useMessageComposer({
     // Leaving the composer is a pause in typing too.
     return () => drafts.save();
   }, [drafts, resetKey]);
+  // The Draft was sent, or changed, in another tab.
+  useEffect(
+    () =>
+      drafts.subscribe((taken) => {
+        const place = draftPlaceRef.current;
+        if (
+          taken !== null &&
+          taken.conversationId === place?.conversationId &&
+          taken.threadRootId === place.threadRootId
+        ) {
+          showDraft(taken.body);
+        }
+      }),
+    [drafts],
+  );
 
   const composerDisabled = sending || disabled;
   // Without the server, a Message can be written but not sent.
@@ -428,6 +445,7 @@ export function useMessageComposer({
 
   return {
     draft,
+    keepsDraft: draftPlace !== null,
     bodyError,
     sending,
     composerDisabled,
@@ -567,6 +585,7 @@ export function MessageStreamComposer({
 }: MessageStreamComposerProps): React.JSX.Element {
   const {
     draft,
+    keepsDraft,
     bodyError,
     sending,
     composerDisabled,
@@ -818,6 +837,7 @@ export function MessageStreamComposer({
             id={inputId}
             name="body"
             className="composer-textarea"
+            data-keeps-draft={keepsDraft ? "" : undefined}
             aria-label={ariaLabel}
             placeholder={placeholder}
             value={draft}

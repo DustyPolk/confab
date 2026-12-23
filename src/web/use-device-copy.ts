@@ -50,8 +50,11 @@ export function useDeviceCopy(options: {
   useEffect(
     () =>
       transport.realtime.subscribe((event) => {
-        if (event.type === "conversation.updated" && event.payload.removed) {
-          void deviceCopy.forgetConversation(event.payload.conversationId);
+        if (event.type === "conversation.updated") {
+          const { conversationId, removed } = event.payload;
+          void (removed
+            ? deviceCopy.forgetConversation(conversationId)
+            : deviceCopy.allowConversation(conversationId));
         }
       }),
     [transport],

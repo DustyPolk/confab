@@ -70,6 +70,20 @@ describe("Drafts", () => {
     expect(listener).toHaveBeenCalledTimes(2);
   });
 
+  it("takes over what another tab saved, but not over what was just typed here", () => {
+    const listener = vi.fn();
+    drafts.subscribe(listener);
+    const sentElsewhere = { ...main("old"), body: "" };
+    drafts.take(sentElsewhere);
+    expect(drafts.has("old")).toBe(false);
+    expect(listener).toHaveBeenCalledWith(sentElsewhere);
+    drafts.set(main("a"), "typed here");
+    drafts.take({ ...main("a"), body: "older" });
+    expect(drafts.get(main("a"))).toBe("typed here");
+    vi.advanceTimersByTime(1_000);
+    expect(saved).toEqual([{ ...main("a"), body: "typed here" }]);
+  });
+
   it("lets go of a Conversation that the Member lost, without saving what waited", () => {
     drafts.set(main("a"), "one");
     drafts.set(thread("a"), "two");

@@ -278,6 +278,35 @@ test("keeps a Draft for each composer, until it is sent or emptied", async ({ pa
   });
 });
 
+test("a Draft that was sent is gone in every tab, and stays gone", async ({ page, context }) => {
+  await withTeam(async (team) => {
+    const { gateway } = team;
+    await openBoth(page, team);
+    await composer(page).fill("sent once");
+    await expectStored(page, "sent once");
+    // Another tab starts with it.
+    const other = await context.newPage();
+    await other.goto(gateway.app.url("/channels/plans"));
+    await expect(composer(other)).toHaveValue("sent once");
+    await waitForRealtimeConnected(other);
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await expect(inTimeline(other, "sent once")).toBeVisible();
+    await expect(composer(other)).toHaveValue("");
+    await composer(page).fill("written later");
+    await expect(composer(other)).toHaveValue("written later");
+
+    // A page that the Member may not visit takes the shell off the screen for a moment.
+    await other.evaluate(() => {
+      history.pushState(null, "", "/signin");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    await expect(other).toHaveURL(gateway.app.url("/"));
+    await openPhoneHome(other);
+    await other.getByRole("link", { name: "#plans" }).click();
+    await expect(composer(other)).toHaveValue("written later");
+  });
+});
+
 test("keeps the newest 50 Messages of the 30 Conversations opened last, and nothing else", async ({ page }) => {
   test.setTimeout(120_000);
   await withTeam(async (team) => {
@@ -627,7 +656,13 @@ test("losing access to one Conversation wipes it, in an open tab and at the next
     await remove();
     await expectGone();
 
+    // Back in while the tab is open, a Draft is kept again.
     await admin.post(`/api/channels/${plansId}/members`, { json: { userId: bob.userId } });
+    await openPhoneHome(page);
+    await page.getByRole("link", { name: "#plans" }).click();
+    await expect(page.getByText("the secret plan")).toBeVisible();
+    await composer(page).fill("another plan");
+    await expectStored(page, "another plan");
     await openPlans();
     await page.goto("about:blank");
     await remove();
@@ -819,7 +854,7 @@ for (const outage of ["down", "bad gateway"] as const) {
   });
 }
 
-test("runs the newest build whenever the server can be reached", async ({ page }) => {
+test("runs the newest build whenever the server can be reached", async ({ page, context }) => {
   await withTeam(async (team) => {
     const { gateway } = team;
     await openBoth(page, team);
@@ -830,6 +865,9 @@ test("runs the newest build whenever the server can be reached", async ({ page }
     const renamed = old.replace(".js", ".newbuild.js");
     await composer(page).fill("written before the update");
     await expectStored(page, "written before the update");
+    const behind = await context.newPage();
+    await behind.goto(gateway.app.url("/"));
+    await waitForRealtimeConnected(behind);
     gateway.newBuild = true;
     await page.goto(gateway.app.url("/"));
     expect(await scripts()).toBe(renamed);
@@ -837,7 +875,14 @@ test("runs the newest build whenever the server can be reached", async ({ page }
     // The server can't send a Draft again, so an update keeps it.
     await page.goto(gateway.app.url("/channels/plans"));
     await expect(composer(page)).toHaveValue("written before the update");
+    // So does a tab that still runs the old build, and nothing else of it is kept.
+    await sendMessage(team.bob.client, team.generalId, { body: "seen by both builds" });
+    await expect(behind.getByText("seen by both builds")).toBeVisible();
+    await composer(behind).fill("written in the old build");
+    await expectStored(page, "written in the old build");
+    await behind.close();
     await page.goto(gateway.app.url("/"));
+    await expect(composer(page)).toHaveValue("written in the old build");
 
     // The old build opened without the server. It makes way as soon as the server is back.
     await expect
@@ -857,6 +902,7 @@ test("runs the newest build whenever the server can be reached", async ({ page }
     gateway.state = "up";
     await expect.poll(() => scripts().catch(() => null), { timeout: 20_000 }).toBe(old);
     await expect(page.getByText("hello everyone")).toBeVisible();
+    await expect(composer(page)).toHaveValue("written in the old build");
   });
 });
 

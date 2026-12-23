@@ -71,10 +71,9 @@ import {
 } from "./later-screens";
 import { LeaveChannelConfirm } from "./LeaveChannelConfirm";
 import { DraftMark } from "./DraftMark";
-import { createDrafts } from "./drafts";
+import type { Drafts } from "./drafts";
 import { DraftsProvider } from "./drafts-context";
 import { createOpenedConversations } from "./opened-conversations";
-import type { SavedDraft } from "./saved-copy";
 import { OpenedConversationsProvider } from "./opened-conversations-context";
 import { dropOpeningAnswers } from "./opening-answers";
 import { createDefaultPushBrowser, listenForNotificationOpen, pushApi } from "./push-dom";
@@ -121,8 +120,8 @@ interface AppShellProps {
   session: AuthSessionResponse;
   /** What the Device copy holds for this screen, to show until the server answers. */
   saved: DeviceStart["saved"];
-  /** The Member's Drafts from the Device copy. */
-  savedDrafts: readonly SavedDraft[];
+  /** The Member's Drafts. They outlive the shell, which leaves the screen for some pages. */
+  drafts: Drafts;
   /** Current SPA pathname; selects the main surface without a full reload. */
   pathname: string;
   /** Current SPA query string, including a Thread deep-link `?thread=` when present. */
@@ -209,7 +208,7 @@ const MENU_ERROR_VISIBLE_MS = 5000;
 export function AppShell({
   session,
   saved,
-  savedDrafts,
+  drafts,
   pathname,
   search,
   onNavigate,
@@ -370,17 +369,6 @@ export function AppShell({
     },
     [sidebarStore],
   );
-
-  const drafts = useMemo(
-    () =>
-      createDrafts({ saved: savedDrafts, onSave: (draft) => void deviceCopy.saveDraft(draft) }),
-    [transport, session.user.id],
-  );
-  useEffect(() => {
-    if (opened) {
-      drafts.startSaving();
-    }
-  }, [drafts, opened]);
 
   const onSignedOutRef = useRef(onSignedOut);
   onSignedOutRef.current = onSignedOut;

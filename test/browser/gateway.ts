@@ -42,6 +42,10 @@ export async function withGateway(fn: (gateway: Gateway) => Promise<void>): Prom
       response.writeHead(502, { "content-type": "text/html" }).end("<h1>Bad gateway</h1>");
       return;
     }
+    if (gateway.newBuild) {
+      // The page under the same address is another one now.
+      delete request.headers["if-none-match"];
+    }
     const upstream = http.request(
       {
         host: "127.0.0.1",

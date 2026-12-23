@@ -22,10 +22,14 @@ export interface Drafts {
   set(place: DraftPlace, body: string): void;
   /** Whether the Conversation's own composer has a Draft. Those of its Threads don't count. */
   has(conversationId: string): boolean;
-  /** Tells when what `has` answers changed. */
-  subscribe(listener: () => void): () => void;
+  /** Tells when what `has` answers changed, and with the Draft when another tab changed one. */
+  subscribe(listener: (taken: SavedDraft | null) => void): () => void;
+  /** Another tab saved this Draft, or removed it when it has no text. */
+  take(draft: SavedDraft): void;
   /** Saving may begin: the server said who is signed in. */
   startSaving(): void;
+  /** Whether something typed is only in memory. */
+  hasUnsaved(): boolean;
   /** Saves now what still waits to be saved. */
   save(): void;
   /** The Member lost access to the Conversation. */
@@ -40,7 +44,7 @@ export function createDrafts(options: {
 }): Drafts {
   const drafts = new Map<string, SavedDraft>();
   const unsaved = new Map<string, SavedDraft>();
-  const listeners = new Set<() => void>();
+  const listeners = new Set<(taken: SavedDraft | null) => void>();
   let canSave = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
 
@@ -50,9 +54,9 @@ export function createDrafts(options: {
     drafts.set(keyOf(draft), draft);
   }
 
-  function notify(): void {
+  function notify(taken: SavedDraft | null = null): void {
     for (const listener of [...listeners]) {
-      listener();
+      listener(taken);
     }
   }
 
@@ -119,10 +123,24 @@ export function createDrafts(options: {
         listeners.delete(listener);
       };
     },
+    take(draft) {
+      const key = keyOf(draft);
+      if (unsaved.has(key)) {
+        // Something newer was typed here.
+        return;
+      }
+      if (draft.body === "") {
+        drafts.delete(key);
+      } else {
+        drafts.set(key, draft);
+      }
+      notify(draft);
+    },
     startSaving() {
       canSave = true;
       save();
     },
+    hasUnsaved: () => unsaved.size > 0,
     save,
     drop: (conversationId) => dropWhere((id) => id === conversationId),
     keepOnly: (conversationIds) => dropWhere((id) => !conversationIds.has(id)),
