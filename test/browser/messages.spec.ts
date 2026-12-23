@@ -420,3 +420,76 @@ test("returns to sign-in live when the session is revoked out of band", async ({
     expect(monitor.consoleErrors, "no unexpected console errors during revoked-session flow").toEqual([]);
   });
 });
+
+test("gives focus back to the message box after sending, unless the Member moved on", async ({ page }) => {
+  await withApp(async (app) => {
+    const adminEmail = "composer-focus-admin@example.test";
+    const adminPassword = uniquePassword("composer-focus-admin");
+    const setup = await completeFirstRunSetup(app, {
+      workspaceName: "Composer Focus Workspace",
+      email: adminEmail,
+      handle: "focus-admin",
+      displayName: "Focus Admin",
+      password: adminPassword,
+    });
+    expect(setup.response.status).toBe(201);
+    await createChannel(setup.client, { slug: "focus", visibility: "public" });
+    const monitor = monitorPage(page, app, [401]);
+
+    await signInThroughUi(page, app, adminEmail, adminPassword);
+    await channelsNav(page).getByRole("link", { name: "#focus" }).click();
+    const messageBox = page.getByLabel("Message text");
+
+    // With Enter, the next Message can be typed at once.
+    await messageBox.fill("First");
+    await messageBox.press("Enter");
+    const first = messageItems(page, "focus").filter({ hasText: "First" });
+    await expect(first).toHaveAttribute("data-message-state", "sent");
+    await expect(messageBox).toBeFocused();
+
+    await page.keyboard.type("Second");
+    await page.getByRole("button", { name: "Send" }).click();
+    await expect(messageItems(page, "focus").filter({ hasText: "Second" })).toHaveAttribute(
+      "data-message-state",
+      "sent",
+    );
+    await expect(messageBox).toBeFocused();
+
+    // A Member who went on to something else while it was sending is left there.
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route(/\/api\/conversations\/[^/]+\/messages(?:\?.*)?$/, async (route) => {
+      if (route.request().method() === "POST") {
+        await gate;
+      }
+      await route.continue();
+    });
+    await messageBox.fill("Third");
+    await messageBox.press("Enter");
+    await expect(messageBox).toBeDisabled();
+    const elsewhere = channelsNav(page).getByRole("link", { name: "#focus" });
+    await elsewhere.focus();
+    release();
+    await expect(messageItems(page, "focus").filter({ hasText: "Third" })).toHaveAttribute(
+      "data-message-state",
+      "sent",
+    );
+    await expect(messageBox).toBeEnabled();
+    await expect(elsewhere).toBeFocused();
+
+    // Threads share the composer.
+    await first.hover();
+    await first.getByRole("button", { name: "Reply" }).click();
+    const replyBox = page.getByLabel("Reply text");
+    await replyBox.fill("A Reply");
+    await replyBox.press("Enter");
+    await expect(page.getByRole("list", { name: "Replies" })).toContainText("A Reply");
+    await expect(replyBox).toBeEnabled();
+    await expect(replyBox).toBeFocused();
+
+    expect(monitor.failedRequests, "no requests should fail while sending").toEqual([]);
+    expect(monitor.consoleErrors, "no unexpected console errors while sending").toEqual([]);
+  });
+});
