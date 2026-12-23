@@ -318,6 +318,30 @@ button.property:not(:disabled) {
   cursor: pointer;
 }
 
+.task-source {
+  color: var(--text-muted);
+}
+
+a.task-source {
+  color: var(--accent);
+}
+
+.create-task-form {
+  overflow-y: auto;
+  padding-inline: var(--space-6);
+}
+
+@media (max-width: 580px) {
+  .create-task-form {
+    padding-inline: 18px;
+  }
+}
+
+.create-task-done {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
 button.property:not(:disabled):hover,
 button.property[aria-expanded="true"] {
   background: var(--surface-hover);

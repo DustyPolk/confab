@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import type { AuthSessionResponse, MemberDirectoryEntry } from "../shared/api";
+import type { AuthSessionResponse, MemberDirectoryEntry, Message } from "../shared/api";
 import { formatThreadReplyCount } from "../shared/threads";
 import { useIsArchived } from "./archived";
 import { LoadingNote, useConnection } from "./connection";
@@ -39,6 +39,8 @@ export interface ThreadPanelProps {
   onPinMessage?: (messageId: string) => Promise<void>;
   /** Unpins a live Message in this Conversation. */
   onUnpinMessage?: (messageId: string) => Promise<void>;
+  /** Makes a Task from a Message. Only a Channel has Projects. */
+  onCreateTask?: (message: Message) => void;
   /** SPA path of this Conversation; enables "Copy link to message". */
   conversationPath?: string;
 }
@@ -63,6 +65,7 @@ export function ThreadPanel({
   pinnedMessageIds,
   onPinMessage,
   onUnpinMessage,
+  onCreateTask,
   conversationPath,
 }: ThreadPanelProps): React.JSX.Element {
   const { serverReached } = useConnection();
@@ -192,6 +195,7 @@ export function ThreadPanel({
         delete: true,
         react: !archived,
         pin: !archived && onPinMessage !== undefined && onUnpinMessage !== undefined,
+        createTask: !archived && onCreateTask !== undefined,
       },
       findMessage: (messageId) =>
         (rootEntry !== null ? findSentMessage([rootEntry], messageId) : null) ??
@@ -202,6 +206,7 @@ export function ThreadPanel({
           ? null
           : messageJumpPath(conversationPath, { ...message, rootSequence: root?.sequence ?? null }),
       openDirectMessage: appActions?.openDirectMessage,
+      createTask: onCreateTask,
     }),
   );
 

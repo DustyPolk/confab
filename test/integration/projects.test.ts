@@ -19,9 +19,12 @@ import {
   completeFirstRunSetup,
   connectRealtime,
   createChannel,
+  deleteMessage,
   joinViaInvite,
   realtimeEventsOfType,
   sendDirectMessage,
+  sendMessage,
+  sendReply,
   startApp,
   waitForRealtimeEvent,
   type HttpClient,
@@ -312,12 +315,18 @@ describe("Channel Projects and Tasks", () => {
       try {
         const project = await newProject(alice.client, secret, "Hidden zebraquokka");
         const task = await newTask(alice.client, project.id, { title: "Hidden task" });
+        const { message } = await sendMessage(alice.client, secret, { body: "Hidden message" });
 
         const requests: Array<[string, (id: string, taskId: string) => Promise<{ status: number; bodyText: string }>]> = [
           ["get", (id) => admin.get(`/api/projects/${id}`)],
           ["rename", (id) => admin.patch(`/api/projects/${id}`, { json: { name: "x" } })],
           ["delete", (id) => admin.delete(`/api/projects/${id}`)],
           ["add task", (id) => admin.post(`/api/projects/${id}/tasks`, { json: { title: "x" } })],
+          [
+            "add task from a Message",
+            (id) =>
+              admin.post(`/api/projects/${id}/tasks`, { json: { title: "x", messageId: message.id } }),
+          ],
           ["edit task", (_, id) => admin.patch(`/api/tasks/${id}`, { json: { title: "x" } })],
           ["delete task", (_, id) => admin.delete(`/api/tasks/${id}`)],
         ];
@@ -375,6 +384,97 @@ describe("Channel Projects and Tasks", () => {
         expect(realtimeEventsOfType(adminSocket, "task.updated")).toHaveLength(0);
       } finally {
         adminSocket.close();
+      }
+    });
+  });
+
+  it("remembers the Message a Task was made from, only in its own Channel", async () => {
+    await withApp(async (app) => {
+      const setup = await completeFirstRunSetup(app, ADMIN_INPUT);
+      const admin = setup.client;
+      const generalId = setup.response.json<AuthSessionResponse>().generalChannel.id;
+      const alice = await member(app, admin, "alice");
+      const bob = await member(app, admin, "bob");
+      const secret = (await createChannel(alice.client, { slug: "secret", visibility: "private" }))
+        .channel.id;
+      const socket = await connectRealtime(app, bob.client);
+      try {
+        const project = await newProject(alice.client, generalId, "Launch");
+        const { message: root } = await sendMessage(bob.client, generalId, { body: "Fix login" });
+        const { message: reply } = await sendReply(alice.client, generalId, root.id, { body: "And logout" });
+
+        // The link carries what opening it takes, and no text.
+        const fromRoot = await newTask(alice.client, project.id, {
+          title: "Fix login",
+          messageId: root.id,
+        });
+        const rootLink = {
+          id: root.id,
+          sequence: root.sequence,
+          rootMessageId: null,
+          rootSequence: null,
+          deleted: false,
+        };
+        expect(fromRoot.message).toEqual(rootLink);
+        const event = await waitForRealtimeEvent(
+          socket,
+          "task.updated",
+          ({ payload }) => payload.taskId === fromRoot.id,
+        );
+        expect(event.payload.task?.message).toEqual(rootLink);
+        const fromReply = await newTask(bob.client, project.id, {
+          title: "Fix logout",
+          messageId: reply.id,
+        });
+        expect(fromReply.message).toEqual({
+          id: reply.id,
+          sequence: reply.sequence,
+          rootMessageId: root.id,
+          rootSequence: root.sequence,
+          deleted: false,
+        });
+        expect((await newTask(bob.client, project.id, { title: "Plain" })).message).toBeNull();
+
+        // Editing a Task can't touch its link.
+        for (const messageId of [null, reply.id]) {
+          const edit = await alice.client.patch(`/api/tasks/${fromRoot.id}`, { json: { messageId } });
+          expect([edit.status, code(edit)]).toEqual([422, "validation_failed"]);
+        }
+
+        // Elsewhere, also where Alice can read it, deleted, or made up: one answer.
+        const inSecret = await sendMessage(alice.client, secret, { body: "Hidden" });
+        const dm = await sendDirectMessage(alice.client, bob.id, { body: "Private" });
+        const gone = await sendMessage(alice.client, generalId, { body: "Gone" });
+        await deleteMessage(alice.client, gone.message.id);
+        const refusals = [];
+        for (const messageId of ["msg_missing", inSecret.message.id, dm.message.id, gone.message.id]) {
+          for (const { client } of [alice, bob]) {
+            refusals.push(
+              await client.post(`/api/projects/${project.id}/tasks`, {
+                json: { title: "x", messageId },
+              }),
+            );
+          }
+        }
+        expect(new Set(refusals.map(({ status, bodyText }) => `${status} ${bodyText}`)).size).toBe(1);
+        expect(refusals[0]!.status).toBe(422);
+
+        // The Task stays when its Message goes, and the Message when its Task goes.
+        await deleteMessage(bob.client, root.id);
+        const detail = (
+          await alice.client.get(`/api/projects/${project.id}`)
+        ).json<ProjectDetailResponse>();
+        expect(detail.tasks.find(({ id }) => id === fromRoot.id)).toMatchObject({
+          title: "Fix login",
+          message: { id: root.id, deleted: true },
+        });
+        expect((await alice.client.delete(`/api/tasks/${fromReply.id}`)).status).toBe(200);
+        const thread = await alice.client.get(
+          `/api/conversations/${generalId}/threads/${root.id}`,
+        );
+        expect(thread.bodyText).toContain("And logout");
+      } finally {
+        socket.close();
       }
     });
   });

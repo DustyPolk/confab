@@ -24,6 +24,7 @@ export interface MessageCapabilityInput {
     delete: boolean;
     react: boolean;
     pin: boolean;
+    createTask: boolean;
   };
 }
 
@@ -32,6 +33,7 @@ export interface MessageCapabilities {
   canReact: boolean;
   canReplyInThread: boolean;
   canPin: boolean;
+  canCreateTask: boolean;
   canEdit: boolean;
   canDelete: boolean;
 }
@@ -46,6 +48,7 @@ export function resolveMessageCapabilities(input: MessageCapabilityInput): Messa
     canReact: live && input.wired.react,
     canReplyInThread: live && input.isRoot && input.wired.openThread,
     canPin: live && input.wired.pin,
+    canCreateTask: live && input.wired.createTask,
     canEdit: live && isAuthor && input.wired.edit,
     canDelete:
       live &&

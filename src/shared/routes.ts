@@ -35,6 +35,8 @@ export const SEARCH_QUERY_PARAM = "q";
 
 /** Query parameter that picks how an open Project is shown (`?view=board`, `?view=charts`). */
 export const PROJECT_VIEW_QUERY_PARAM = "view";
+/** Query parameter with the ID of the Task that is open beside its Project. */
+export const TASK_QUERY_PARAM = "task";
 
 const CHANNEL_PATH_PATTERN = /^\/channels\/([^/]+)$/;
 const CHANNEL_PROJECTS_PATH_PATTERN = /^(\/channels\/[^/]+)\/projects(?:\/([A-Za-z0-9_-]+))?$/;
@@ -73,7 +75,13 @@ export type AppRoute =
       messageSequence: number | null;
       replyMessageId: string | null;
     }
-  | { kind: "channel_projects"; slug: string; projectId: string | null; view: ProjectViewMode }
+  | {
+      kind: "channel_projects";
+      slug: string;
+      projectId: string | null;
+      view: ProjectViewMode;
+      taskId: string | null;
+    }
   | { kind: "channel_whiteboards"; slug: string; whiteboardId: string | null }
   | { kind: "channel_notes"; slug: string; noteId: string | null }
   | { kind: "dm_new" }
@@ -157,13 +165,21 @@ export function channelProjectsPath(
   slug: string,
   projectId?: string,
   view: ProjectViewMode = "table",
+  taskId: string | null = null,
 ): string {
   const base = `${channelPath(slug)}/projects`;
   if (projectId === undefined) {
     return base;
   }
-  const query = view === "table" ? "" : `?${PROJECT_VIEW_QUERY_PARAM}=${view}`;
-  return `${base}/${encodeURIComponent(projectId)}${query}`;
+  const params = new URLSearchParams();
+  if (view !== "table") {
+    params.set(PROJECT_VIEW_QUERY_PARAM, view);
+  }
+  if (taskId !== null) {
+    params.set(TASK_QUERY_PARAM, taskId);
+  }
+  const query = params.toString();
+  return `${base}/${encodeURIComponent(projectId)}${query === "" ? "" : `?${query}`}`;
 }
 
 /** Builds the SPA path for one existing DM Conversation. */
@@ -409,12 +425,14 @@ export function parseAppRoute(pathname: string, search = ""): AppRoute {
       const projects = CHANNEL_PROJECTS_PATH_PATTERN.exec(pathname);
       const projectsSlug = projects === null ? null : parseChannelPath(projects[1]!);
       if (projectsSlug !== null) {
-        const view = new URLSearchParams(search).get(PROJECT_VIEW_QUERY_PARAM);
+        const params = new URLSearchParams(search);
+        const view = params.get(PROJECT_VIEW_QUERY_PARAM);
         return {
           kind: "channel_projects",
           slug: projectsSlug,
           projectId: projects?.[2] ?? null,
           view: view === "board" || view === "charts" ? view : "table",
+          taskId: params.get(TASK_QUERY_PARAM) || null,
         };
       }
       const whiteboards = CHANNEL_WHITEBOARDS_PATH_PATTERN.exec(pathname);

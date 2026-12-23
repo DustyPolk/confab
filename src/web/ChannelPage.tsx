@@ -5,6 +5,7 @@ import type {
   ChannelSummary,
   ConversationReadState,
   ConversationSummary,
+  Message,
   NotificationPreferenceLevel,
 } from "../shared/api";
 import { findChannelBySlug } from "../shared/channels";
@@ -20,6 +21,7 @@ import {
 import { ChannelMembersPanel } from "./ChannelMembersPanel";
 import { ChannelTabs } from "./ChannelTabs";
 import { ChannelTopicDialog } from "./ChannelTopicDialog";
+import { CreateTaskDialog } from "./CreateTaskDialog";
 import { useContextMenuController } from "./context-menu/ContextMenuProvider";
 import { channelSettingsItems } from "./context-menu/menus/channel";
 import { ConversationPinsPanel } from "./ConversationPinsPanel";
@@ -124,6 +126,7 @@ export function ChannelPage({
   const [confirmingLeave, setConfirmingLeave] = useState(false);
   const [rightPaneMode, setRightPaneMode] = useState<"none" | "members" | "pins">("none");
   const [topicDialogOpen, setTopicDialogOpen] = useState(false);
+  const [taskMessage, setTaskMessage] = useState<Message | null>(null);
 
   useEffect(() => {
     if (initialThreadRootId !== null) {
@@ -615,6 +618,7 @@ export function ChannelPage({
             pinnedMessageIds={pins.pinnedMessageIds}
             onPinMessage={pins.pinMessage}
             onUnpinMessage={pins.unpinMessage}
+            onCreateTask={setTaskMessage}
             rightPane={
               membersOpen && channelMembers !== null ? (
                 <ChannelMembersPanel
@@ -683,6 +687,17 @@ export function ChannelPage({
           />
         )}
 
+        {taskMessage?.conversationId === joinedChannel.id && archived === null ? (
+          <CreateTaskDialog
+            channel={joinedChannel}
+            message={taskMessage}
+            members={members}
+            onNavigate={onNavigate}
+            onClose={() => setTaskMessage(null)}
+            onSignedOut={onSignedOut}
+            onAccessLost={handleAccessLost}
+          />
+        ) : null}
         {topicDialogOpen && archived === null ? (
           <ChannelTopicDialog
             channel={joinedChannel}

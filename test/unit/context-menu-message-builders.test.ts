@@ -12,7 +12,7 @@ import {
   type MessageCapabilityInput,
 } from "../../src/web/message-capabilities";
 
-const wired = { openThread: true, edit: true, delete: true, react: true, pin: true };
+const wired = { openThread: true, edit: true, delete: true, react: true, pin: true, createTask: true };
 
 function capabilityInput(overrides: Partial<MessageCapabilityInput> = {}): MessageCapabilityInput {
   return {
@@ -45,6 +45,7 @@ function messageContext(
       copyText: noop,
       copyLink: noop,
       togglePin: noop,
+      createTask: noop,
       edit: noop,
       remove: noop,
     },
@@ -62,6 +63,7 @@ const AUTHOR_FULL_MENU = [
   "copy-text",
   "copy-link",
   "pin",
+  "create-task",
   "edit",
   "delete",
 ];
@@ -98,6 +100,7 @@ describe("resolveMessageCapabilities", () => {
       canReact: false,
       canReplyInThread: false,
       canPin: false,
+      canCreateTask: false,
       canEdit: false,
       canDelete: false,
     };
@@ -116,6 +119,15 @@ describe("resolveMessageCapabilities", () => {
     expect(
       resolveMessageCapabilities(capabilityInput({ wired: { ...wired, openThread: false } }))
         .canReplyInThread,
+    ).toBe(false);
+  });
+
+  it("offers a Task from any live Message, Replies and bots included, where the view can make one", () => {
+    const reply = capabilityInput({ isRoot: false, authorId: "bot_deploys", viewerId: "usr_other" });
+    expect(resolveMessageCapabilities(reply).canCreateTask).toBe(true);
+    expect(resolveMessageCapabilities({ ...reply, deleted: true }).canCreateTask).toBe(false);
+    expect(
+      resolveMessageCapabilities({ ...reply, wired: { ...wired, createTask: false } }).canCreateTask,
     ).toBe(false);
   });
 });
@@ -172,7 +184,7 @@ describe("buildMessageMenu", () => {
         messageContext(
           {
             viewerId: "usr_other",
-            wired: { openThread: false, edit: false, delete: false, react: false, pin: true },
+            wired: { openThread: false, edit: false, delete: false, react: false, pin: true, createTask: false },
           },
           {
             isPinned: true,

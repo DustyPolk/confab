@@ -35,7 +35,8 @@ A one-minute walkthrough. Select the preview for the full-quality video, or reco
   notifications turned on it notifies the phone while closed (off by default).
 - **Projects:** each Channel has a Projects tab with Projects made of Tasks, shown as a table, a
   drag-and-drop board, or charts. Tasks have a status, priority, assignee, due date, and description, and
-  changes appear live for everyone in the Channel.
+  changes appear live for everyone in the Channel. "Create task" in a Message's menu makes a Task that
+  links back to it.
 - **Webhooks:** any member of a Channel can make a secret address that lets a script or another tool post
   there: `curl -d '{"text":"Backup finished"}' <address>`. See "Webhooks" in the Channel's "…" menu.
   GitHub's webhooks, and tools that can post to Slack, such as Grafana, Alertmanager, and Uptime Kuma, take

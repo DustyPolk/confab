@@ -9,6 +9,8 @@
  * - Any Channel member can add, change, and delete Charts.
  * - A Task can be assigned only to a current Channel member. An assignee who
  *   leaves later stays on the Task until someone changes it.
+ * - A Task can be made from a live Message in the Project's Channel. The link
+ *   never changes, and outlives the Message.
  */
 import { isBot } from "../../shared/bots";
 import {
@@ -93,6 +95,11 @@ type TaskRow = {
   assignee_handle: string | null;
   assignee_display_name: string | null;
   assignee_avatar_id: string | null;
+  message_id: string | null;
+  message_sequence: number | null;
+  message_deleted_at: string | null;
+  message_root_id: string | null;
+  message_root_sequence: number | null;
   creator_id: string;
   creator_handle: string;
   creator_display_name: string;
@@ -106,13 +113,20 @@ const TASK_SELECT = `SELECT
     a.handle AS assignee_handle,
     a.display_name AS assignee_display_name,
     a.avatar_id AS assignee_avatar_id,
+    t.message_id,
+    m.sequence AS message_sequence,
+    m.deleted_at AS message_deleted_at,
+    m.root_message_id AS message_root_id,
+    r.sequence AS message_root_sequence,
     c.id AS creator_id,
     c.handle AS creator_handle,
     c.display_name AS creator_display_name,
     c.avatar_id AS creator_avatar_id
   FROM tasks t
   JOIN users c ON c.id = t.created_by
-  LEFT JOIN users a ON a.id = t.assignee_id`;
+  LEFT JOIN users a ON a.id = t.assignee_id
+  LEFT JOIN messages m ON m.id = t.message_id
+  LEFT JOIN messages r ON r.id = m.root_message_id`;
 
 function toProject(row: ProjectRow): Project {
   return {
@@ -161,6 +175,17 @@ function toTask(row: TaskRow): Task {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     completedAt: row.completed_at,
+    message:
+      row.message_id === null
+        ? null
+        : {
+            id: row.message_id,
+            sequence: Number(row.message_sequence),
+            rootMessageId: row.message_root_id,
+            rootSequence:
+              row.message_root_sequence === null ? null : Number(row.message_root_sequence),
+            deleted: row.message_deleted_at !== null,
+          },
     version: Number(row.version),
   };
 }
@@ -441,6 +466,7 @@ export type TaskWriteResult =
     }
   | { status: "limit_reached" }
   | { status: "assignee_not_member" }
+  | { status: "message_not_found" }
   | { status: "place_not_found" }
   | AccessFailure
   | RateLimited
@@ -449,6 +475,18 @@ export type TaskWriteResult =
 /** A current member of the Channel who is a person. */
 function canBeAssigned(sql: DomainSqlStorage, conversationId: string, userId: string): boolean {
   return !isBot(userId) && isChannelMember(sql, conversationId, userId);
+}
+
+function isLiveMessage(sql: DomainSqlStorage, conversationId: string, messageId: string): boolean {
+  return (
+    sql
+      .exec(
+        "SELECT 1 FROM messages WHERE id = ? AND conversation_id = ? AND deleted_at IS NULL",
+        messageId,
+        conversationId,
+      )
+      .toArray().length > 0
+  );
 }
 
 export function createTask(
@@ -471,13 +509,17 @@ export function createTask(
   if (assigneeId !== null && !canBeAssigned(sql, project.conversationId, assigneeId)) {
     return { status: "assignee_not_member" };
   }
+  const messageId = fields.messageId ?? null;
+  if (messageId !== null && !isLiveMessage(sql, project.conversationId, messageId)) {
+    return { status: "message_not_found" };
+  }
   const status = fields.status ?? "todo";
   const now = new Date(nowMs).toISOString();
   sql.exec(
     `INSERT INTO tasks (
        id, project_id, title, description, status, priority, assignee_id, due_date,
-       position, created_by, created_at, updated_at, completed_at, version
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+       position, created_by, created_at, updated_at, completed_at, message_id, version
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
     input.taskId,
     projectId,
     fields.title,
@@ -491,6 +533,7 @@ export function createTask(
     now,
     now,
     status === "done" ? now : null,
+    messageId,
   );
   touchProject(sql, projectId);
   return {

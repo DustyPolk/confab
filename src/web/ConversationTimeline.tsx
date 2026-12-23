@@ -95,6 +95,8 @@ export interface ConversationTimelineProps {
   onPinMessage?: (messageId: string) => Promise<void>;
   /** Unpins a live Message in this Conversation. */
   onUnpinMessage?: (messageId: string) => Promise<void>;
+  /** Makes a Task from a Message. Only a Channel has Projects. */
+  onCreateTask?: (message: Message) => void;
   /** SPA path of this Conversation (`/`, `/channels/:slug`, `/dm/:id`); enables "Copy link to message". */
   conversationPath?: string;
 }
@@ -128,6 +130,7 @@ export function ConversationTimeline({
   pinnedMessageIds,
   onPinMessage,
   onUnpinMessage,
+  onCreateTask,
   conversationPath,
 }: ConversationTimelineProps): React.JSX.Element {
   const conversationId = target.kind === "conversation" ? target.conversationId : null;
@@ -510,6 +513,7 @@ export function ConversationTimeline({
         delete: true,
         react: !archived,
         pin: !archived && onPinMessage !== undefined && onUnpinMessage !== undefined,
+        createTask: !archived && onCreateTask !== undefined,
       },
       findMessage: (messageId) => findSentMessage(timeline.entries, messageId),
       isPinned: (messageId) => pinnedMessageIds?.has(messageId) ?? false,
@@ -517,6 +521,7 @@ export function ConversationTimeline({
         conversationPath === undefined ? null : messageJumpPath(conversationPath, message),
       openThread: handleOpenThread,
       openDirectMessage: appActions?.openDirectMessage,
+      createTask: onCreateTask,
     }),
   );
 
@@ -675,6 +680,7 @@ export function ConversationTimeline({
           pinnedMessageIds={pinnedMessageIds}
           onPinMessage={onPinMessage}
           onUnpinMessage={onUnpinMessage}
+          onCreateTask={onCreateTask}
         />
       ) : rightPane !== null ? (
         rightPane

@@ -1,0 +1,22 @@
+# 01: Custom status on the server
+
+**What to build:** A Member can set and clear a Custom status, and everyone gets it.
+
+**Blocked by:** None (can start immediately)
+
+**Status:** ready-for-agent
+
+- [ ] A Member can set, change, and clear their own, with an optional end. Nobody can set one for somebody else.
+- [ ] The emoji follows `validateReactionEmoji`. The text is one line of plain text, at most 80 characters, without control characters.
+- [ ] An end in the past or more than a year ahead is refused.
+- [ ] It comes with the lists of Members and with the people of a DM in the Conversation list, so opening Confab takes no extra request.
+- [ ] A change reaches every open tab in the Workspace through `user.updated`.
+- [ ] An ended one is never sent as if it still counted. No timer or alarm runs for it.
+- [ ] Deactivating a Member clears it.
+- [ ] Bots and webhooks can't have one.
+- [ ] The route has a rate limit and an entry in the tests for S1 and S9.
+- [ ] `pnpm bench:fanout` is not slower: Messages don't carry it.
+
+**Notes**
+
+- `user.updated` is checked for exact fields, so a tab from before the upgrade would ignore profile changes until it is reloaded. Check that it recovers after it reconnects.

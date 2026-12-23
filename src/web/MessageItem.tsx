@@ -179,6 +179,8 @@ export const MessageItem = memo(function MessageItem({
       delete: onDeleteMessage !== undefined,
       react: onAddReaction !== undefined && onRemoveReaction !== undefined && !archived,
       pin: onPinMessage !== undefined && onUnpinMessage !== undefined && !archived,
+      // Only in the menu, which its region builds.
+      createTask: false,
     },
   });
   const canReact = capabilities.canReact;
