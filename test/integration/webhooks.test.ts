@@ -289,6 +289,24 @@ describe("incoming webhooks", () => {
     expect((await bob.client.delete(`/api/messages/${message.id}`)).status).toBe(403);
   });
 
+  it("takes replies, reactions, and pins like any other Message", async () => {
+    const channelId = await channelOf([bob]);
+    const { webhook, address } = await addWebhook(alice, channelId);
+    await post(address);
+    const [{ id } = { id: "" }] = await messages(bob, channelId);
+    const answers = await Promise.all([
+      bob.client.post(`/api/conversations/${channelId}/threads/${id}/replies`, {
+        json: { body: "On it", clientMessageId: crypto.randomUUID(), attachmentIds: [] },
+      }),
+      bob.client.post(`/api/messages/${id}/reactions`, { json: { emoji: "👍" } }),
+      bob.client.post(`/api/conversations/${channelId}/pins`, { json: { messageId: id } }),
+    ]);
+    expect(answers.map(({ status }) => status < 300)).toEqual([true, true, true]);
+    const thread = await alice.client.get(`/api/conversations/${channelId}/threads/${id}`);
+    expect(thread.bodyText).toContain(webhook.id);
+    expect(thread.bodyText).toContain("On it");
+  });
+
   it("tells nobody outside a private Channel that it has webhooks", async () => {
     const channelId = await channelOf([]);
     const { webhook } = await addWebhook(alice, channelId);
@@ -372,7 +390,7 @@ describe("incoming webhooks", () => {
     const channelId = await channelOf([]);
     const create = (json: unknown) =>
       alice.client.post(`/api/channels/${channelId}/webhooks`, { json });
-    for (const json of [{}, { name: " " }, { name: "x".repeat(81) }, { name: "A", text: "b" }]) {
+    for (const json of [{}, { name: " " }, { name: "x".repeat(81) }, { name: "a\u0007" }, { name: "A", text: "b" }]) {
       expect((await create(json)).status, JSON.stringify(json)).toBe(422);
     }
     for (let index = 0; index < 10; index += 1) {
@@ -398,5 +416,8 @@ describe("incoming webhooks", () => {
     expect(statuses.filter((status) => status === 200)).toHaveLength(60);
     expect(statuses.filter((status) => status === 429)).toHaveLength(1);
     expect((await post(other.address)).status).toBe(200);
+    await alice.client.post(`/api/channels/${channelId}/archive`);
+    expect((await post(address)).status).toBe(429);
+    expect((await post(other.address)).status).toBe(409);
   });
 });

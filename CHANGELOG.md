@@ -12,12 +12,15 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 ### Upgrade notes
 
 - **Take and check a backup first. You can't go back by starting the older version.** The database
-  migrates from schema 32 to 35 (Migration 33: columns for `@channel` and `@here`; Migration 34: old
-  names of Channels, and whether they are archived; Migration 35: tables for group DMs). An earlier
+  migrates from schema 32 to 36 (Migration 33: columns for `@channel` and `@here`; Migration 34: old
+  names of Channels, and whether they are archived; Migration 35: tables for group DMs; Migration 36: a
+  table for webhooks). An earlier
   image refuses the migrated data. A rollback restores the snapshot from before the upgrade, without
   anything written since.
 - **Reload Confab in every open tab and app after the upgrade.** One that still runs the old version shows
   "Something went wrong" once its Member is in a group DM. Reloading fixes it; nothing is lost.
+- **If you use a Caddyfile of your own, or a CDN**, keep paths under `/api/hooks/` out of its logs. They hold
+  the secrets of webhooks. The Caddyfile that comes with Confab masks them.
 
 ### Added
 
@@ -51,6 +54,11 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 
 - On a computer, the cursor stays in the message box after you send, in Conversations and Threads, so the
   next Message can be typed at once.
+- **Incoming webhooks.** Any member of a Channel can make a secret address that lets a script or another
+  tool post there, under "Webhooks" in the Channel's "…" menu, or on the Members screen on a phone. What it
+  posts is labeled "Webhook", and any member can delete it. A webhook can't read anything or alert people
+  with `@`, and stops when the Member who made its address leaves the Channel. The address is shown once
+  and works like a password: anyone who has it can post.
 
 ## [0.5.0-beta.1] - 2026-12-22
 

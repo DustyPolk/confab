@@ -59,6 +59,8 @@ export function validateWebhookInput(raw: Record<string, unknown>): WebhookInput
     fields.name = "Enter a name.";
   } else if (length > WEBHOOK_NAME_MAX_LENGTH) {
     fields.name = `Use at most ${WEBHOOK_NAME_MAX_LENGTH} characters.`;
+  } else if (/\p{Cc}/u.test(name)) {
+    fields.name = "The name must not contain control characters.";
   }
   return Object.keys(fields).length > 0 ? { ok: false, fields } : { ok: true, value: name };
 }

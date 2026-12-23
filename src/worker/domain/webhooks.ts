@@ -209,9 +209,8 @@ export function deleteWebhook(
 }
 
 type OpenAddress =
-  | { status: "ok"; webhookId: string; conversationId: string }
-  | { status: "not_found" }
-  | Archived;
+  | { status: "ok" | "archived"; webhookId: string; conversationId: string }
+  | { status: "not_found" };
 
 /** What an address leads to. One that stopped answers like one that never existed. */
 function openAddress(sql: DomainSqlStorage, tokenHash: string): OpenAddress {
@@ -225,14 +224,14 @@ function openAddress(sql: DomainSqlStorage, tokenHash: string): OpenAddress {
     return { status: "not_found" };
   }
   const access = checkConversationPostAccess(sql, row.conversation_id, row.created_by);
-  switch (access.status) {
-    case "allowed":
-      return { status: "ok", webhookId: row.id, conversationId: row.conversation_id };
-    case "archived":
-      return { status: "archived" };
-    default:
-      return { status: "not_found" };
+  if (access.status !== "allowed" && access.status !== "archived") {
+    return { status: "not_found" };
   }
+  return {
+    status: access.status === "allowed" ? "ok" : "archived",
+    webhookId: row.id,
+    conversationId: row.conversation_id,
+  };
 }
 
 export interface AdmitWebhookPostInput {
@@ -254,12 +253,9 @@ export function admitWebhookPost(
   nowMs: number,
 ): AdmitWebhookPostResult {
   const address = openAddress(sql, input.tokenHash);
-  if (address.status === "archived") {
-    return address;
-  }
   const rate = consumeRateLimit(
     sql,
-    address.status === "ok"
+    address.status !== "not_found"
       ? { bucket: webhookPostRateLimitBucket(address.webhookId), ...limits.post }
       : { bucket: webhookUnknownRateLimitBucket(input.clientIp), ...limits.unknown },
     nowMs,
@@ -288,7 +284,7 @@ export function postWebhookMessage(
 ): PostWebhookMessageResult {
   const address = openAddress(sql, input.tokenHash);
   if (address.status !== "ok") {
-    return address;
+    return { status: address.status };
   }
   const inserted = insertMessageInConversation(
     sql,

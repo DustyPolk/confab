@@ -2322,6 +2322,31 @@ Migration 34 adds what they store.
 - `test/unit/channel-rename.test.ts`, `test/unit/channel-names.test.ts`,
   `test/integration/channel-archive.test.ts`, and `test/browser/channel-settings.spec.ts` cover them.
 
+## Incoming webhooks
+
+A webhook lets a tool outside Confab post into one Channel. [ADR-0015](adr/0015-webhook-secret-in-the-address.md)
+says why its secret is in the address. Migration 36 adds the table `webhooks`.
+
+| Method and path | Access | Behavior |
+| --- | --- | --- |
+| `POST /api/hooks/:token` | The address itself | Body `{ "text" }`, other fields are ignored. Posts a Message and returns `200` with the plain text `ok`. |
+| `GET /api/channels/:channelId/webhooks` | Channel member | Returns `{ webhooks }`, oldest first, without addresses. |
+| `POST /api/channels/:channelId/webhooks` | Channel member | Body `{ name }` (1 to 80 characters). Returns `201 { webhook, address }`. At most 10 per Channel (`422 webhook_limit_reached`). |
+| `POST /api/webhooks/:webhookId/address` | Channel member | Ends the old address and returns `{ webhook, address }`. |
+| `DELETE /api/webhooks/:webhookId` | Channel member | Ends the webhook. Its Messages stay, with their name. |
+
+- A webhook is `{ "id", "conversationId", "name", "createdBy", "createdAt", "stopped" }`. `createdBy` is
+  the Member who made its current address. `stopped` is true when they are no longer in the Channel; its
+  address then answers `404`, like one that never existed.
+- The text is Markdown, as in any Message. What is over 10,000 characters is cut. `@` alerts nobody.
+- Limits: 1 MiB per request (`413`), 60 Messages a minute per webhook, and 60 posts a minute per IP address
+  to addresses that lead nowhere (`429` with `Retry-After`). An archived Channel answers
+  `409 channel_archived`.
+- Its Messages have an author ID that starts with `whk_`. They count as unread for everyone, and notify
+  like any other. Any member of the Channel can delete them, and nobody can edit them.
+- The Content-Type isn't checked, so `curl -d` works without a header.
+- `test/integration/webhooks.test.ts` and `test/browser/webhooks.spec.ts` cover them.
+
 ## Channel topics and Conversation Pins (v0.2)
 
 - **Channel topics (`PATCH /api/channels/:channelId/topic`):**

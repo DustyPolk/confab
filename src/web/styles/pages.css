@@ -705,6 +705,10 @@
     padding: 18px;
   }
 
+  .webhooks-body {
+    padding-inline: 18px;
+  }
+
   .profile-split {
     grid-template-columns: minmax(0, 1fr);
     gap: 20px;

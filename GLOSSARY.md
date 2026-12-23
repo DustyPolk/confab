@@ -111,6 +111,10 @@ _Avoid_: Deleted Channel, closed Channel
 A User with access to a Channel; channel membership grants posting and full retained history.
 _Avoid_: Subscriber, follower
 
+**Webhook**:
+A secret address that lets a tool outside Confab post Messages into one Channel, under a name of its own.
+_Avoid_: Bot, integration, app
+
 **DM**:
 A direct, unnamed Conversation between a fixed set of two to nine Users, created when its first Message
 is sent.
