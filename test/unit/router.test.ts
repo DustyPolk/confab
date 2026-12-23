@@ -345,6 +345,32 @@ describe("createRouter — CSRF Origin enforcement", () => {
   });
 });
 
+describe("createRouter — webhook routes", () => {
+  it("skips the Origin check and authentication for them alone, and passes on no identity", async () => {
+    let seen: object | null = null;
+    const refuse = () => {
+      throw new Error("A webhook route must not authenticate.");
+    };
+    const router = createRouter({
+      routes: defineRoutes<ConfigEnv, null, TestAuth>((r) => [
+        r.webhook("POST", "/api/hooks/:token", (context) => {
+          seen = context;
+          return jsonResponse({ token: context.params.token });
+        }),
+        r.public("POST", "/api/thing", () => jsonResponse({})),
+      ]),
+      auth: { authenticateMember: refuse, authenticateAdmin: refuse },
+    });
+    for (const origin of [null, "https://evil.example"]) {
+      const post = (path: string) =>
+        router.handle(makeRequest(path, { method: "POST", origin }), TEST_ENV, null);
+      expect((await post("/api/hooks/abc")).status).toBe(200);
+      expect((await post("/api/thing")).status).toBe(403);
+    }
+    expect(Object.keys(seen!).sort()).toEqual(["ctx", "env", "params", "request"]);
+  });
+});
+
 describe("createRouter — declarative auth gating (public, member, admin)", () => {
   it("gates public, member, and admin routes independently, including mixed-auth methods on one path", async () => {
     const calls: string[] = [];

@@ -44,7 +44,7 @@ const STILL_ALLOWED = [
 ];
 
 const IN_A_CHANNEL =
-  /:(channelId|conversationId|messageId|projectId|taskId|whiteboardId|noteId)\b/;
+  /:(channelId|conversationId|messageId|projectId|taskId|whiteboardId|noteId|webhookId)\b/;
 
 const refusedRoutes = Object.keys(WRITE_ROUTES).filter(
   (route) => IN_A_CHANNEL.test(route) && !STILL_ALLOWED.includes(route),
@@ -136,6 +136,7 @@ describe("an archived Channel", () => {
       taskId: await item(`/api/projects/${projectId}/tasks`, "task", { title: "Task" }),
       whiteboardId: await item(`${base}/whiteboards`, "whiteboard", { name: "Sketch" }),
       noteId: await item(`${base}/notes`, "note", { name: "Notes" }),
+      webhookId: await item(`${base}/webhooks`, "webhook", { name: "Backups" }),
     };
   }
 
@@ -149,6 +150,7 @@ describe("an archived Channel", () => {
       `/api/channels/${ids.channelId}/projects`,
       `/api/channels/${ids.channelId}/whiteboards`,
       `/api/channels/${ids.channelId}/notes`,
+      `/api/channels/${ids.channelId}/webhooks`,
       `/api/projects/${ids.projectId}`,
       `/api/whiteboards/${ids.whiteboardId}`,
       `/api/notes/${ids.noteId}`,

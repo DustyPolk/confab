@@ -19,7 +19,8 @@
 # Request and response headers are stripped from both logs so session cookies,
 # Authorization headers, and future Set-Cookie values never reach the logs.
 # Invite/reset tokens are carried in URL fragments and request bodies, never in
-# query strings, so they do not appear in access-log URIs.
+# query strings, so they do not appear in access-log URIs. The secret in an
+# incoming webhook's address is in the path, so both logs mask it.
 {
 	admin off
 	skip_install_trust
@@ -31,6 +32,7 @@
 			wrap json
 			fields {
 				request>headers delete
+				request>uri regexp (?i)(/hooks/|hook_).+ $1***
 				resp_headers delete
 			}
 		}
@@ -54,6 +56,7 @@
 			wrap json
 			fields {
 				request>headers delete
+				request>uri regexp (?i)(/hooks/|hook_).+ $1***
 				resp_headers delete
 			}
 		}

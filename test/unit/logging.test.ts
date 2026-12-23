@@ -110,6 +110,23 @@ describe("application logging", () => {
       expect(JSON.stringify(events)).not.toContain("SECRET");
     });
 
+    it("masks the secret in a webhook's address, also in a mistyped one", async () => {
+      const events: AppLogEvent[] = [];
+      for (const path of ["/api/hooks/hook_SECRET", "/API/Hooks/SECRET/x", "/apihook_SECRET", "/api/hooks/"]) {
+        await withRequestLogging(
+          new Request(`https://chat.example.com${path}`, { method: "POST" }),
+          async () => new Response("ok"),
+          { timestamp: () => FIXED_TIME, write: (event) => events.push(event) },
+        );
+      }
+      expect(events.map((event) => event.event === "request" && event.path)).toEqual([
+        "/api/hooks/***",
+        "/API/Hooks/***",
+        "/apihook_***",
+        "/api/hooks/",
+      ]);
+    });
+
     it("turns an unhandled error into a safe 500 response and logs only allowlisted error metadata", async () => {
       const events: AppLogEvent[] = [];
 

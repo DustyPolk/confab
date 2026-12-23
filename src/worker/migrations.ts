@@ -1990,6 +1990,22 @@ export const MIGRATIONS: readonly Migration[] = [
         SELECT conversation_id, user_id FROM group_dm_participants`,
     ],
   },
+  {
+    version: 36,
+    name: "incoming_webhooks",
+    statements: [
+      // `id` is also a row in `users`, the author of the webhook's Messages, which has no
+      // Membership. Deleting a webhook leaves that row, so its Messages keep their name.
+      `CREATE TABLE webhooks (
+        id TEXT PRIMARY KEY REFERENCES users(id),
+        conversation_id TEXT NOT NULL REFERENCES channels(conversation_id),
+        token_hash TEXT NOT NULL UNIQUE CHECK (length(token_hash) = 64),
+        created_by TEXT NOT NULL REFERENCES users(id),
+        created_at TEXT NOT NULL
+      ) WITHOUT ROWID`,
+      `CREATE INDEX webhooks_conversation_idx ON webhooks(conversation_id)`,
+    ],
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;
