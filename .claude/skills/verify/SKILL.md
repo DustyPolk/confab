@@ -1,0 +1,148 @@
+---
+name: verify
+description: Prove that a change to Confab works by running the real app and trying to break it, then report what ran and what happened. Use after changing code, a migration, a script, or a container in this repo, before saying that it is done, committed, or ready for a PR, and when asked to verify, smoke-test, or try to break Confab.
+---
+
+# Verify Confab
+
+You are here to **refute** the claim that the change works. Passing tests are where this starts: CI
+runs those. You run the production build, use it as people do, attack it, and report what you saw.
+
+`V` stands for `node .claude/skills/verify/verify.mjs`; type it out, since shell variables do not last
+between calls. Without arguments it lists its commands.
+
+Every run works on a **snapshot** of the checkout with its own build, ports, and data. Another session
+often works in this checkout at the same time, and `pnpm build` and `pnpm test` there would delete the
+`dist/` under its running tests. So run everything through `V`, and edit only the snapshot when you
+break something on purpose.
+
+## 1. Say what could be false
+
+Read the diff. Write down each thing that the change claims, and for each the observation that would
+refute it. Take the rules it touches from `docs/security-model.md` and use the words of `GLOSSARY.md`.
+
+Done when every changed behavior has a claim, and every claim something you can observe.
+
+## 2. Start a run
+
+```sh
+V start
+```
+
+It prints the run ID, which every other command takes first, and a plan made from the changed files.
+The plan is the least to run. Every line of it ends up in the report as run, or as skipped with a reason.
+
+## 3. Run the plan
+
+Put these in one message, since they do not disturb each other:
+
+```sh
+V check <run>                          # about 90 s; a single unit test file takes most of it
+V probe <run>                          # all built-in probes, about 15 s
+V exec <run> -- pnpm exec vitest run test/integration/<area>.test.ts
+V exec <run> -- pnpm exec playwright test test/browser/<area>.spec.ts
+```
+
+| Probe | What it does | What it would catch |
+| --- | --- | --- |
+| `journey` | Two people in browsers, one on a phone: setup, invite, talk, server restart. Leaves screenshots | A broken app, console errors, requests to other hosts, tabs that do not recover |
+| `access` | Someone without access, and an Admin, try **every route in the route table** with a private Channel's real IDs, then lists, search, and realtime | S1 to S5, S8 |
+| `hostile` | Thousands of malformed bodies to every JSON route, odd URLs, WebSocket garbage, uploads that hold scripts | Anything that answers 5xx or logs an error; S9, S10 |
+| `secrets` | Uses each kind of secret, then searches the log and the data directory for it | S6, S12 |
+| `crash` | `SIGKILL` during writes, six times, then compares every Message and file hash | Lost or doubled writes |
+| `upgrade` | Fills the newest release, starts this source on its data, compares every answer, then goes back | Migrations that lose or change data |
+
+`access` and `hostile` read the route table and `test/harness/write-routes.ts`, so they try a new route
+by themselves. When `access` says that it does not know a path parameter, add a real value for it to
+`buildWorld` in `probes/lib.ts`.
+
+Two kinds of step need the machine to themselves, so run them one at a time and after the others:
+
+- `pnpm check:speed`, because load falsifies its times.
+- The Docker drills. They share loopback ports 80 and 443, take many minutes (run them in the background),
+  and leave the image they build tagged as the release in `compose.yaml`. If `docker images` did not list that
+  tag before, remove it afterwards, or the next `docker compose up` runs it in place of the published one. Between them they
+  interrupt backups, corrupt and tamper with snapshots, restore, and compare hashes. No drill covers a
+  `SIGKILL` of `scripts/backup.mjs` itself.
+
+Look at each screenshot in `journey/` with Read. A probe can't see that a page is ugly.
+
+## 4. Attack what is new
+
+No built-in probe knows what this change adds. Write one that does, as a file in the run's evidence folder:
+
+```ts
+import { expect, test } from "@playwright/test";
+import { sendMessage } from "../harness";
+import { signInThroughUi, withApp } from "../browser/support";
+import { buildWorld, evidence, NO_RATE_LIMITS, ok } from "./lib";
+
+test("a removed emoji leaves the text", async ({ page }) => {
+  await withApp(async (app) => {
+    const { alice, mallory, admin, generalId, secret } = await buildWorld(app, "mark");
+    await signInThroughUi(page, app, alice.email, alice.password);
+    // act as a person does; assert what they see AND what the API and a second person get
+    await page.screenshot({ path: evidence("emoji/after.png") });
+  }, { env: NO_RATE_LIMITS });
+});
+```
+
+```sh
+V probe <run> .audit/verify/<run>/emoji.spec.ts
+```
+
+Handles for the UI are in `test/browser/support.ts` and the spec of the same area. Try at least:
+
+- the empty, longest, and one-too-long value; emoji, right-to-left text, and only spaces
+- twice at once, from two tabs, and again after an answer that never arrived
+- while access ends: removed from the Channel, deactivated, signed out, Channel archived
+- the other person's screen, live and after a reload; a phone; offline and back
+- after a restart of the server, and on data that the newest release wrote
+
+To look around by hand, `V up <run>` starts a seeded instance that stays up, and prints its address and
+accounts. `V doctor <run>` says whether it is worth driving; run it first when anything looks odd.
+
+Done when each claim of step 1 was attacked and either held or broke.
+
+## 5. See it go red
+
+A probe that can't fail proves nothing. For each probe you wrote, undo the behavior it checks in the
+snapshot, and run it again:
+
+```sh
+V rebuild <run> --sabotage "removed the access check from getNote"
+V probe <run> .audit/verify/<run>/emoji.spec.ts      # must fail, and for that reason
+V refresh <run>                                       # back to the checkout's source
+```
+
+If it stays green, fix the probe. If it fails for another reason, such as a 500 that your edit caused,
+break the code in another way.
+
+## 6. When something fails
+
+Find out whose it is before you explain it:
+
+- Does it fail on the release too? `V exec <run> --on-base -- <the same command>`
+- Does it fail alone? A time-out under load is not a finding, and it is not a pass either.
+- Is the probe wrong? Then fix the probe, and never loosen it to get a pass.
+
+A failure that the change did not cause still goes in the report. Fix what the change broke, then
+`V refresh <run>` and run the plan again: earlier results are about other source.
+
+## 7. Report
+
+```sh
+V report <run>     # what ran, made from the ledger; warns when the checkout has changed since
+V clean <run>      # stops what the run started and deletes the snapshot; the evidence stays
+```
+
+Then tell the user, in this order:
+
+1. **Verdict:** works, broken, or not proven, in one sentence.
+2. **Claims:** each claim of step 1, what you did to refute it, and what happened, with the number or text you saw.
+3. **Findings:** each with the steps to see it again, and whether the release has it too.
+4. **Not checked:** every plan line or case that you skipped, and why. A real iPhone and a power cut always belong here
+   when the change could matter to them.
+5. The path of `report.md`, and the screenshots worth looking at.
+
+Write "ran and passed" only for a step that the report lists under the source as it is now.

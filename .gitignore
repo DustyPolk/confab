@@ -25,7 +25,8 @@ blob-report/
 
 # Local audit and agent tooling
 .audit/
-.claude/
+.claude/*
+!.claude/skills/
 
 # Load test results (scripts/bench/load)
 scripts/bench/load/results/
