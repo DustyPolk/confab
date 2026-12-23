@@ -78,7 +78,7 @@ are ever sent.
 
 | Method and path | Access | Behavior |
 | --- | --- | --- |
-| `GET /api/opening?at=<address>` | Public | Everything the web app needs to open, in one answer. Always `200` with `setupRequired`, `emailEnabled`, and `opened`. `opened` is `null` without an active session. Otherwise it holds `session` (as `GET /api/auth/me`), `conversations` (as `GET /api/conversations`), `laterIds` (as `GET /api/later/ids`), `mark` for the first WebSocket, `keepsDeviceCopy` (whether this session may keep Messages on the device), and `twoFactor` (as `GET /api/auth/me/two-factor`). When `at` is the address of a Channel or DM (path and query string), `channels` holds `GET /api/channels` (only for a Channel the caller is not in), and `conversation` holds its `id`, newest or `?message=` page of `messages`, `members` (for a DM, `GET /api/members`), `pins`, and the `?thread=` Thread. Each part has the body and the access rules of the route it saves a request to, read in one transaction. `conversation` is `null` for one the caller is not in, exactly as for one that does not exist. Refreshes the rolling session cookie. |
+| `GET /api/opening?at=<address>` | Public | Everything the web app needs to open, in one answer. Always `200` with `setupRequired`, `emailEnabled`, and `opened`. `opened` is `null` without an active session. Otherwise it holds `session` (as `GET /api/auth/me`), `conversations` (as `GET /api/conversations`), `laterIds` (as `GET /api/later/ids`), `customStatuses` (as `GET /api/custom-statuses`), `mark` for the first WebSocket, `keepsDeviceCopy` (whether this session may keep Messages on the device), and `twoFactor` (as `GET /api/auth/me/two-factor`). When `at` is the address of a Channel or DM (path and query string), `channels` holds `GET /api/channels` (only for a Channel the caller is not in), and `conversation` holds its `id`, newest or `?message=` page of `messages`, `members` (for a DM, `GET /api/members`), `pins`, and the `?thread=` Thread. Each part has the body and the access rules of the route it saves a request to, read in one transaction. `conversation` is `null` for one the caller is not in, exactly as for one that does not exist. Refreshes the rolling session cookie. |
 | `GET /api/setup` | Public | Reports `{ "setupRequired": boolean, "emailEnabled": boolean }`; `emailEnabled` is the one fact the sign-in page needs to offer "Forgot password?". Reveals no token, mail setting, or Workspace/user data. |
 | `POST /api/setup` | Public while unconfigured | Requires a same-origin `Origin`; is throttled; accepts `setupToken`, `workspaceName`, `email`, `handle`, `displayName`, `password`; creates the Workspace, Admin, session, and `#general` atomically; returns `201` with the session state and `Set-Cookie`. |
 | `POST /api/auth/login` | Public | Requires a same-origin `Origin`; is throttled; accepts `email`, `password`, an optional `code` (from the authenticator app, or a recovery code), and an optional `keepsDeviceCopy` (`false` when the device must keep nothing; default `true`); verifies the password for an active Membership and starts a fresh session; returns the session state with `Set-Cookie`. Wrong password, unknown email, and deactivated Membership all return the same generic `401 invalid_credentials` with no cookie. With the right password, a Member who uses two-factor sign-in gets `401 two_factor_required` without a `code` and `401 two_factor_wrong_code` for a wrong or used one, also with no cookie. Wrong app codes are throttled per User (`TWO_FACTOR_CODE_RATE_LIMIT_*`, `10 / 3600s`). |
@@ -112,6 +112,8 @@ are ever sent.
 | `DELETE /api/admin/members/:userId/password-resets/:resetId` | Admin | Requires a same-origin `Origin` and shares the per-Admin member-mutation throttle; cancels a pending reset link and returns `{ "member" }`. `404 password_reset_not_found` for an unknown one, `409 password_reset_not_pending` for one that is no longer pending. |
 | `GET /api/auth/me/admin-reset` | Active session | Returns `{ "reset": null }` or the pending reset link an Admin made for the caller: `{ "reset": { "id", "createdBy", "createdAt", "expiresAt" } }`. Never the link itself. |
 | `DELETE /api/auth/me/admin-reset/:resetId` | Active session | Requires a same-origin `Origin` and is throttled per Member (`ADMIN_RESET_CANCEL_RATE_LIMIT_*`, `20 / 900s`); cancels that link. Any other id is `404 password_reset_not_found`. |
+| `GET /api/custom-statuses` | Active session | Everyone's Custom status that counts now: `{ "customStatuses": [{ "userId", "customStatus": { "emoji", "text", "endsAt" } }] }`. See [Custom status](#custom-status). |
+| `PUT /api/auth/me/custom-status`, `DELETE /api/auth/me/custom-status` | Active session | Sets or clears the caller's own. See [Custom status](#custom-status). |
 | `GET /api/channels` | Active session | Lists public Channels including `#general` with `{ "id", "slug", "visibility", "isGeneral", "joined", "topic", "archivedAt", "previousSlugs" }`, ordered `#general` first then slug. Private Channels are never listed. |
 | `POST /api/channels` | Active session | Requires a same-origin `Origin`; accepts `slug` (1–50 lowercase letters, digits, or hyphens, trimmed and lowercased) and `visibility` (`public`/`private`), rejects reserved `general`, duplicates (`409 slug_taken`), and unsupported fields; atomically creates the Channel and the creator's membership and returns `201 { "channel": { … } }`. |
 | `PATCH /api/channels/:channelId/name` | Channel member | Renames a Channel. See [Renaming and archiving](#renaming-and-archiving). |
@@ -2330,6 +2332,29 @@ Governed by [ADR-0007](adr/0007-ephemeral-websocket-presence.md):
   on sign-out and refreshing from `presence.snapshot` on reconnect) and renders a green online dot
   on `UserAvatar` in DM sidebar rows, DM headers, `MemberPicker`, and `ChannelMembersPanel` — never
   on deactivated Users.
+
+## Custom status
+
+What a Member says they are up to: one emoji, one line of plain text, or both. Every Member sees it. It is separate from
+Presence, and holds back no alerts. Migration 44 adds `custom_statuses`, with at most one row for each Member.
+
+- **Setting it (`PUT /api/auth/me/custom-status`, body `{ "emoji"?, "text"?, "endsAt"? }`):** the emoji follows the rule
+  of Reactions. The text has at most 80 characters after trimming, and no control characters or line breaks. `endsAt` is
+  a UTC instant in the future, at most a year ahead, or `null` for no end. Returns `200 { "customStatus" }`, and
+  `422 validation_failed` for anything else. Only the caller's own can be changed, and no route names another Member.
+- **Clearing it (`DELETE /api/auth/me/custom-status`):** `200 { "customStatus": null }`, also when there was none.
+- **Rate limit:** both share `PROFILE_UPDATE_RATE_LIMIT_*` with the Display name.
+- **Its end:** nothing runs at that moment. The server leaves an ended one out of every answer and event, and deletes it
+  when anybody sets one. The web app takes it off the screen by itself, and looks again when the tab comes back.
+- **Who can't have one:** bots and webhooks. Deactivating a Member clears it, and reactivating doesn't bring it back.
+  Triggers enforce both.
+- **Reaching the app:** all of them come in `GET /api/opening`, so opening Confab takes no extra request, and again from
+  `GET /api/custom-statuses` after a reconnect. A change reaches every open tab in `user.updated`, whose `user` has a
+  `customStatus` only when there is one. A name or Avatar change carries it too. Messages and Conversation lists don't.
+- **Web app:** the emoji stands beside the name in the sidebar's DMs, on Messages and Replies, and in lists of people; 💬
+  stands in for a missing one. Screen readers hear "Custom status: …", apart from "online". The text is a tooltip on the
+  emoji, and can be read without pointing in a DM's header, a Channel's or group's list of people, and the Members page.
+  It is plain text: Markdown, links, and `@` do nothing.
 
 ## Renaming and archiving
 

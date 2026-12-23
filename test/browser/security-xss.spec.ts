@@ -42,6 +42,9 @@ const MARKDOWN_LINK_PAYLOADS = [
   `<javascript:window.__xss='auto'>`,
 ];
 
+/** At most 80 characters: markup, a Markdown link, and a Mention. */
+const HOSTILE_STATUS = `<img src=x onerror="__xss='s'">[a](javascript:__xss='t') @xss-admin`;
+
 async function installTripwires(page: Page): Promise<void> {
   await page.addInitScript(() => {
     const w = window as unknown as { __cspViolations: string[] };
@@ -187,6 +190,8 @@ async function seedHostileWorkspace(app: RunningApp) {
   await sendDirectMessage(member.client, session.user.id, {
     body: HTML_PAYLOADS.join("\n"),
   });
+  const status = await member.client.put("/api/auth/me/custom-status", { json: { text: HOSTILE_STATUS } });
+  expect(status.status).toBe(200);
   await uploadAvatar(member.client, { bytes: decompressionBombPng(), contentType: "image/png" });
 
   return {
@@ -238,7 +243,16 @@ test.describe("browser-facing XSS and upload rendering", () => {
 
       await page.goto(`${app.baseUrl}/admin/members`);
       await expect(page.getByRole("main")).toContainText(`"><img src=x onerror=`);
+      await expect(page.getByTestId("custom-status-text")).toHaveText(HOSTILE_STATUS);
+      await expect(page.getByTestId("custom-status-text").locator("*")).toHaveCount(0);
       await expectNoInjection(page, "admin members");
+
+      const conversations = await (await page.request.get(`${app.baseUrl}/api/conversations`)).json();
+      const dm = conversations.conversations.find(({ kind }: { kind: string }) => kind === "dm");
+      await page.goto(`${app.baseUrl}/dm/${dm.id}`);
+      await expect(page.getByTestId("custom-status-text")).toHaveText(HOSTILE_STATUS);
+      await expect(page.getByTestId("custom-status-text").locator("*")).toHaveCount(0);
+      await expectNoInjection(page, "Custom status in a DM");
 
       // The page survived a 40000x40000 PNG Attachment and Avatar (1.6 gigapixels).
       expect(crashed).toBe(false);

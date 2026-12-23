@@ -10,10 +10,13 @@ export interface EmojiPickerProps {
   /** Closes the picker (Escape); the caller restores focus to the add button. */
   onClose: () => void;
   disabled?: boolean;
+  /** What the picker is for, when not for Reactions. */
+  label?: string;
+  optionLabel?: (emoji: string) => string;
 }
 
 /**
- * Built-in Unicode emoji picker for Reactions.
+ * Built-in Unicode emoji picker for Reactions, and for the Custom status.
  *
  * Scope: a fixed, bundled grid of common Unicode emoji (`REACTION_PICKER_EMOJIS`,
  * including multi-codepoint sequences such as ❤️) plus a labelled free-entry
@@ -29,6 +32,8 @@ export function EmojiPicker({
   onSelect,
   onClose,
   disabled = false,
+  label: pickerLabel = "Choose a reaction emoji",
+  optionLabel,
 }: EmojiPickerProps): React.JSX.Element {
   const firstButtonRef = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -65,7 +70,7 @@ export function EmojiPicker({
     <div
       className="reaction-picker"
       role="dialog"
-      aria-label="Choose a reaction emoji"
+      aria-label={pickerLabel}
       data-testid="reaction-picker"
       onKeyDown={(event) => {
         if (event.key === "Escape") {
@@ -129,7 +134,9 @@ export function EmojiPicker({
       <div className="reaction-picker-grid" role="group" aria-label="Emoji">
         {REACTION_PICKER_EMOJIS.map((emoji, index) => {
           const isSelected = selected.has(emoji);
-          const label = isSelected ? `Remove your ${emoji} reaction` : `React with ${emoji}`;
+          const label =
+            optionLabel?.(emoji) ??
+            (isSelected ? `Remove your ${emoji} reaction` : `React with ${emoji}`);
           return (
             <button
               key={emoji}

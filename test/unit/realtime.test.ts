@@ -379,7 +379,7 @@ describe("realtime event builders", () => {
       role: "admin",
       status: "active",
     };
-    const event = buildUserUpdatedEvent(publicUserWithExtras);
+    const event = buildUserUpdatedEvent(publicUserWithExtras, null);
     expect(event).toEqual({
       type: "user.updated",
       payload: {
@@ -438,7 +438,7 @@ describe("parseRealtimeEvent", () => {
     const summaryEvent = buildConversationUpdatedEvent(sampleChannelSummary());
     const removedEvent = buildConversationRemovedEvent("cnv_chan");
     const revokedEvent = buildSessionRevokedEvent("session_revoked");
-    const userUpdatedEvent = buildUserUpdatedEvent(REACTOR_ADA);
+    const userUpdatedEvent = buildUserUpdatedEvent(REACTOR_ADA, null);
     const presenceSnapshotEvent = buildPresenceSnapshotEvent(["usr_ada", "usr_bob"]);
     const presenceOnlineEvent = buildPresenceUpdatedEvent("usr_ada", "online");
     const presenceOfflineEvent = buildPresenceUpdatedEvent("usr_bob", "offline");
@@ -1196,10 +1196,10 @@ describe("user.updated events", () => {
       ...REACTOR_ADA,
       displayName: "Ada Byron",
       avatar: { initials: "AB", color: "#0369a1", imageUrl: "/api/avatars/avt_123" },
-    });
+    }, null);
     expect(parseRealtimeEvent(JSON.parse(JSON.stringify(withImage)))).toEqual(withImage);
 
-    const withInitials = buildUserUpdatedEvent(REACTOR_ADA);
+    const withInitials = buildUserUpdatedEvent(REACTOR_ADA, null);
     expect(parseRealtimeEvent(JSON.parse(JSON.stringify(withInitials)))).toEqual(withInitials);
 
     const invalidPayloads: unknown[] = [

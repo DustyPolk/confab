@@ -73,6 +73,7 @@ import {
   revokeSessionById as revokeSessionRecord,
   updateDisplayName as updateDisplayNameInTransaction,
   type AuthenticatedSession,
+  type SessionIdentity,
   type SessionOwner,
   type BeginSignInInput,
   type BeginSignInResult,
@@ -373,7 +374,15 @@ import {
   type ThrottleBackupStatusInput,
 } from "./domain/backup-status";
 import type { BackupStatusPost } from "../shared/backup-status";
-import type { AdminResetNotice, Reminder } from "../shared/api";
+import type { AdminResetNotice, CustomStatus, Reminder } from "../shared/api";
+import {
+  clearCustomStatus as clearCustomStatusInTransaction,
+  listCustomStatuses as listCustomStatusesInTransaction,
+  setCustomStatus as setCustomStatusInTransaction,
+  type ClearCustomStatusResult,
+  type ListCustomStatusesResult,
+  type SetCustomStatusResult,
+} from "./domain/custom-status";
 import type { TwoFactorState } from "../shared/two-factor";
 import {
   beginPasswordResetAccept as beginPasswordResetAcceptInTransaction,
@@ -637,6 +646,14 @@ function laterEffects(
         ...PRUNE_RATE_LIMIT_BUCKETS,
       }
     : PRUNE_RATE_LIMIT_BUCKETS;
+}
+
+/** Tells every tab in the Workspace what a Member looks like now, Custom status included. */
+function userUpdatedEffects({ user }: SessionIdentity): WorkspacePostCommitEffects {
+  return {
+    publishRealtime: [{ kind: "user.updated", user: toUserDirectoryIdentity(user) }],
+    ...PRUNE_RATE_LIMIT_BUCKETS,
+  };
 }
 
 /** Post-commit effects of one Member joining, leaving, being added to, or removed from a Channel. */
@@ -1578,6 +1595,42 @@ export class Workspace extends DurableObject<Env> {
               maintenance: "ensure_alarm",
             }
           : undefined,
+    );
+  }
+
+  /** Everyone's Custom status, for the marks beside names. */
+  async listCustomStatuses(actingUserId: string): Promise<ListCustomStatusesResult> {
+    return this.runner.run((sql, nowMs) =>
+      listCustomStatusesInTransaction(sql, actingUserId, nowMs),
+    );
+  }
+
+  /** Sets the acting Member's own Custom status, and tells every tab in the Workspace. */
+  async setCustomStatus(input: {
+    userId: string;
+    customStatus: CustomStatus;
+  }): Promise<SetCustomStatusResult | RateLimited> {
+    return this.runner.run(
+      (sql, nowMs) =>
+        this.limited(sql, "profileUpdate", input.userId, nowMs, () =>
+          setCustomStatusInTransaction(sql, input, nowMs),
+        ),
+      (result) =>
+        result.status === "ok" ? userUpdatedEffects(result.identity) : PRUNE_RATE_LIMIT_BUCKETS,
+    );
+  }
+
+  /** Clears the acting Member's own Custom status, and tells every tab in the Workspace. */
+  async clearCustomStatus(userId: string): Promise<ClearCustomStatusResult | RateLimited> {
+    return this.runner.run(
+      (sql, nowMs) =>
+        this.limited(sql, "profileUpdate", userId, nowMs, () =>
+          clearCustomStatusInTransaction(sql, userId, nowMs),
+        ),
+      (result) =>
+        result.status === "ok" && result.changed
+          ? userUpdatedEffects(result.identity)
+          : PRUNE_RATE_LIMIT_BUCKETS,
     );
   }
 
@@ -3113,6 +3166,19 @@ export class Workspace extends DurableObject<Env> {
                   userId,
                   reset: null,
                 })),
+                ...(result.clearedCustomStatus
+                  ? [
+                      {
+                        kind: "user.updated" as const,
+                        user: {
+                          id: result.member.id,
+                          handle: result.member.handle,
+                          displayName: result.member.displayName,
+                          avatar: result.member.avatar,
+                        },
+                      },
+                    ]
+                  : []),
               ]
             : undefined,
         maintenance: "ensure_alarm",

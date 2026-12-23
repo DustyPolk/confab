@@ -42,6 +42,11 @@ _Avoid_: Profile picture, photo, thumbnail
 Whether an active Member currently has a live session connected to the Workspace (`online` or `offline`).
 _Avoid_: Status, availability, activity state
 
+**Custom status**:
+What a Member says they are up to: an emoji, a short text, or both, shown to every Member until it ends or they clear
+it. It says nothing about Presence.
+_Avoid_: Status (alone), away message, mood
+
 **Invite**:
 A single-use, expiring link bound to an email that lets the invitee create a User and active Membership.
 _Avoid_: Invitation, signup link

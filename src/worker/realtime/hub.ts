@@ -67,6 +67,7 @@ import {
 import { authenticateRealtimeUpgrade } from "../domain/auth";
 import { checkConversationAccess } from "../domain/conversation-access";
 import { buildConversationSummaryForUser } from "../domain/conversations";
+import { readCustomStatus } from "../domain/custom-status";
 import { readMessageViews } from "../domain/messages";
 import { readConversationReadStates, readThreadReadStates } from "../domain/read-state";
 import type { DomainSqlStorage } from "../domain/sql-storage";
@@ -1082,8 +1083,8 @@ export function publishReadStateUpdated(
 }
 
 /**
- * Publishes one email-free `user.updated` event to every active Workspace
- * WebSocket connection (including all tabs of the acting User and all active
+ * Publishes one email-free `user.updated` event, with the Custom status that
+ * counts now, to every active Workspace WebSocket connection (including all tabs of the acting User and all active
  * teammates). `deliverToAudience` re-validates each socket's active session and
  * Membership inside one snapshot transaction so deactivated Users and revoked
  * sessions never receive the event.
@@ -1092,8 +1093,11 @@ export function publishUserUpdated(
   state: DurableObjectState,
   user: MemberDirectoryEntry,
 ): void {
-  const payload = JSON.stringify(buildUserUpdatedEvent(user));
-  deliverToAudience(state, { kind: "workspace" }, () => () => [payload]);
+  deliverToAudience(state, { kind: "workspace" }, ({ sql }) => {
+    const customStatus = readCustomStatus(sql, user.id, Date.now());
+    const payload = JSON.stringify(buildUserUpdatedEvent(user, customStatus));
+    return () => [payload];
+  });
 }
 
 /**

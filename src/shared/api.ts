@@ -819,6 +819,8 @@ export interface OpenedConfab {
   conversations: ConversationListResponse;
   /** For the marks on Messages and the Message menu. */
   laterIds: LaterIdsResponse;
+  /** For the emoji beside names. */
+  customStatuses: CustomStatusListResponse;
   /** Only for the address of a Channel that the Member is not in, which has to be looked up. */
   channels: ChannelDirectoryResponse | null;
   /** The addressed Conversation; null when there is none that the Member is in. */
@@ -990,6 +992,25 @@ export interface MemberDirectoryEntry {
   avatar: Avatar;
   /** What a bot reads. Only in a Channel's list of members, and only for bots. */
   botReads?: BotReads;
+}
+
+/** What a Member says they are up to. It has an emoji, a text, or both (`shared/custom-status.ts`). */
+export interface CustomStatus {
+  emoji: string | null;
+  /** One line of plain text; empty without one. */
+  text: string;
+  /** When it ends by itself; null for never. */
+  endsAt: string | null;
+}
+
+/** Response of GET /api/custom-statuses: everyone's in the Workspace, without the ended ones. */
+export interface CustomStatusListResponse {
+  customStatuses: Array<{ userId: string; customStatus: CustomStatus }>;
+}
+
+/** Response of PUT and DELETE /api/auth/me/custom-status. */
+export interface CustomStatusResponse {
+  customStatus: CustomStatus | null;
 }
 
 /** Response of GET /api/members: active Members only, never emails. */

@@ -61,7 +61,7 @@ describe("createUserIdentityStore", () => {
         handle: "bob",
         displayName: "Bob Maker",
         avatar: bobAvatar,
-      }),
+      }, null),
     );
 
     expect(notifications).toBe(1);
@@ -103,7 +103,7 @@ describe("createUserIdentityStore", () => {
         handle: "bob",
         displayName: "Bob Maker",
         avatar: { ...bobAvatar },
-      }),
+      }, null),
     );
     expect(notifications).toBe(1);
     expect(store.getSnapshot()).toBe(afterUpdate);
@@ -116,7 +116,7 @@ describe("createUserIdentityStore", () => {
         handle: "bob",
         displayName: "Bob Maker",
         avatar: revertedAvatar,
-      }),
+      }, null),
     );
     expect(notifications).toBe(2);
     expect(store.getSnapshot().resolveUser(alreadyFresh).avatar).toEqual(revertedAvatar);
@@ -152,7 +152,7 @@ describe("createUserIdentityStore", () => {
       buildUserUpdatedEvent({
         ...BOB_INITIAL,
         displayName: "Bob Remote",
-      }),
+      }, null),
     );
     expect(selfUpdates).toEqual([]);
 
@@ -163,7 +163,7 @@ describe("createUserIdentityStore", () => {
       displayName: "Ada Countess",
       avatar: { initials: "AC", color: "#0369a1", imageUrl: "/api/avatars/avt_ada2" },
     };
-    realtime.emit(buildUserUpdatedEvent(adaFromTab2));
+    realtime.emit(buildUserUpdatedEvent(adaFromTab2, null));
     expect(selfUpdates).toEqual([adaFromTab2]);
     expect(store.getSnapshot().resolveUser(ADA_INITIAL).displayName).toBe("Ada Countess");
     expect(store.getSnapshot().resolveUser(ADA_INITIAL).avatar).toEqual(adaFromTab2.avatar);
@@ -201,7 +201,7 @@ describe("createUserIdentityStore", () => {
         ...BOB_INITIAL,
         displayName: "Bob Pre-Offline",
         avatar: { initials: "BP", color: "#0f766e", imageUrl: "/api/avatars/avt_old" },
-      }),
+      }, null),
     );
     expect(store.getSnapshot().resolveUser(BOB_INITIAL).displayName).toBe("Bob Pre-Offline");
 
@@ -226,7 +226,7 @@ describe("createUserIdentityStore", () => {
       buildUserUpdatedEvent({
         ...bobAuthoritative,
         displayName: "Bob Post-Reconnect",
-      }),
+      }, null),
     );
     expect(store.getSnapshot().resolveUser(bobAuthoritative).displayName).toBe("Bob Post-Reconnect");
 
@@ -254,7 +254,7 @@ describe("createUserIdentityStore", () => {
         ...BOB_INITIAL,
         displayName: "Bob Stale Pre-Disconnect",
         avatar: { initials: "BS", color: "#0f766e", imageUrl: "/api/avatars/avt_bob_stale" },
-      }),
+      }, null),
     );
 
     // WebSocket disconnects and reconnects; session re-sync receives the identical session object.
@@ -300,7 +300,7 @@ describe("createUserIdentityStore", () => {
       buildUserUpdatedEvent({
         ...BOB_INITIAL,
         displayName: "Ignored After Dispose",
-      }),
+      }, null),
     );
     expect(store.getSnapshot().resolveUser(BOB_INITIAL).displayName).toBe("Bob Builder");
   });

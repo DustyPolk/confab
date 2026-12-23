@@ -21,6 +21,7 @@ import {
   fetchSession,
   updateMember,
 } from "./api";
+import { CustomStatusMark, CustomStatusText } from "./custom-status";
 import { useAppMenuActions } from "./context-menu/app-actions";
 import { copyToClipboard } from "./context-menu/menu-clipboard";
 import { buildMemberMenu } from "./context-menu/menus/member";
@@ -640,6 +641,7 @@ export function AdminMembersPage({
                     <div className="member-card-identity">
                       <div className="member-card-head">
                         <p className="member-card-name">{resolved.displayName}</p>
+                        <CustomStatusMark userId={resolved.id} />
                         <span className="member-card-handle">@{member.handle}</span>
                         <span className="role-badge">
                           {member.role === "admin" ? "Admin" : "Member"}
@@ -653,6 +655,7 @@ export function AdminMembersPage({
                         </span>
                         {isSelf ? <span className="member-you">You</span> : null}
                       </div>
+                      <CustomStatusText userId={resolved.id} className="member-card-meta" />
                       <p className="member-card-email">{member.email}</p>
                       <p className="member-card-meta">
                         Joined {formatTimestamp(member.joinedAt)} · Updated{" "}

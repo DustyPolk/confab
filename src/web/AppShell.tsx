@@ -78,6 +78,13 @@ import {
   ThreadsPage,
 } from "./later-screens";
 import {
+  CustomStatusMark,
+  CustomStatusProvider,
+  CustomStatusText,
+  useCustomStatusSource,
+} from "./custom-status";
+import { CustomStatusDialog, CustomStatusMenuItems } from "./CustomStatusDialog";
+import {
   LaterDueBadge,
   LaterListProvider,
   LaterNoticeRegion,
@@ -401,6 +408,32 @@ export function AppShell({
     onSignedOut,
     () => notifiesRef.current(),
   );
+
+  const {
+    source: customStatuses,
+    setOwn: setOwnStatus,
+    clearOwn: clearOwnStatus,
+  } = useCustomStatusSource(opened, user.id, onSignedOut);
+  const [statusDialogOpen, setStatusDialogOpen] = useState(false);
+  const closeStatusDialog = useCallback((): void => setStatusDialogOpen(false), []);
+  async function clearStatus(): Promise<void> {
+    try {
+      await clearOwnStatus();
+      laterList.announce({ text: "Status cleared.", failed: false });
+    } catch (caught) {
+      if (caught instanceof ApiRequestError && caught.status === 401) {
+        onSignedOut();
+        return;
+      }
+      laterList.announce({
+        text:
+          caught instanceof ApiRequestError
+            ? caught.message
+            : "Could not clear your status. Please try again.",
+        failed: true,
+      });
+    }
+  }
 
   const refreshConversations = useCallback(
     (): Promise<ConversationSummary[] | null> => {
@@ -1485,6 +1518,9 @@ export function AppShell({
                                 <span className="channel-link-label">
                                   {directMessageName(entry.people)}
                                 </span>
+                                {entry.people.length === 1 ? (
+                                  <CustomStatusMark userId={entry.people[0]!.id} />
+                                ) : null}
                                 {isMuted ? (
                                   <span
                                     className="sidebar-muted-icon"
@@ -1608,6 +1644,7 @@ export function AppShell({
               >
                 <UserAvatar avatar={user.avatar} size="sm" testId="avatar-initials" />
                 <span className="slack-account-trigger-name">{user.displayName}</span>
+                <CustomStatusMark userId={user.id} />
               </button>
 
               <button
@@ -1784,8 +1821,25 @@ export function AppShell({
                 <span className="role-badge">{roleLabel}</span>
               </div>
               <span className="slack-account-handle">@{user.handle}</span>
+              <span className="slack-account-status">
+                <CustomStatusMark userId={user.id} />
+                <CustomStatusText userId={user.id} className="slack-account-handle" />
+              </span>
             </div>
           </div>
+
+          <CustomStatusMenuItems
+            userId={user.id}
+            disabled={!serverReached}
+            onSet={() => {
+              setAccountMenuOpen(false);
+              setStatusDialogOpen(true);
+            }}
+            onClear={() => {
+              setAccountMenuOpen(false);
+              void clearStatus();
+            }}
+          />
 
           <div className="slack-account-divider" />
 
@@ -1906,6 +1960,15 @@ export function AppShell({
         />
       ) : null}
 
+      {statusDialogOpen ? (
+        <CustomStatusDialog
+          userId={user.id}
+          onSave={setOwnStatus}
+          onClose={closeStatusDialog}
+          onSignedOut={onSignedOut}
+        />
+      ) : null}
+
       {profileTab !== null ? (
         <ProfileDialog
           initialTab={profileTab}
@@ -1924,7 +1987,9 @@ export function AppShell({
     <OpenedConversationsProvider value={openedConversations}>
       <DraftsProvider value={drafts}>
         <AppMenuActionsProvider value={menuActions}>
-          <LaterListProvider value={laterList}>{shell}</LaterListProvider>
+          <LaterListProvider value={laterList}>
+            <CustomStatusProvider value={customStatuses}>{shell}</CustomStatusProvider>
+          </LaterListProvider>
         </AppMenuActionsProvider>
       </DraftsProvider>
     </OpenedConversationsProvider>

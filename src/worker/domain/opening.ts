@@ -13,6 +13,7 @@ import type { SessionDevice } from "../auth/device";
 import { authenticateSession, type AuthenticatedSession } from "./auth";
 import { listChannelMembers, listPublicChannels } from "./channels";
 import { listConversations } from "./conversations";
+import { listCustomStatuses } from "./custom-status";
 import { listLaterIds } from "./later-list";
 import { listDirectoryMembers } from "./members";
 import { listMessages } from "./messages";
@@ -90,7 +91,8 @@ export function openConfab(
   const actingUserId = session.identity.user.id;
   const listed = listConversations(sql, { actingUserId });
   const later = listLaterIds(sql, actingUserId);
-  if (listed.status !== "ok" || later.status !== "ok") {
+  const statuses = listCustomStatuses(sql, actingUserId, nowMs);
+  if (listed.status !== "ok" || later.status !== "ok" || statuses.status !== "ok") {
     return null;
   }
   const { conversations } = listed;
@@ -100,6 +102,7 @@ export function openConfab(
     twoFactor: readTwoFactorState(sql, { userId: actingUserId, sessionId: session.sessionId }, nowMs),
     conversations: { conversations },
     laterIds: { messageIds: later.messageIds, reminders: later.reminders },
+    customStatuses: { customStatuses: statuses.customStatuses },
     channels: null,
     conversation: null,
   };
