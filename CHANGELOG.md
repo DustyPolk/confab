@@ -9,6 +9,8 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 
 ## [Unreleased]
 
+## [0.8.0-beta.1] - 2026-12-23
+
 ### Upgrade notes
 
 - **Take and check a backup first. You can't go back by starting the older version.** The database
@@ -35,7 +37,6 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   three hours, tomorrow or next Monday at 9:00, or at a time you choose, up to a year ahead. The alert comes in the
   open app, and as a desktop or push notification if the device has those on, also from a muted Conversation. The
   sidebar counts the Reminders that are due until you deal with them.
-
 - **Threads view.** "Threads" in the sidebar lists every Thread you started, replied in, or were mentioned in,
   the newest Reply first. A badge counts the ones with unread Replies, except in muted Conversations, and you can show
   only those. Opening one takes you to the first Reply you haven't read.
@@ -54,9 +55,10 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   also when someone mentions you. Messages wait as unread, and nothing is sent later. Your Reminders still arrive. A small
   bell by your name shows you that notifications are off, and you can turn them on again at any time. Nobody else sees it.
 - **Custom emoji.** Any Member can add a picture with a name, such as `:party_parrot:`, and everyone in the Workspace can
-  react with it or write it in a Message. Type `:` and two letters for suggestions. The emoji picker shows them and finds them by name. "Custom emoji" in your own menu lists them all, with who added
-  each. Choose, drop, or paste a PNG, JPEG, WebP, or GIF. Whoever added one, or an Admin, can remove it, and its name shows
-  in place of the picture. Moving ones stand still if your device asks for less motion. Bots can use them too.
+  react with it or write it in a Message. Type `:` and two letters for suggestions. The emoji picker shows them and finds
+  them by name. "Custom emoji" in your own menu lists them all, with who added each. Choose,
+  drop, or paste a PNG, JPEG, WebP, or GIF. Whoever added one, or an Admin, can remove it, and its name shows in place
+  of the picture. Moving ones stand still if your device asks for less motion. Bots can use them too.
 - **A Message of one to three emoji and nothing else** shows them larger.
 
 ### Changed
