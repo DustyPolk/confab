@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import type { AuthSessionResponse } from "../shared/api";
 import {
@@ -45,7 +45,8 @@ export function TwoFactorSettings({
   const headingRef = useRef<HTMLHeadingElement>(null);
 
   const showsCodes = step.kind === "codes";
-  useEffect(() => {
+  // Before the screen shows it, so that no key press falls in between.
+  useLayoutEffect(() => {
     onHoldOpen(showsCodes);
     return () => onHoldOpen(false);
   }, [showsCodes, onHoldOpen]);

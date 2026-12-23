@@ -1,5 +1,5 @@
 /** "Bots": the profile dialog's tab for the Member's own bots. */
-import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import {
   MAX_BOTS_PER_MEMBER,
@@ -54,7 +54,8 @@ export function BotsPanel({ onSignedOut, onHoldOpen }: BotsPanelProps): React.JS
 
   // Closing while a key is on its way would lose it too.
   const holds = busy || created !== null;
-  useEffect(() => {
+  // Before the screen shows it, so that no key press falls in between.
+  useLayoutEffect(() => {
     onHoldOpen(holds);
     return () => onHoldOpen(false);
   }, [holds, onHoldOpen]);
