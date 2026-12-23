@@ -166,7 +166,7 @@ function setup(options: {
         calls.push("remove");
         return { subscribed: false };
       },
-      sendTest: async () => ({ status: "sent" }),
+      sendTest: async () => ({ status: "sent", alertsOff: false }),
     },
   });
   return { store, calls, saved, owner: () => owner };

@@ -133,6 +133,50 @@ describe("push notifications", () => {
     expect(dan.device.received).toHaveLength(0);
   }, 60_000);
 
+  it("holds back everything for a Member whose alerts are off, and only for them", async () => {
+    const [ivy, jon] = [await member("ivy"), await member("jon")];
+    const room = await createChannel(admin, { slug: "quiet-room", visibility: "public" });
+    for (const { client } of [ivy, jon]) {
+      expect((await client.post(`/api/channels/${room.channel.id}/join`)).status).toBe(200);
+    }
+    // Quiet hours that last all day but one minute, twelve hours from now.
+    const noon = new Date(Date.now() + 12 * 3_600_000);
+    const time = (ms: number) => new Date(noon.getTime() + ms).toISOString().slice(11, 16);
+    const quietHours = {
+      start: time(60_000),
+      end: time(0),
+      days: [0, 1, 2, 3, 4, 5, 6],
+      timeZone: "UTC",
+    };
+    expect((await ivy.client.put("/api/auth/me/quiet-hours", { json: quietHours })).status).toBe(200);
+
+    await sendMessage(admin, room.channel.id, { body: "@ivy @jon ready?" });
+    await sendMessage(admin, room.channel.id, { body: "@channel all of you" });
+    await sendDirectMessage(admin, ivy.userId, { body: "psst" });
+    await received(jon.device, 2);
+    await quiet();
+    expect(ivy.device.received).toHaveLength(0);
+
+    // A test still arrives, and says why nothing else does.
+    const test = async () => (await ivy.client.post("/api/push/test")).json<PushTestResponse>();
+    expect(await test()).toEqual({ status: "sent", alertsOff: true });
+    expect(ivy.device.received).toHaveLength(1);
+
+    // Turning alerts on sends nothing that was held back.
+    expect((await ivy.client.delete("/api/auth/me/pause")).status).toBe(200);
+    expect(await test()).toEqual({ status: "sent", alertsOff: false });
+    await sendDirectMessage(admin, ivy.userId, { body: "now?" });
+    await received(ivy.device, 3);
+
+    // It counts when the push goes out, not when the Message was sent.
+    await sendDirectMessage(admin, ivy.userId, { body: "too late" });
+    const until = new Date(Date.now() + 3_600_000).toISOString();
+    expect((await ivy.client.put("/api/auth/me/pause", { json: { until } })).status).toBe(200);
+    await quiet();
+    expect(ivy.device.received).toHaveLength(3);
+    expect(ivy.device.received[2]).toMatchObject({ body: "now?" });
+  }, 60_000);
+
   it("stops when the session ends and survives a password change", async () => {
     const [fay, gus] = [await member("fay"), await member("gus")];
     expect((await fay.client.post("/api/auth/logout")).status).toBe(200);

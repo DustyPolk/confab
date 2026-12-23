@@ -22,6 +22,8 @@ export interface PushSubscriptionResponse {
 /** Response of POST /api/push/test. `gone` means the push service dropped the device. */
 export interface PushTestResponse {
   status: "sent" | "failed" | "gone";
+  /** Whether Quiet hours or a Pause hold other alerts back right now. */
+  alertsOff: boolean;
 }
 
 /** The JSON a push message carries to `src/web/public/sw.js`. */

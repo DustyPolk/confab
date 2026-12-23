@@ -821,6 +821,8 @@ export interface OpenedConfab {
   laterIds: LaterIdsResponse;
   /** For the emoji beside names. */
   customStatuses: CustomStatusListResponse;
+  /** The signed-in Member's own Quiet hours and Pause. */
+  alertSettings: AlertSettingsResponse;
   /** Only for the address of a Channel that the Member is not in, which has to be looked up. */
   channels: ChannelDirectoryResponse | null;
   /** The addressed Conversation; null when there is none that the Member is in. */

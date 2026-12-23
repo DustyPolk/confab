@@ -131,6 +131,6 @@ export async function handlePushTest({ env, auth, workspace }: ApiAuthContext): 
       status = report.sent === 1 ? "sent" : "failed";
     }
   }
-  const body: PushTestResponse = { status };
+  const body: PushTestResponse = { status, alertsOff: plan.status === "ok" && plan.alertsOff };
   return jsonResponse(body);
 }

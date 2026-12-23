@@ -19,6 +19,7 @@ import {
 import type { PushPayload, PushSubscriptionInput } from "../../shared/push";
 import type { VapidKeys } from "../push/crypto";
 import type { PushTarget } from "../push/send";
+import { listAlertsOff } from "./alert-settings";
 import { readConversationMembers } from "./conversation-access";
 import { listMarkedUnreadAfter } from "./mark-unread";
 import { readMentionedUserIds } from "./mentions";
@@ -170,7 +171,7 @@ export function readUserPushTargets(
  * author, nothing from a muted Conversation, everything at `all`, and at
  * `mentions` only a Mention (by Handle or of the whole Channel) or a Reply in a Thread the Member takes
  * part in. A Member who has already read the Message is left alone, also when they marked it
- * unread again.
+ * unread again. Quiet hours and a Pause hold everything back, Mentions too.
  *
  * It runs some seconds after the send and reads current state, so a Message
  * deleted meanwhile, a lost Channel membership, or an ended session sends nothing.
@@ -226,16 +227,18 @@ export function planMessagePush(
       : readThreadReadStates(sql, conversationId, rootMessageId, userIds);
 
   const markedUnread = listMarkedUnreadAfter(sql, message);
-  const targets = userIds
-    .filter((userId) => {
-      const thread = threadStates?.get(userId);
-      const level = levels.get(userId) ?? defaultNotificationPreference(conversation.kind);
-      const wanted =
-        level === "all" ||
-        (level === "mentions" && (mentioned.has(userId) || thread?.participant === true));
-      const readSequence = thread?.readSequence ?? readStates.get(userId)?.readSequence ?? 0;
-      return wanted && readSequence < message.sequence && !markedUnread.has(userId);
-    })
+  const wantedBy = userIds.filter((userId) => {
+    const thread = threadStates?.get(userId);
+    const level = levels.get(userId) ?? defaultNotificationPreference(conversation.kind);
+    const wanted =
+      level === "all" ||
+      (level === "mentions" && (mentioned.has(userId) || thread?.participant === true));
+    const readSequence = thread?.readSequence ?? readStates.get(userId)?.readSequence ?? 0;
+    return wanted && readSequence < message.sequence && !markedUnread.has(userId);
+  });
+  const alertsOff = listAlertsOff(sql, wantedBy, nowMs);
+  const targets = wantedBy
+    .filter((userId) => !alertsOff.has(userId))
     .flatMap((userId) => devices.get(userId)!);
   if (targets.length === 0) {
     return null;

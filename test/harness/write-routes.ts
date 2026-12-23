@@ -99,6 +99,12 @@ export const WRITE_ROUTES: Readonly<Record<string, WriteRoute>> = {
   "DELETE /api/auth/me/avatar": {},
   "PUT /api/auth/me/custom-status": { json: { text: "At lunch" } },
   "DELETE /api/auth/me/custom-status": {},
+  "PUT /api/auth/me/quiet-hours": {
+    json: { start: "22:00", end: "07:00", days: [1], timeZone: "Europe/Paris" },
+  },
+  "DELETE /api/auth/me/quiet-hours": {},
+  "PUT /api/auth/me/pause": { json: { until: new Date(Date.now() + 3_600_000).toISOString() } },
+  "DELETE /api/auth/me/pause": {},
   "DELETE /api/auth/sessions/:sessionId": {},
   "DELETE /api/auth/me/admin-reset/:resetId": {},
 

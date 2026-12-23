@@ -79,6 +79,13 @@ import {
   handleCustomStatusList,
   handleCustomStatusSet,
 } from "./routes/custom-status";
+import {
+  handleAlertSettingsGet,
+  handleAlertsOn,
+  handlePauseStart,
+  handleQuietHoursRemove,
+  handleQuietHoursSet,
+} from "./routes/alert-settings";
 import { handleThreadList } from "./routes/thread-list";
 import { handleOpening } from "./routes/opening";
 import { handlePasswordResetRequest } from "./routes/password-reset-request";
@@ -206,6 +213,11 @@ export const API_ROUTES = defineRoutes<Env, ExecutionContext, AuthContext>((r) =
   r.member("GET", "/api/custom-statuses", handleCustomStatusList),
   r.member("PUT", "/api/auth/me/custom-status", handleCustomStatusSet),
   r.member("DELETE", "/api/auth/me/custom-status", handleCustomStatusClear),
+  r.member("GET", "/api/auth/me/alert-settings", handleAlertSettingsGet),
+  r.member("PUT", "/api/auth/me/quiet-hours", handleQuietHoursSet),
+  r.member("DELETE", "/api/auth/me/quiet-hours", handleQuietHoursRemove),
+  r.member("PUT", "/api/auth/me/pause", handlePauseStart),
+  r.member("DELETE", "/api/auth/me/pause", handleAlertsOn),
 
   // Invites & Password Resets
   r.public("POST", "/api/invites/inspect", handleInviteInspect),

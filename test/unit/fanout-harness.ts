@@ -2,7 +2,7 @@ import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 
 import { expect } from "vitest";
 
-import type { AdminResetNotice, MemberDirectoryEntry, Message, NotificationPreferenceLevel, ThreadSummary } from "../../src/shared/api";
+import type { AdminResetNotice, AlertSettings, MemberDirectoryEntry, Message, NotificationPreferenceLevel, ThreadSummary } from "../../src/shared/api";
 import type {
   NoteUpdatedEvent,
   LaterUpdatedPayload,
@@ -53,6 +53,11 @@ export interface HubApi {
   publishNotificationPreferenceUpdated(state: FakeState, userId: string, conversationId: string, level: NotificationPreferenceLevel): void;
   publishAdminResetUpdated(state: FakeState, userId: string, reset: AdminResetNotice | null): void;
   publishTwoFactorUpdated(state: FakeState, userId: string): void;
+  publishAlertSettingsUpdated(
+    state: FakeState,
+    userId: string,
+    alertSettings: AlertSettings,
+  ): void;
   publishLaterUpdated(state: FakeState, userId: string, change: LaterUpdatedPayload): void;
   publishPinUpdated(state: FakeState, payload: PinUpdatedPayload): void;
   publishChannelContentEvent(state: FakeState, event: ProjectUpdatedEvent | TaskUpdatedEvent | WhiteboardUpdatedEvent | NoteUpdatedEvent): void;

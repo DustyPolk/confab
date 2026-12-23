@@ -359,6 +359,17 @@ const CASES: readonly AudienceCase[] = [
     staleCandidates: [],
   },
   {
+    name: "publishAlertSettingsUpdated",
+    publish: ({ harness, id }) =>
+      hub.publishAlertSettingsUpdated(harness.state, id.bob, {
+        quietHours: { start: "22:00", end: "07:00", days: [1], timeZone: "Europe/Paris" },
+        pausedUntil: null,
+        alertsOnUntil: null,
+      }),
+    audience: { "alert-settings.updated": ["bob"] },
+    staleCandidates: [],
+  },
+  {
     name: "publishAdminResetUpdated",
     publish: ({ harness, id }) => hub.publishAdminResetUpdated(harness.state, id.bob, null),
     audience: { "admin-reset.updated": ["bob"] },

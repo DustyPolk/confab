@@ -374,7 +374,14 @@ import {
   type ThrottleBackupStatusInput,
 } from "./domain/backup-status";
 import type { BackupStatusPost } from "../shared/backup-status";
-import type { AdminResetNotice, CustomStatus, Reminder } from "../shared/api";
+import type { AdminResetNotice, AlertSettings, CustomStatus, Reminder } from "../shared/api";
+import { alertsOffUntil } from "../shared/quiet-hours";
+import {
+  changeAlertSettings as changeAlertSettingsInTransaction,
+  readAlertSettings as readAlertSettingsInTransaction,
+  type AlertSettingsChange,
+  type ChangeAlertSettingsResult,
+} from "./domain/alert-settings";
 import {
   clearCustomStatus as clearCustomStatusInTransaction,
   listCustomStatuses as listCustomStatusesInTransaction,
@@ -489,6 +496,7 @@ import {
   publishMessageDeleted,
   publishMessageEdited,
   publishAdminResetUpdated,
+  publishAlertSettingsUpdated,
   publishLaterUpdated,
   publishNotificationPreferenceUpdated,
   publishPinUpdated,
@@ -575,7 +583,7 @@ export interface WorkspaceHealth {
 
 /** What `beginPushTest` allows: a send to the session's device, or why not. */
 export type BeginPushTestResult =
-  | { status: "ok"; keys: VapidKeys; target: PushTarget }
+  | { status: "ok"; keys: VapidKeys; target: PushTarget; alertsOff: boolean }
   | { status: "not_subscribed" }
   | { status: "rate_limited"; retryAfterSeconds: number };
 
@@ -927,6 +935,9 @@ export class Workspace extends DurableObject<Env> {
         return;
       case "two-factor.updated":
         publishTwoFactorUpdated(this.ctx, effect.userId);
+        return;
+      case "alert-settings.updated":
+        publishAlertSettingsUpdated(this.ctx, effect.userId, effect.alertSettings);
         return;
       case "later.updated":
         publishLaterUpdated(this.ctx, effect.userId, effect.change);
@@ -1630,6 +1641,37 @@ export class Workspace extends DurableObject<Env> {
       (result) =>
         result.status === "ok" && result.changed
           ? userUpdatedEffects(result.identity)
+          : PRUNE_RATE_LIMIT_BUCKETS,
+    );
+  }
+
+  /** The acting Member's own Quiet hours and Pause. */
+  async readAlertSettings(userId: string): Promise<AlertSettings> {
+    return this.runner.run((sql) => readAlertSettingsInTransaction(sql, userId));
+  }
+
+  /** Changes the acting Member's own Quiet hours or Pause, and tells their own tabs only. */
+  async changeAlertSettings(input: {
+    userId: string;
+    change: AlertSettingsChange;
+  }): Promise<ChangeAlertSettingsResult | RateLimited> {
+    return this.runner.run(
+      (sql, nowMs) =>
+        this.limited(sql, "profileUpdate", input.userId, nowMs, () =>
+          changeAlertSettingsInTransaction(sql, input, nowMs),
+        ),
+      (result) =>
+        result.status === "ok"
+          ? {
+              publishRealtime: [
+                {
+                  kind: "alert-settings.updated",
+                  userId: input.userId,
+                  alertSettings: result.alertSettings,
+                },
+              ],
+              ...PRUNE_RATE_LIMIT_BUCKETS,
+            }
           : PRUNE_RATE_LIMIT_BUCKETS,
     );
   }
@@ -3454,7 +3496,13 @@ export class Workspace extends DurableObject<Env> {
           nowMs,
         );
         return limit.allowed
-          ? { status: "ok", keys, target }
+          ? {
+              status: "ok",
+              keys,
+              target,
+              alertsOff:
+                alertsOffUntil(readAlertSettingsInTransaction(sql, input.userId), nowMs) !== null,
+            }
           : { status: "rate_limited", retryAfterSeconds: limit.retryAfterSeconds };
       },
       () => ({ maintenance: "ensure_alarm" }),

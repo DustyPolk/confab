@@ -140,6 +140,7 @@ describe("the opening answer", () => {
       conversations: await bodyOf(alice.client, "/api/conversations"),
       laterIds: { messageIds: [rootId], reminders: [] },
       customStatuses: await bodyOf(alice.client, "/api/custom-statuses"),
+      alertSettings: await bodyOf(alice.client, "/api/auth/me/alert-settings"),
       channels: null,
       conversation: {
         id: secretId,
