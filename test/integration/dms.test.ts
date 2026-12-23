@@ -179,7 +179,7 @@ function assertDmSummaryShape(summary: ConversationSummary): void {
   expect(summary.dm).not.toBeNull();
   expect(Object.keys(summary.dm ?? {}).sort()).toEqual(DM_SUMMARY_KEYS);
   expect(Object.keys(summary.dm?.counterpart ?? {}).sort()).toEqual(AUTHOR_KEYS);
-  expect(Object.keys(summary.dm?.counterpart.avatar ?? {}).sort()).toEqual(AVATAR_KEYS);
+  expect(Object.keys(summary.dm?.counterpart?.avatar ?? {}).sort()).toEqual(AVATAR_KEYS);
 }
 
 function findDm(
@@ -188,7 +188,7 @@ function findDm(
 ): ConversationSummary | undefined {
   return conversations.find(
     (conversation) =>
-      conversation.kind === "dm" && conversation.dm?.counterpart.id === counterpartId,
+      conversation.kind === "dm" && conversation.dm?.counterpart?.id === counterpartId,
   );
 }
 
@@ -540,7 +540,7 @@ describe("DM send validation and rejections", () => {
         expect(group.status, field).toBe(422);
         expect(Object.keys(group.json<ApiErrorBody>().error.fields ?? {}), field).toEqual([field]);
         expect(group.json<ApiErrorBody>().error.fields?.[field], field).toMatch(
-          /group direct messages/i,
+          /one person/i,
         );
         expect(group.bodyText, field).not.toContain("GROUP_DM_SECRET");
       }
@@ -967,8 +967,8 @@ describe("DM idempotency, existing-DM sends, and concurrent first Messages", () 
       expect(bobFirst.response.status).toBe(201);
       const dmId = aliceFirst.conversation.id;
       expect(bobFirst.conversation.id).toBe(dmId);
-      expect(aliceFirst.conversation.dm?.counterpart.id).toBe(bobSession.user.id);
-      expect(bobFirst.conversation.dm?.counterpart.id).toBe(aliceSession.user.id);
+      expect(aliceFirst.conversation.dm?.counterpart?.id).toBe(bobSession.user.id);
+      expect(bobFirst.conversation.dm?.counterpart?.id).toBe(aliceSession.user.id);
       expect([aliceFirst.message.sequence, bobFirst.message.sequence].sort((a, b) => a - b)).toEqual([
         1, 2,
       ]);
@@ -1011,7 +1011,7 @@ describe("DM idempotency, existing-DM sends, and concurrent first Messages", () 
       const carolEntries = await dmEntries(carol.client);
       expect(carolEntries).toHaveLength(1);
       expect(carolEntries[0]?.id).toBe(sameConversationId);
-      expect(carolEntries[0]?.dm?.counterpart.id).toBe(aliceSession.user.id);
+      expect(carolEntries[0]?.dm?.counterpart?.id).toBe(aliceSession.user.id);
 
       // Racing conflicting payloads for one key on a fresh pair yield one 201 and one 409.
       const conflictKey = uniqueClientMessageId();
@@ -1031,8 +1031,8 @@ describe("DM idempotency, existing-DM sends, and concurrent first Messages", () 
       expect(winner.json<SendDirectMessageResponse>().message.sequence).toBe(1);
       expect(loser.json<ApiErrorBody>().error.code).toBe("client_message_id_conflict");
       const bobCarol = await dmEntries(bob.client);
-      expect(bobCarol.filter((entry) => entry.dm?.counterpart.id === carolSession.user.id)).toHaveLength(1);
-      const carolDm = bobCarol.find((entry) => entry.dm?.counterpart.id === carolSession.user.id)!;
+      expect(bobCarol.filter((entry) => entry.dm?.counterpart?.id === carolSession.user.id)).toHaveLength(1);
+      const carolDm = bobCarol.find((entry) => entry.dm?.counterpart?.id === carolSession.user.id)!;
       const bobCarolTimeline = await listMessages(bob.client, carolDm.id);
       expect(bobCarolTimeline.body.messages).toHaveLength(1);
       expect(bobCarolTimeline.body.messages[0]?.body).toBe(
@@ -1743,7 +1743,7 @@ describe("DM persistence", () => {
         const conversations = await listConversations(aliceClient);
         const persistedDm = findDm(conversations.conversations, bobUserId);
         expect(persistedDm?.id).toBe(dmId);
-        expect(persistedDm?.dm?.counterpart.id).toBe(bobUserId);
+        expect(persistedDm?.dm?.counterpart?.id).toBe(bobUserId);
         expect(persistedDm?.lastActivityAt).toBe(lastActivityBefore);
         const afterRestart = await listMessages(aliceClient, dmId);
         expect(afterRestart.body.messages).toEqual(messagesBefore);
@@ -1757,7 +1757,7 @@ describe("DM persistence", () => {
         const retryBody = retry.json<SendDirectMessageResponse>();
         expect(retryBody.message).toEqual(firstMessage);
         expect(retryBody.conversation.id).toBe(dmId);
-        expect(retryBody.conversation.dm?.counterpart.id).toBe(bobUserId);
+        expect(retryBody.conversation.dm?.counterpart?.id).toBe(bobUserId);
 
         // The next Message joins the same DM and sequence space.
         const next = await sendMessage(aliceClient, dmId, { body: "After restart" });

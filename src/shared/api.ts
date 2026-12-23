@@ -110,17 +110,19 @@ export function defaultNotificationPreference(
 }
 
 /**
- * Email-free display data for the other participant in a 1:1 DM, from the
- * acting Member's perspective. The acting Member is never included.
+ * Email-free display data for the other people in a DM, from the acting Member's
+ * perspective: one `counterpart`, or in a group DM the 2 to 8 others, ordered by
+ * Handle. The acting Member is never included. `counterpart` is null in a group,
+ * so that nothing can take it for a DM with one of them.
  */
-export interface DirectMessageSummary {
-  counterpart: MemberDirectoryEntry;
-}
+export type DirectMessageSummary =
+  | { counterpart: MemberDirectoryEntry; group?: undefined }
+  | { counterpart: null; group: MemberDirectoryEntry[] };
 
 /**
  * Sidebar entry for one Conversation the acting Member can access. Channel
  * entries carry their Channel summary and `dm: null`; DM entries carry
- * `channel: null` and their counterpart's email-free display data.
+ * `channel: null` and the other people's email-free display data.
  * `lastActivityAt` and the derived unread counts are computed on every read
  * (never stored counters).
  */
@@ -130,7 +132,7 @@ export interface ConversationSummary {
   kind: ConversationKind;
   /** Channel metadata for Channel conversations; null for DMs. */
   channel: ChannelSummary | null;
-  /** Counterpart display data for DM conversations; null for Channels. */
+  /** Display data of the other people for DM conversations; null for Channels. */
   dm: DirectMessageSummary | null;
   /** Newest root Message timestamp; null while the Conversation has no Messages. */
   lastActivityAt: string | null;
@@ -519,8 +521,8 @@ export interface ThreadResponse {
 /**
  * Conversation context attached to one Mentions-view item. Channel entries
  * carry the joined Channel's summary (`joined` is always true) and `dm: null`;
- * DM entries carry `channel: null` and the acting Member's email-free
- * counterpart. Inaccessible Conversations never appear as Mention items.
+ * DM entries carry `channel: null` and the other people in it,
+ * email-free. Inaccessible Conversations never appear as Mention items.
  */
 export interface MentionConversationContext {
   id: string;
@@ -608,7 +610,7 @@ export interface SearchThreadContext extends MentionThreadContext {
 /**
  * One matching Message returned by `GET /api/search`. `message` is the
  * canonical viewer-specific Message DTO; `conversation` carries the joined
- * Channel summary or email-free DM counterpart; `thread` carries parent Thread
+ * Channel summary or the other people in the DM, email-free; `thread` carries parent Thread
  * context for Replies (or `null` for roots); `highlights` carries plain-text
  * match ranges for body and Attachment filenames.
  */
@@ -642,9 +644,10 @@ export interface SendReplyResponse {
 }
 
 /**
- * Response of POST /api/dm/:recipientUserId/messages: the DM's Conversation
+ * Response of POST /api/dm/:recipientUserId/messages and POST
+ * /api/group-dms/messages: the DM's Conversation
  * summary (from the acting Member's perspective) and the canonical Message.
- * A first send creates the fixed two-participant DM and its first Message
+ * A first send creates the DM with its fixed participants and its first Message
  * atomically; a retry with a compatible key and payload returns the original
  * Message and Conversation.
  */

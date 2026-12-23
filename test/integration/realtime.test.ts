@@ -2020,7 +2020,7 @@ describe("conversation.updated fanout", () => {
           expect(Object.keys(event.payload).sort()).toEqual(["conversation", "conversationId", "removed"]);
           expect(event.payload.conversation).toEqual(first.conversation);
           expect(event.payload.conversation).toEqual(await readConversationEntry(admin.client, dmId));
-          expect(event.payload.conversation?.dm?.counterpart.id).toBe(bobId);
+          expect(event.payload.conversation?.dm?.counterpart?.id).toBe(bobId);
         }
         const bobEvent = await waitForRealtimeEvent(
           bobSocket,
@@ -2029,7 +2029,7 @@ describe("conversation.updated fanout", () => {
         );
         expect(bobEvent.payload.removed).toBe(false);
         expect(bobEvent.payload.conversation).toEqual(await readConversationEntry(bob.client, dmId));
-        expect(bobEvent.payload.conversation?.dm?.counterpart.id).toBe(admin.session.user.id);
+        expect(bobEvent.payload.conversation?.dm?.counterpart?.id).toBe(admin.session.user.id);
         expect(bobEvent.payload.conversation?.lastActivityAt).toBe(first.message.createdAt);
         // The DM creator starts at the first Message; the recipient has it Unread.
         expect(bobEvent.payload.conversation?.unreadCount).toBe(1);

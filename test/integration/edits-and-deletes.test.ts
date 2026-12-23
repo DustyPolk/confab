@@ -999,7 +999,7 @@ describe("edit/delete persistence and logging", () => {
         (entry) => entry.id === dmRoot.conversation.id,
       );
       expect(dmEntryAfter?.lastActivityAt).toBe(dmRoot.message.createdAt);
-      expect(dmEntryAfter?.dm?.counterpart.id).toBe(alice.user.id);
+      expect(dmEntryAfter?.dm?.counterpart?.id).toBe(alice.user.id);
 
       // A new root after a Tombstone reorders DM activity normally.
       const afterTombstone = await sendDirectMessage(alice.client, bob.user.id, {

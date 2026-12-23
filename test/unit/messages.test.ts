@@ -308,7 +308,7 @@ describe("Message send per-Member rate limit", () => {
       sql,
       {
         actingUserId: "usr_ada",
-        recipientUserId: "usr_bob",
+        recipientUserIds: ["usr_bob"],
         conversationId: "cnv_dm_1",
         messageId: "msg_2",
         body: "Hello Bob",
@@ -342,7 +342,7 @@ describe("Message send per-Member rate limit", () => {
         sql,
         {
           actingUserId: "usr_ada",
-          recipientUserId: "usr_bob",
+          recipientUserIds: ["usr_bob"],
           conversationId: "cnv_dm_2",
           messageId: "msg_4",
           body: "Throttled DM",

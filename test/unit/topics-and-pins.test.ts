@@ -699,7 +699,7 @@ describe("Conversation pins domain rules", () => {
         sql,
         {
           actingUserId: adminId,
-          recipientUserId: memberId,
+          recipientUserIds: [memberId],
           conversationId: "cnv_dm",
           messageId: "msg_dm_1",
           body: "Important DM note",

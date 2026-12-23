@@ -19,8 +19,10 @@ import {
 import {
   validateEditMessageInput,
   validateSendDirectMessageInput,
+  validateSendGroupMessageInput,
   validateSendMessageInput,
   validateSendReplyInput,
+  type SendMessageFormValues,
 } from "../../shared/validation";
 import {
   MAX_JSON_BODY_BYTES,
@@ -233,14 +235,10 @@ export async function handleConversationMessageSend({
  * DM with an active recipient, creating the DM Conversation atomically on the
  * first Message.
  */
-export async function handleDirectMessageSend({
-  request,
-  env,
-  ctx,
-  auth,
-  workspace,
-  params,
-}: ApiAuthContext<{ readonly recipientUserId: string }>): Promise<Response> {
+export async function handleDirectMessageSend(
+  context: ApiAuthContext<{ readonly recipientUserId: string }>,
+): Promise<Response> {
+  const { request, params } = context;
   const body = await readJsonObject(request, MAX_MESSAGE_JSON_BODY_BYTES);
   if (!body.ok) {
     return body.response;
@@ -251,14 +249,45 @@ export async function handleDirectMessageSend({
     return validationErrorResponse(validation.fields);
   }
 
+  return sendDirectMessage(context, [params.recipientUserId], validation.values);
+}
+
+/**
+ * POST /api/group-dms/messages — sends one root Message to the group DM of the
+ * acting Member and 2 to 8 active recipients, creating it atomically on the
+ * first Message.
+ */
+export async function handleGroupDirectMessageSend(context: ApiAuthContext): Promise<Response> {
+  const body = await readJsonObject(context.request, MAX_MESSAGE_JSON_BODY_BYTES);
+  if (!body.ok) {
+    return body.response;
+  }
+  const validation = validateSendGroupMessageInput(body.value);
+  if (!validation.ok) {
+    return validationErrorResponse(validation.fields);
+  }
+  const { recipientUserIds, ...message } = validation.values;
+  if (recipientUserIds.includes(context.auth.identity.user.id)) {
+    return validationErrorResponse({
+      recipientUserIds: "Leave yourself out. You are always in the group.",
+    });
+  }
+  return sendDirectMessage(context, recipientUserIds, message);
+}
+
+async function sendDirectMessage(
+  { env, ctx, auth, workspace }: Pick<ApiAuthContext, "env" | "ctx" | "auth" | "workspace">,
+  recipientUserIds: readonly string[],
+  message: SendMessageFormValues,
+): Promise<Response> {
   const result = await workspace.sendDirectMessage({
     actingUserId: auth.identity.user.id,
-    recipientUserId: params.recipientUserId,
+    recipientUserIds,
     conversationId: generateId("cnv"),
     messageId: generateId("msg"),
-    body: validation.values.body,
-    attachmentIds: validation.values.attachmentIds,
-    clientMessageId: validation.values.clientMessageId,
+    body: message.body,
+    attachmentIds: message.attachmentIds,
+    clientMessageId: message.clientMessageId,
   });
 
   switch (result.status) {

@@ -59,6 +59,7 @@ import {
   handleConversationThreadGet,
   handleConversationThreadReplySend,
   handleDirectMessageSend,
+  handleGroupDirectMessageSend,
   handleMessageDelete,
   handleMessageEdit,
   handleMessageReactionAdd,
@@ -217,6 +218,7 @@ export const API_ROUTES = defineRoutes<Env, ExecutionContext, AuthContext>((r) =
   r.member("GET", "/api/conversations/:conversationId/messages", handleConversationMessagesList),
   r.member("POST", "/api/conversations/:conversationId/messages", handleConversationMessageSend),
   r.member("POST", "/api/dm/:recipientUserId/messages", handleDirectMessageSend),
+  r.member("POST", "/api/group-dms/messages", handleGroupDirectMessageSend),
   r.member(
     "GET",
     "/api/conversations/:conversationId/threads/:rootMessageId",

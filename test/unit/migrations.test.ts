@@ -524,6 +524,10 @@ describe("application migrations", () => {
       // Search reads these from later migrations.
       db.exec("ALTER TABLE channels ADD COLUMN archived_at TEXT DEFAULT NULL");
       db.exec("CREATE TABLE channel_previous_slugs (conversation_id TEXT, slug TEXT, until TEXT)");
+      db.exec("CREATE TABLE group_dms (conversation_id TEXT)");
+      db.exec(`CREATE VIEW dm_participants (conversation_id, user_id) AS
+        SELECT conversation_id, user_low_id FROM dm_conversations
+        UNION ALL SELECT conversation_id, user_high_id FROM dm_conversations`);
       db.exec("ALTER TABLE messages ADD COLUMN channel_mention TEXT");
       db.exec("ALTER TABLE message_mentions ADD COLUMN by_handle INTEGER NOT NULL DEFAULT 1");
       db.exec(`

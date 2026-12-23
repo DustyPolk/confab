@@ -53,10 +53,41 @@ export async function sendDirectMessage(
   recipientUserId: string,
   options: PostDirectMessageOptions,
 ): Promise<DmConversationSummaryResult> {
-  const response = await postDirectMessage(client, recipientUserId, options);
+  return createdDirectMessage(
+    await postDirectMessage(client, recipientUserId, options),
+    recipientUserId,
+  );
+}
+
+/** Posts one Message to the group DM with `recipientUserIds`; returns the raw response. */
+export function postGroupMessage(
+  client: HttpClient,
+  recipientUserIds: unknown,
+  options: Omit<PostDirectMessageOptions, "extraFields">,
+): Promise<HttpResponse> {
+  const { origin, clientMessageId = uniqueClientMessageId(), ...message } = options;
+  return client.post("/api/group-dms/messages", {
+    json: { recipientUserIds, clientMessageId, ...message },
+    ...(origin !== undefined ? { origin } : {}),
+  });
+}
+
+/** Sends one group DM Message as a fixture. Fails loudly unless the server answers 201. */
+export async function sendGroupMessage(
+  client: HttpClient,
+  recipientUserIds: readonly string[],
+  body: string,
+): Promise<DmConversationSummaryResult> {
+  return createdDirectMessage(
+    await postGroupMessage(client, recipientUserIds, { body }),
+    recipientUserIds.join(", "),
+  );
+}
+
+function createdDirectMessage(response: HttpResponse, recipients: string): DmConversationSummaryResult {
   if (response.status !== 201) {
     throw new Error(
-      `DM send to ${recipientUserId} failed with HTTP ${response.status}: ${response.bodyText}`,
+      `DM send to ${recipients} failed with HTTP ${response.status}: ${response.bodyText}`,
     );
   }
   const body = response.json<{ conversation?: unknown; message?: unknown }>();

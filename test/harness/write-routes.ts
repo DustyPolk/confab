@@ -134,6 +134,7 @@ export const WRITE_ROUTES: Readonly<Record<string, WriteRoute>> = {
   // Messages, DMs, Threads & Reactions
   "POST /api/conversations/:conversationId/messages": { json: message },
   "POST /api/dm/:recipientUserId/messages": { json: message },
+  "POST /api/group-dms/messages": { json: { recipientUserIds: ["usr_a", "usr_b"], ...message } },
   "POST /api/conversations/:conversationId/threads/:rootMessageId/replies": { json: message },
   "PATCH /api/messages/:messageId": { json: { body: "Edited" } },
   "DELETE /api/messages/:messageId": {},

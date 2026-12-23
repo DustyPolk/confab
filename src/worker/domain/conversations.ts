@@ -5,28 +5,24 @@
  * belongs to) come first in `#general`-first then slug order, followed by the
  * Member's existing DMs newest-activity-first. `lastActivityAt` comes from the
  * newest root Message in each Conversation. DMs exist only once a first
- * Message has been sent; their summaries carry the counterpart's email-free
- * display data (`dm.counterpart`). `unreadCount` is derived from the acting
+ * Message has been sent; their summaries carry the email-free display data
+ * of the other people in it (`dm`). `unreadCount` is derived from the acting
  * Member's Conversation read position, Message authorship, and Tombstone state
  * (recomputed on every read, never stored as a counter); `unreadMentionCount`
  * derives the Member's unread direct Mentions from the same Conversation read
  * position for root Mentions and from Thread participant read positions for
  * Reply Mentions (Tombstones excluded; Replies never inflate `unreadCount`).
  */
-import { deriveAvatar } from "../../shared/avatar";
 import {
   defaultNotificationPreference,
   isNotificationPreferenceLevel,
   type ChannelSummary,
   type ConversationKind,
   type ConversationSummary,
-  type MemberDirectoryEntry,
+  type DirectMessageSummary,
   type NotificationPreferenceLevel,
 } from "../../shared/api";
-import {
-  directMessageCounterpartId,
-  type DirectMessagePair,
-} from "../../shared/dm";
+import { directMessagePeople } from "../../shared/dm";
 import { isActiveMember } from "./auth";
 import {
   channelSummaryColumns,
@@ -35,6 +31,7 @@ import {
 } from "./channel-summary";
 import { listJoinedChannels } from "./channels";
 import { checkConversationAccess } from "./conversation-access";
+import { readDirectMessageSummaries } from "./dm-summary";
 import { latestRootMessageCreatedAt } from "./messages";
 import {
   countUnreadConversationThreadReplies,
@@ -49,19 +46,6 @@ export interface ListConversationsInput {
 export type ListConversationsResult =
   | { status: "ok"; conversations: ConversationSummary[] }
   | { status: "forbidden" };
-
-type DmRow = {
-  conversation_id: string;
-  user_low_id: string;
-  user_high_id: string;
-};
-
-type CounterpartRow = {
-  id: string;
-  handle: string;
-  display_name: string;
-  avatar_id: string | null;
-};
 
 type NotificationPreferenceRow = {
   conversation_id: string;
@@ -113,79 +97,42 @@ function readNotificationPreference(
   return defaultNotificationPreference(kind);
 }
 
-function dmPairFromRow(row: DmRow): DirectMessagePair {
-  return { userLowId: row.user_low_id, userHighId: row.user_high_id };
-}
-
-/** Reads a counterpart's email-free picker-shaped display data, or null. */
-function readCounterpartEntry(sql: DomainSqlStorage, counterpartId: string): MemberDirectoryEntry | null {
-  const row = sql
-    .exec<CounterpartRow>(
-      "SELECT id, handle, display_name, avatar_id FROM users WHERE id = ?",
-      counterpartId,
-    )
-    .toArray()[0];
-  if (row === undefined) {
-    return null;
-  }
-  return {
-    id: row.id,
-    handle: row.handle,
-    displayName: row.display_name,
-    avatar: deriveAvatar(row.handle, row.display_name, row.avatar_id),
-  };
-}
-
 /**
  * Builds the sidebar summary for one DM Conversation from `actingUserId`'s
- * perspective. Returns null when the Conversation is not a DM, the acting
- * Member is not one of its fixed participants, or its counterpart is missing.
- * A deactivated counterpart remains listed: the active participant keeps the
- * DM and its history.
+ * perspective. Returns null when the Conversation is not a DM or the acting
+ * Member is not one of its fixed participants. Deactivated participants remain
+ * listed: the others keep the DM and its history.
  */
 export function buildDirectMessageSummary(
   sql: DomainSqlStorage,
   conversationId: string,
   actingUserId: string,
-  preferences?: ReadonlyMap<string, NotificationPreferenceLevel>,
 ): ConversationSummary | null {
-  const row = sql
-    .exec<DmRow>(
-      `SELECT conversation_id, user_low_id, user_high_id
-         FROM dm_conversations
-        WHERE conversation_id = ?`,
-      conversationId,
-    )
-    .toArray()[0];
-  if (row === undefined) {
-    return null;
-  }
-  const counterpartId = directMessageCounterpartId(dmPairFromRow(row), actingUserId);
-  if (counterpartId === null) {
-    return null;
-  }
-  const counterpart = readCounterpartEntry(sql, counterpartId);
-  if (counterpart === null) {
-    return null;
-  }
-  const readState = readConversationReadState(sql, row.conversation_id, actingUserId);
+  const dm = readDirectMessageSummaries(sql, [conversationId], actingUserId).get(conversationId);
+  return dm === undefined ? null : directMessageConversationSummary(sql, conversationId, dm, actingUserId);
+}
+
+function directMessageConversationSummary(
+  sql: DomainSqlStorage,
+  conversationId: string,
+  dm: DirectMessageSummary,
+  actingUserId: string,
+  preferences?: ReadonlyMap<string, NotificationPreferenceLevel>,
+): ConversationSummary {
+  const readState = readConversationReadState(sql, conversationId, actingUserId);
   return {
-    id: row.conversation_id,
+    id: conversationId,
     kind: "dm",
     channel: null,
-    dm: { counterpart },
-    lastActivityAt: latestRootMessageCreatedAt(sql, row.conversation_id),
+    dm,
+    lastActivityAt: latestRootMessageCreatedAt(sql, conversationId),
     unreadCount: readState.unreadCount,
     unreadMentionCount: readState.unreadMentionCount,
-    unreadThreadReplyCount: countUnreadConversationThreadReplies(
-      sql,
-      row.conversation_id,
-      actingUserId,
-    ),
+    unreadThreadReplyCount: countUnreadConversationThreadReplies(sql, conversationId, actingUserId),
     notificationPreference: readNotificationPreference(
       sql,
       actingUserId,
-      row.conversation_id,
+      conversationId,
       "dm",
       preferences,
     ),
@@ -195,11 +142,7 @@ export function buildDirectMessageSummary(
 function listDmConversationIdsForUser(sql: DomainSqlStorage, userId: string): string[] {
   return sql
     .exec<{ conversation_id: string }>(
-      `SELECT conversation_id
-         FROM dm_conversations
-        WHERE user_low_id = ? OR user_high_id = ?
-        ORDER BY created_at ASC, conversation_id ASC`,
-      userId,
+      "SELECT conversation_id FROM dm_participants WHERE user_id = ?",
       userId,
     )
     .toArray()
@@ -280,9 +223,13 @@ export function buildConversationSummaryForUser(
   return channelConversationSummary(sql, toChannelSummary(conversationId, channelRow, true), userId);
 }
 
+function firstHandle(dm: DirectMessageSummary | null): string {
+  return (dm === null ? undefined : directMessagePeople(dm)[0]?.handle) ?? "";
+}
+
 /**
  * Existing DMs for the acting Member, newest activity first. Millisecond
- * timestamps can tie, so equal-activity DMs fall back to counterpart Handle
+ * timestamps can tie, so equal-activity DMs fall back to the first other person's Handle
  * and then Conversation ID for deterministic order.
  */
 function listDirectMessageSummaries(
@@ -290,11 +237,11 @@ function listDirectMessageSummaries(
   actingUserId: string,
   preferences: ReadonlyMap<string, NotificationPreferenceLevel>,
 ): ConversationSummary[] {
-  return listDmConversationIdsForUser(sql, actingUserId)
-    .map((conversationId) =>
-      buildDirectMessageSummary(sql, conversationId, actingUserId, preferences),
+  const conversationIds = listDmConversationIdsForUser(sql, actingUserId);
+  return [...readDirectMessageSummaries(sql, conversationIds, actingUserId)]
+    .map(([conversationId, dm]) =>
+      directMessageConversationSummary(sql, conversationId, dm, actingUserId, preferences),
     )
-    .filter((summary): summary is ConversationSummary => summary !== null)
     .sort((left, right) => {
       const leftActivity = left.lastActivityAt ?? "";
       const rightActivity = right.lastActivityAt ?? "";
@@ -302,7 +249,7 @@ function listDirectMessageSummaries(
         return leftActivity < rightActivity ? 1 : -1;
       }
       return (
-        compareText(left.dm?.counterpart.handle ?? "", right.dm?.counterpart.handle ?? "") ||
+        compareText(firstHandle(left.dm), firstHandle(right.dm)) ||
         compareText(left.id, right.id)
       );
     });
@@ -312,7 +259,7 @@ function listDirectMessageSummaries(
  * Returns the acting Member's sidebar summaries: joined Channels in display
  * order (`#general` first, then slugs A-Z) followed by existing DMs
  * newest-activity-first. Channels the Member is not in are absent, private
- * Channels appear only for their members, and DMs appear only for their two
+ * Channels appear only for their members, and DMs appear only for their
  * fixed participants once a first Message exists.
  */
 export function listConversations(

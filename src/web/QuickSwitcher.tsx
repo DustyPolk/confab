@@ -5,6 +5,7 @@ import type {
   ConversationSummary,
   MemberDirectoryEntry,
 } from "../shared/api";
+import { directMessageName, directMessagePeople } from "../shared/dm";
 import { formatUnreadBadgeCount } from "../shared/read-state";
 import {
   AtSignIcon,
@@ -17,7 +18,7 @@ import {
   SlidersIcon,
   UsersIcon,
 } from "./Icons";
-import { UserAvatar } from "./UserAvatar";
+import { DirectMessageAvatar } from "./DirectMessageAvatar";
 import { formatShortcut } from "./shortcuts";
 import { useUserIdentity } from "./user-identity";
 import {
@@ -68,7 +69,7 @@ type QuickSwitcherItem =
       title: string;
       searchText: string;
       meta: string;
-      avatar: MemberDirectoryEntry["avatar"];
+      people: readonly MemberDirectoryEntry[];
       unreadCount: number;
       unreadMentionCount: number;
     }
@@ -132,15 +133,17 @@ export function QuickSwitcher({
       if (entry.kind !== "dm" || entry.dm === null) {
         continue;
       }
-      const counterpart = resolveUser(entry.dm.counterpart);
+      const people = directMessagePeople(entry.dm).map(resolveUser);
+      const handles = people.map(({ handle }) => `@${handle}`).join(", ");
+      const name = directMessageName(people);
       items.push({
         kind: "dm",
         id: `dm:${entry.id}`,
         path: dmConversationPath(entry.id),
-        title: counterpart.displayName,
-        searchText: `${counterpart.displayName} @${counterpart.handle} dm direct message`,
-        meta: `@${counterpart.handle}`,
-        avatar: counterpart.avatar,
+        title: name,
+        searchText: `${name} ${handles} dm direct message${people.length > 1 ? " group" : ""}`,
+        meta: handles,
+        people,
         unreadCount: entry.unreadCount,
         unreadMentionCount: entry.unreadMentionCount,
       });
@@ -289,7 +292,7 @@ export function QuickSwitcher({
       case "channel":
         return item.visibility === "private" ? <LockIcon size={15} /> : <HashIcon size={15} />;
       case "dm":
-        return <UserAvatar avatar={item.avatar} size="xs" />;
+        return <DirectMessageAvatar people={item.people} size="xs" />;
       case "action":
         switch (item.icon) {
           case "mentions":

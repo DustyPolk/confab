@@ -19,7 +19,7 @@ A one-minute walkthrough. Select the preview for the full-quality video, or reco
   settings; without it Admins copy the link and share it themselves. Email is off by default and
   needs an opt-in Compose override, because workerd has no route out otherwise.
 - **Channels and DMs:** public and private Channels (`#general` by default), editable Channel
-  topics, and 1:1 direct messages. Private Channels and DMs are invisible to non-members, Admins
+  topics, and direct messages with one person or a group of up to nine. Private Channels and DMs are invisible to non-members, Admins
   included.
 - **Messages:** Threads and Replies, inline edits, deletes that leave a Tombstone, Unicode
   Reactions, and a safe Markdown subset (no raw HTML or embeds).
@@ -223,7 +223,7 @@ src/
     api.ts                 Shared HTTP API response DTOs and capability derivation
     attachments.ts         Attachment limits, upload/download headers, expiry math
     avatar.ts              Deterministic initials + Handle-derived colors
-    dm.ts                  Canonical unordered DM participant pairs
+    dm.ts                  DM participants: canonical pairs and groups, and how a DM is named
     markdown.ts            Linear-time O(N) safe Markdown subset parser & @handle tokenizer
     mentions.ts            Direct @handle rules, autocomplete helpers, Mentions pagination
     messages.ts            Cursor pagination (before/after/around), sequence slicing, idempotency

@@ -392,6 +392,74 @@ test("renames, archives, and restores a Channel by touch", async ({ page }) => {
   });
 });
 
+test("starts a group DM by touch", async ({ page }) => {
+  await withApp(async (app) => {
+    const password = uniquePassword("phone-admin");
+    const setup = await completeFirstRunSetup(app, {
+      workspaceName: "Phone",
+      email: "phone-admin@example.test",
+      handle: "dana",
+      displayName: "Dana Admin",
+      password,
+    });
+    const names = Array.from({ length: 9 }, (_, index) => `Person Number ${index + 1}`);
+    for (const [index, displayName] of names.entries()) {
+      await joinViaInvite(app, setup.client, {
+        email: `person${index + 1}@example.test`,
+        handle: `person${index + 1}`,
+        displayName,
+      });
+    }
+    await signInThroughUi(page, app, "phone-admin@example.test", password);
+    await page.goto(`${app.baseUrl}/dm/new`);
+    await waitForRealtimeConnected(page);
+    const picker = page.getByRole("region", { name: "Choose people" }).getByRole("combobox");
+    const chosen = page.getByTestId("new-dm-member-selected");
+    for (const [index, displayName] of names.slice(0, 8).entries()) {
+      await tap(page, picker);
+      const option = page.getByRole("option", { name: new RegExp(displayName) });
+      expect((await option.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+      await tap(page, option);
+      await expect(chosen).toHaveCount(index + 1);
+    }
+
+    // Eight others are the most; the Message box still fits on the screen.
+    await expect(picker).toHaveCount(0);
+    await expectFullWidth(page);
+    const send = page.getByRole("button", { name: "Send" });
+    await expect(send).toBeInViewport({ ratio: 1 });
+    const remove = page.getByRole("button", { name: "Remove Person Number 8" });
+    const removeBox = (await remove.boundingBox())!;
+    expect(removeBox.height).toBeGreaterThanOrEqual(44);
+    expect(removeBox.width).toBeGreaterThanOrEqual(44);
+    await tap(page, remove);
+    await expect(chosen).toHaveCount(7);
+    await expect(picker).toBeVisible();
+
+    await tap(page, page.getByLabel("Message text"));
+    await page.keyboard.type("Hello all");
+    await tap(page, send);
+    await expect(page).toHaveURL(/\/dm\/cnv_/);
+    await expect(page.getByRole("main").getByText("Hello all")).toBeVisible();
+    await expectFullWidth(page);
+
+    const people = page.getByRole("button", { name: "People (8)" });
+    await expect(people).toBeInViewport({ ratio: 1 });
+    expect((await people.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    await tap(page, people);
+    const panel = page.getByTestId("group-people-panel");
+    await expect(panel.getByRole("listitem")).toHaveCount(8);
+    await expectFullWidth(page);
+    const message = panel.getByRole("button", { name: "Message Person Number 1" });
+    expect((await message.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    await tap(page, panel.getByRole("button", { name: "Close people" }));
+
+    await tap(page, page.getByRole("link", { name: "Back" }));
+    await expect(page.getByRole("link", { name: /Person Number 1, Person Number 2/ })).toBeVisible();
+    await expectFullWidth(page);
+  });
+});
+
 test("keeps clear of the rounded corners in the Home Screen app", async ({ page }) => {
   test.setTimeout(60_000);
   await page.addInitScript(() => {

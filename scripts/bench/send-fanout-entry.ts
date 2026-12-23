@@ -446,7 +446,7 @@ for (let count = 0; count < 8; count += 1) {
   const [sender, recipient] = count % 2 === 0 ? dm.members : [...dm.members].reverse();
   const id = `msg_dm_${pad(count, 4)}`;
   const result = transaction(() =>
-    sendDirectMessage(sql, { actingUserId: sender!, recipientUserId: recipient!, conversationId: `cnv_unused_${count}`, messageId: id, body: `dm ${count}`, attachmentIds: [], clientMessageId: `cm_${id}` }, NO_LIMIT, T0 + 150_000_000 + count * 1_000),
+    sendDirectMessage(sql, { actingUserId: sender!, recipientUserId: recipient!, recipientUserIds: [recipient!], conversationId: `cnv_unused_${count}`, messageId: id, body: `dm ${count}`, attachmentIds: [], clientMessageId: `cm_${id}` }, NO_LIMIT, T0 + 150_000_000 + count * 1_000),
   );
   if (result.status !== "created") {
     failures += 1;

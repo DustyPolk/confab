@@ -14,6 +14,7 @@ import {
   ATTACHMENT_ID_PATTERN,
   MAX_ATTACHMENTS_PER_MESSAGE,
 } from "./attachments";
+import { MAX_DM_RECIPIENTS } from "./dm";
 import { isReservedMentionHandle } from "./mentions";
 import { parseSecondStepCode, type SecondStepCode } from "./two-factor";
 
@@ -1310,8 +1311,7 @@ export type DirectMessageSendValidationResult =
  * Validates a 1:1 DM send: the same body, Attachment-ID, and client
  * idempotency key rules as a root Message (including Attachment-only first
  * Messages), plus explicit rejection of a body `recipientUserId` and group-DM
- * request fields. The recipient is addressed by the route, never by the body;
- * DMs are fixed to exactly two participants.
+ * request fields. The recipient is addressed by the route, never by the body.
  */
 export function validateSendDirectMessageInput(
   raw: Record<string, unknown> | SendMessageFormValues,
@@ -1323,7 +1323,7 @@ export function validateSendDirectMessageInput(
   }
   for (const field of GROUP_DIRECT_MESSAGE_FIELDS) {
     if (record[field] !== undefined) {
-      fields[field] = "Group direct messages are not available.";
+      fields[field] = "This route is for one person. Use /api/group-dms/messages for a group.";
     }
   }
   const message = validateSendMessageInput(record);
@@ -1334,6 +1334,44 @@ export function validateSendDirectMessageInput(
     return { ok: false, fields };
   }
   return { ok: true, values: message.values };
+}
+
+export type GroupMessageSendValidationResult =
+  | { ok: true; values: SendMessageFormValues & { recipientUserIds: string[] } }
+  | { ok: false; fields: Partial<Record<SendMessageField | "recipientUserIds", string>> };
+
+/**
+ * Validates a group DM send: 2 to 8 distinct `recipientUserIds`, without the sender, and
+ * otherwise the rules of a root Message. One recipient belongs on the 1:1 route, so that
+ * the same two people can't have two DMs.
+ */
+export function validateSendGroupMessageInput(
+  raw: Record<string, unknown>,
+): GroupMessageSendValidationResult {
+  const { recipientUserIds, ...rest } = raw;
+  const message = validateSendMessageInput(rest);
+  const recipients =
+    Array.isArray(recipientUserIds) &&
+    recipientUserIds.every((id): id is string => typeof id === "string" && id.length > 0)
+      ? recipientUserIds
+      : null;
+  if (
+    recipients === null ||
+    recipients.length < 2 ||
+    recipients.length > MAX_DM_RECIPIENTS ||
+    new Set(recipients).size !== recipients.length
+  ) {
+    return {
+      ok: false,
+      fields: {
+        ...(message.ok ? {} : message.fields),
+        recipientUserIds: `Choose 2 to ${MAX_DM_RECIPIENTS} different people.`,
+      },
+    };
+  }
+  return message.ok
+    ? { ok: true, values: { ...message.values, recipientUserIds: recipients } }
+    : message;
 }
 
 export interface ReadPositionFormValues {

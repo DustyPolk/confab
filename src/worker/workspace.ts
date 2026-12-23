@@ -2429,8 +2429,8 @@ export class Workspace extends DurableObject<Env> {
   }
 
   /**
-   * Atomically sends a 1:1 DM Message, creating the fixed two-participant DM
-   * Conversation with its sequence-1 first Message when the pair has no DM
+   * Atomically sends a DM Message, creating the DM Conversation with its fixed
+   * participants and its sequence-1 first Message when these people have none
    * yet, or returning the original result for an idempotent retry. Message
    * bodies and client keys are never logged or echoed in errors.
    */
@@ -2455,7 +2455,7 @@ export class Workspace extends DurableObject<Env> {
                         input: {
                           message: result.message,
                           createdConversationUserIds: result.createdConversation
-                            ? [input.actingUserId, input.recipientUserId]
+                            ? [input.actingUserId, ...input.recipientUserIds]
                             : undefined,
                         },
                       },

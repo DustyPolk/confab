@@ -102,7 +102,7 @@ export interface WebTransportPort {
     input: SendMessageTransportInput,
   ): Promise<SendMessageResponse>;
   sendDirectMessage(
-    recipientUserId: string,
+    recipientUserIds: readonly string[],
     input: SendMessageTransportInput,
   ): Promise<SendDirectMessageResponse>;
   fetchThread(

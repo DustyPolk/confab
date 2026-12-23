@@ -113,12 +113,13 @@ export function useConversationSync({
 }: UseConversationSyncOptions): ConversationSyncBinding {
   const transport = useWebTransport();
   const targetKind = target.kind;
-  const targetId = target.kind === "conversation" ? target.conversationId : target.recipient.id;
+  const recipients = target.kind === "new_dm" ? target.recipients : null;
+  const targetId = target.kind === "conversation" ? target.conversationId : "";
 
   const sessionRef = useRef(session);
   sessionRef.current = session;
-  const recipientRef = useRef(target.kind === "new_dm" ? target.recipient : null);
-  recipientRef.current = target.kind === "new_dm" ? target.recipient : null;
+  const recipientsRef = useRef(recipients);
+  recipientsRef.current = recipients;
   const anchorRef = useRef(targetMessageSequence);
   anchorRef.current = targetMessageSequence;
   const callbacksRef = useRef(callbacks);
@@ -128,9 +129,9 @@ export function useConversationSync({
   const conversation = targetKind === "conversation" ? opened.get(targetId) : null;
   const newDmEngine = useMemo(
     () =>
-      targetKind === "new_dm" && recipientRef.current !== null
+      targetKind === "new_dm" && recipientsRef.current !== null
         ? createConversationSyncEngine({
-            target: { kind: "new_dm", recipient: recipientRef.current },
+            target: { kind: "new_dm", recipients: recipientsRef.current },
             currentUser: authorOf(sessionRef.current),
             transport,
             callbacks: callbacksRef.current,
@@ -152,6 +153,12 @@ export function useConversationSync({
   useEffect(() => {
     engine.setCurrentUser(authorOf(session));
   }, [engine, session]);
+
+  useEffect(() => {
+    if (recipients !== null) {
+      engine.setRecipients(recipients);
+    }
+  }, [engine, recipients]);
 
   useEffect(() => {
     if (selectedThreadRootId !== null) {

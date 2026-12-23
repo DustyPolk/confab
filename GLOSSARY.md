@@ -112,12 +112,17 @@ A User with access to a Channel; channel membership grants posting and full reta
 _Avoid_: Subscriber, follower
 
 **DM**:
-A direct, unnamed Conversation between exactly two Users, created when its first Message is sent.
+A direct, unnamed Conversation between a fixed set of two to nine Users, created when its first Message
+is sent.
 _Avoid_: Direct message, private chat
 
 **DM participant**:
-One of the two Users in a DM.
+One of the Users in a DM.
 _Avoid_: DM member, recipient
+
+**Group DM**:
+A DM between three to nine Users. The same Users always have the same one.
+_Avoid_: Group chat, group conversation
 
 **Message**:
 A single post in a Conversation.

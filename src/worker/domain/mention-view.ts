@@ -14,7 +14,7 @@
  *   Channels, and DMs the Member does not participate in never appear, and
  *   Admins receive no override;
  * - `conversation` context is built from the same row (joined Channel summary
- *   or email-free DM counterpart), and `thread` context for Reply Mentions
+ *   or the other people in the DM, email-free), and `thread` context for Reply Mentions
  *   carries the root Message ID, email-free author, single-line body excerpt,
  *   and Tombstone state;
  * - `message` is the canonical viewer-specific Message DTO (Mentions,
@@ -33,7 +33,6 @@ import type {
   MentionConversationContext,
   MentionItem,
   MentionThreadContext,
-  MessageAuthor,
 } from "../../shared/api";
 import {
   formatMentionCursor,
@@ -47,6 +46,7 @@ import {
 } from "./channel-summary";
 import { isMentionUnread } from "../../shared/read-state";
 import { isActiveMember } from "./auth";
+import { readDirectMessageSummaries } from "./dm-summary";
 import { MESSAGE_SELECT, toMessages, type MessageRow } from "./messages";
 import { queryInBatches } from "./sql-batch";
 import type { DomainSqlStorage } from "./sql-storage";
@@ -69,16 +69,7 @@ type MentionPageRow = {
   conversation_id: string;
   conversation_kind: string;
   root_message_id: string | null;
-  dm_user_low_id: string | null;
-  dm_user_high_id: string | null;
 } & OptionalChannelSummaryColumns;
-
-type CounterpartRow = {
-  id: string;
-  handle: string;
-  display_name: string;
-  avatar_id: string | null;
-};
 
 type ThreadRootRow = {
   id: string;
@@ -89,15 +80,6 @@ type ThreadRootRow = {
   author_display_name: string;
   author_avatar_id: string | null;
 };
-
-function toAuthor(row: CounterpartRow): MessageAuthor {
-  return {
-    id: row.id,
-    handle: row.handle,
-    displayName: row.display_name,
-    avatar: deriveAvatar(row.handle, row.display_name, row.avatar_id),
-  };
-}
 
 function readMentionPage(
   sql: DomainSqlStorage,
@@ -111,9 +93,7 @@ function readMentionPage(
       m.conversation_id AS conversation_id,
       c.kind AS conversation_kind,
       m.root_message_id AS root_message_id,
-      ${channelSummaryColumns("ch")},
-      d.user_low_id AS dm_user_low_id,
-      d.user_high_id AS dm_user_high_id
+      ${channelSummaryColumns("ch")}
     FROM message_mentions mm
     JOIN messages m ON m.id = mm.message_id
     JOIN conversations c ON c.id = m.conversation_id
@@ -124,14 +104,13 @@ function readMentionPage(
     LEFT JOIN channel_members cm
       ON cm.conversation_id = c.id
      AND cm.user_id = mm.mentioned_user_id
-    LEFT JOIN dm_conversations d ON d.conversation_id = c.id
    WHERE mm.mentioned_user_id = ?
      AND m.deleted_at IS NULL
      AND (
        (ch.conversation_id IS NOT NULL AND cm.user_id IS NOT NULL)
-       OR (
-         d.conversation_id IS NOT NULL
-         AND (d.user_low_id = mm.mentioned_user_id OR d.user_high_id = mm.mentioned_user_id)
+       OR EXISTS (
+         SELECT 1 FROM dm_participants p
+          WHERE p.conversation_id = c.id AND p.user_id = mm.mentioned_user_id
        )
      )`;
   const orderAndLimit = `ORDER BY mm.created_at DESC, m.id DESC LIMIT ?`;
@@ -193,20 +172,6 @@ function readThreadRootRows(
   return rows;
 }
 
-function readCounterparts(
-  sql: DomainSqlStorage,
-  userIds: readonly string[],
-): Map<string, CounterpartRow> {
-  const rows = new Map<string, CounterpartRow>();
-  for (const row of queryInBatches<CounterpartRow, string>(sql, userIds, (placeholders, batch) => ({
-    query: `SELECT id, handle, display_name, avatar_id FROM users WHERE id IN (${placeholders})`,
-    params: batch,
-  }))) {
-    rows.set(row.id, row);
-  }
-  return rows;
-}
-
 function readConversationReadSequences(
   sql: DomainSqlStorage,
   actingUserId: string,
@@ -251,27 +216,14 @@ function readThreadReadSequences(
 
 function buildConversationContext(
   row: MentionPageRow,
-  actingUserId: string,
-  counterparts: ReadonlyMap<string, CounterpartRow>,
+  dms: ReadonlyMap<string, DirectMessageSummary>,
 ): MentionConversationContext | null {
   if (row.conversation_kind === "channel") {
     const channel = joinedChannelSummary(row.conversation_id, row);
     return channel === null ? null : { id: row.conversation_id, kind: "channel", channel, dm: null };
   }
-  if (row.conversation_kind === "dm") {
-    const counterpartId =
-      row.dm_user_low_id === actingUserId ? row.dm_user_high_id : row.dm_user_low_id;
-    if (counterpartId === null || counterpartId === actingUserId) {
-      return null;
-    }
-    const counterpart = counterparts.get(counterpartId);
-    if (counterpart === undefined) {
-      return null;
-    }
-    const dm: DirectMessageSummary = { counterpart: toAuthor(counterpart) };
-    return { id: row.conversation_id, kind: "dm", channel: null, dm };
-  }
-  return null;
+  const dm = dms.get(row.conversation_id);
+  return dm === undefined ? null : { id: row.conversation_id, kind: "dm", channel: null, dm };
 }
 
 function buildThreadContext(
@@ -342,15 +294,11 @@ export function listMentions(sql: DomainSqlStorage, input: ListMentionsInput): L
     row.root_message_id === null ? [] : [row.root_message_id],
   );
   const roots = readThreadRootRows(sql, rootIds);
-  const counterpartIds = orderedPageRows.flatMap((row) => {
-    if (row.conversation_kind !== "dm") {
-      return [];
-    }
-    const counterpartId =
-      row.dm_user_low_id === input.actingUserId ? row.dm_user_high_id : row.dm_user_low_id;
-    return counterpartId === null ? [] : [counterpartId];
-  });
-  const counterparts = readCounterparts(sql, counterpartIds);
+  const dms = readDirectMessageSummaries(
+    sql,
+    orderedPageRows.flatMap((row) => (row.conversation_kind === "dm" ? [row.conversation_id] : [])),
+    input.actingUserId,
+  );
   const conversationReads = readConversationReadSequences(
     sql,
     input.actingUserId,
@@ -362,7 +310,7 @@ export function listMentions(sql: DomainSqlStorage, input: ListMentionsInput): L
   for (let index = 0; index < orderedPageRows.length; index += 1) {
     const row = orderedPageRows[index]!;
     const message = messages[index]!;
-    const conversation = buildConversationContext(row, input.actingUserId, counterparts);
+    const conversation = buildConversationContext(row, dms);
     if (conversation === null) {
       continue;
     }

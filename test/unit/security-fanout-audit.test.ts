@@ -362,7 +362,7 @@ describe("security audit: realtime fanout authorization", () => {
         const result = tx(harness, (sql) =>
           sendDirectMessage(sql, {
             actingUserId: sender,
-            recipientUserId: recipient,
+            recipientUserIds: [recipient],
             conversationId: nextId("cnv"),
             messageId: nextId("msg"),
             body: mentionBody("dm"),

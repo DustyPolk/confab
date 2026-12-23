@@ -553,7 +553,7 @@ describe("User Avatars API", () => {
         assertConversationSummary(conversationsRes, conversation);
       }
       const bobDm = conversations.conversations.find((c) => c.kind === "dm");
-      expect(bobDm?.dm?.counterpart.avatar.imageUrl).toBe(bobAvatarUrl);
+      expect(bobDm?.dm?.counterpart?.avatar.imageUrl).toBe(bobAvatarUrl);
 
       const directoryRes = await setup.client.get("/api/members");
       const directory = directoryRes.json<MemberDirectoryResponse>();

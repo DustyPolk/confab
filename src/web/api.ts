@@ -739,20 +739,25 @@ export function sendReply(
 }
 
 /**
- * POST /api/dm/:recipientUserId/messages — sends a 1:1 DM Message, creating
- * the DM Conversation with its first Message. Retries of the same send must
+ * POST /api/dm/:recipientUserId/messages, or POST /api/group-dms/messages for
+ * several people — sends a DM Message, creating the DM Conversation with its first Message. Retries of the same send must
  * reuse the same `clientMessageId`; the server returns the canonical Message
  * and the Conversation summary.
  */
 export function sendDirectMessage(
-  recipientUserId: string,
+  recipientUserIds: readonly string[],
   input: { body: string; clientMessageId: string; attachmentIds?: string[] },
 ): Promise<SendDirectMessageResponse> {
+  const [recipientUserId = ""] = recipientUserIds;
+  const isGroup = recipientUserIds.length > 1;
   return requestJson<SendDirectMessageResponse>(
-    `/api/dm/${encodeURIComponent(recipientUserId)}/messages`,
+    isGroup
+      ? "/api/group-dms/messages"
+      : `/api/dm/${encodeURIComponent(recipientUserId)}/messages`,
     {
       method: "POST",
       body: JSON.stringify({
+        ...(isGroup ? { recipientUserIds } : {}),
         body: input.body,
         clientMessageId: input.clientMessageId,
         ...(input.attachmentIds !== undefined ? { attachmentIds: input.attachmentIds } : {}),

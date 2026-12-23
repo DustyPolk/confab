@@ -18,6 +18,8 @@ export interface AlertConversation {
   readonly id: string;
   readonly kind: ConversationKind;
   readonly channel: { readonly slug: string; readonly isGeneral: boolean } | null;
+  /** In a group DM `counterpart` is null. */
+  readonly dm: { readonly counterpart: unknown } | null;
 }
 
 /** Same tag for one Message everywhere, so a second alert for it replaces the first. */
@@ -70,7 +72,8 @@ export function formatMessageAlert(
     };
   }
 
-  const senderName = message.author.displayName;
+  const isGroup = conversation.dm !== null && conversation.dm.counterpart === null;
+  const senderName = `${message.author.displayName}${isGroup ? " (group)" : ""}`;
   const title = message.rootMessageId !== null ? `Reply from ${senderName}` : senderName;
   return {
     title,

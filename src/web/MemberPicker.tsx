@@ -228,6 +228,8 @@ export function MemberPicker({
         aria-describedby={describedBy.length > 0 ? describedBy : undefined}
         value={query}
         onChange={handleChange}
+        // It keeps the focus after a choice, so only a click can open the list again.
+        onClick={() => setOpen(true)}
         onFocus={() => {
           if (!disabled) {
             setOpen(true);

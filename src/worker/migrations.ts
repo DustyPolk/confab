@@ -1911,6 +1911,85 @@ export const MIGRATIONS: readonly Migration[] = [
         CHECK (archived_at IS NULL OR is_general = 0)`,
     ],
   },
+  {
+    version: 35,
+    name: "group_direct_messages",
+    statements: [
+      // A DM of 3 to 9 people. DMs of two stay in `dm_conversations`.
+      // `participants_key` is the sorted User IDs, so the same people have one group.
+      `CREATE TABLE group_dms (
+        conversation_id TEXT PRIMARY KEY REFERENCES conversations(id),
+        participants_key TEXT NOT NULL UNIQUE,
+        created_at TEXT NOT NULL
+      )`,
+      `CREATE TABLE group_dm_participants (
+        conversation_id TEXT NOT NULL REFERENCES group_dms(conversation_id),
+        user_id TEXT NOT NULL REFERENCES users(id),
+        PRIMARY KEY (conversation_id, user_id)
+      ) WITHOUT ROWID`,
+      `CREATE INDEX group_dm_participants_user_idx ON group_dm_participants(user_id)`,
+      `CREATE TRIGGER group_dms_requires_unused_dm
+      BEFORE INSERT ON group_dms
+      WHEN NOT EXISTS (SELECT 1 FROM conversations WHERE id = NEW.conversation_id AND kind = 'dm')
+        OR EXISTS (SELECT 1 FROM dm_conversations WHERE conversation_id = NEW.conversation_id)
+      BEGIN
+        SELECT RAISE(ABORT, 'group_dms requires a dm Conversation without participants');
+      END`,
+      `CREATE TRIGGER dm_conversations_not_a_group
+      BEFORE INSERT ON dm_conversations
+      WHEN EXISTS (SELECT 1 FROM group_dms WHERE conversation_id = NEW.conversation_id)
+      BEGIN
+        SELECT RAISE(ABORT, 'a group DM cannot also be a DM of two');
+      END`,
+      // Who is in a group never changes: a new person would see what was said before.
+      `CREATE TRIGGER group_dms_immutable
+      BEFORE UPDATE ON group_dms
+      BEGIN
+        SELECT RAISE(ABORT, 'group_dms cannot be modified after creation');
+      END`,
+      `CREATE TRIGGER group_dms_no_delete
+      BEFORE DELETE ON group_dms
+      BEGIN
+        SELECT RAISE(ABORT, 'group_dms cannot be deleted');
+      END`,
+      `CREATE TRIGGER group_dm_participants_fixed
+      BEFORE INSERT ON group_dm_participants
+      WHEN (SELECT last_sequence FROM conversations WHERE id = NEW.conversation_id) > 0
+      BEGIN
+        SELECT RAISE(ABORT, 'nobody can join a group DM');
+      END`,
+      `CREATE TRIGGER group_dm_participants_immutable
+      BEFORE UPDATE ON group_dm_participants
+      BEGIN
+        SELECT RAISE(ABORT, 'group_dm_participants cannot be modified after creation');
+      END`,
+      `CREATE TRIGGER group_dm_participants_no_delete
+      BEFORE DELETE ON group_dm_participants
+      BEGIN
+        SELECT RAISE(ABORT, 'nobody can leave a group DM');
+      END`,
+      `DROP TRIGGER messages_dm_requires_participants`,
+      `CREATE TRIGGER messages_dm_requires_participants
+      BEFORE INSERT ON messages
+      WHEN (SELECT kind FROM conversations WHERE id = NEW.conversation_id) = 'dm'
+        AND NOT EXISTS (
+          SELECT 1 FROM dm_conversations WHERE conversation_id = NEW.conversation_id
+        )
+        AND (
+          SELECT COUNT(*) FROM group_dm_participants WHERE conversation_id = NEW.conversation_id
+        ) NOT BETWEEN 3 AND 9
+      BEGIN
+        SELECT RAISE(ABORT, 'messages in a dm Conversation require DM participants');
+      END`,
+      // Everyone in every DM, of two or more. Access to a DM is decided from this.
+      `CREATE VIEW dm_participants (conversation_id, user_id) AS
+        SELECT conversation_id, user_low_id FROM dm_conversations
+        UNION ALL
+        SELECT conversation_id, user_high_id FROM dm_conversations
+        UNION ALL
+        SELECT conversation_id, user_id FROM group_dm_participants`,
+    ],
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

@@ -58,7 +58,7 @@ import { ApiRequestError, type WebTransportPort } from "./transport";
 
 export type ConversationSyncTarget =
   | { kind: "conversation"; conversationId: string }
-  | { kind: "new_dm"; recipient: MemberDirectoryEntry };
+  | { kind: "new_dm"; recipients: readonly MemberDirectoryEntry[] };
 
 export interface StreamOlderSnapshot {
   readonly hasMore: boolean;
@@ -181,6 +181,8 @@ export interface ConversationSyncEngine {
   setCallbacks(callbacks: ConversationSyncCallbacks): void;
   /** Updates the acting User author fields used for optimistic entries. */
   setCurrentUser(user: MessageAuthor): void;
+  /** Changes who a new DM is for. A Message that failed is kept, and a retry goes to these people. */
+  setRecipients(recipients: readonly MemberDirectoryEntry[]): void;
 
   // Timeline operations
   retryLoad(): void;
@@ -319,6 +321,7 @@ export function createConversationSyncEngine(
 ): ConversationSyncEngine {
   const { target, transport } = options;
   const conversationId = target.kind === "conversation" ? target.conversationId : null;
+  let recipients = target.kind === "new_dm" ? target.recipients : [];
   let currentUser: MessageAuthor = options.currentUser;
   let callbacks: ConversationSyncCallbacks = options.callbacks ?? {};
 
@@ -1150,11 +1153,10 @@ export function createConversationSyncEngine(
         }
         await callbacks.onRefreshConversations?.();
       } else {
-        const result = await transport.sendDirectMessage(target.recipient.id, {
-          body: entry.body,
-          clientMessageId: entry.clientMessageId,
-          attachmentIds,
-        });
+        const result = await transport.sendDirectMessage(
+          recipients.map(({ id }) => id),
+          { body: entry.body, clientMessageId: entry.clientMessageId, attachmentIds },
+        );
         if (generation !== timelineGeneration) {
           return;
         }
@@ -1965,6 +1967,9 @@ export function createConversationSyncEngine(
     },
     setCurrentUser(user) {
       currentUser = user;
+    },
+    setRecipients(next) {
+      recipients = next;
     },
     retryLoad,
     loadOlder: loadOlderTimeline,

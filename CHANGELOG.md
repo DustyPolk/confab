@@ -12,9 +12,12 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 ### Upgrade notes
 
 - **Take and check a backup first. You can't go back by starting the older version.** The database
-  migrates from schema 32 to 34 (Migration 33: columns for `@channel` and `@here`; Migration 34: old
-  names of Channels, and whether they are archived). An earlier image refuses the migrated data. A
-  rollback restores the snapshot from before the upgrade, without anything written since.
+  migrates from schema 32 to 35 (Migration 33: columns for `@channel` and `@here`; Migration 34: old
+  names of Channels, and whether they are archived; Migration 35: tables for group DMs). An earlier
+  image refuses the migrated data. A rollback restores the snapshot from before the upgrade, without
+  anything written since.
+- **Reload Confab in every open tab and app after the upgrade.** One that still runs the old version shows
+  "Something went wrong" once its Member is in a group DM. Reloading fixes it; nothing is lost.
 
 ### Added
 
@@ -38,6 +41,11 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   moves to an "Archived" list on the Channels page, where any member can restore it. It can still be read
   and searched, keeps its name, and nothing in it is lost. People can still delete their own Messages, and
   Admins those in public Channels. `#general` can't be archived.
+- **Group DMs.** "New direct message" takes up to eight people, so up to nine can share a DM. The same
+  people always get the same group. It is named after them, and every Message alerts the others, as in a
+  DM; each can mute it. Who is in a group never changes: to talk with someone else too, start a new
+  group, which doesn't show the old Messages. Nobody outside a group can see it or learn that it exists,
+  Admins included.
 
 ## [0.5.0-beta.1] - 2026-12-22
 

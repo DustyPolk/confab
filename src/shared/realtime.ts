@@ -887,8 +887,13 @@ function isConversationSummary(value: unknown): value is ConversationSummary {
       return false;
     }
   }
-  if (value.kind === "dm" && !isRecord(value.dm)) {
-    return false;
+  if (value.kind === "dm") {
+    if (!isRecord(value.dm)) {
+      return false;
+    }
+    if (!isRecord(value.dm.counterpart) && !Array.isArray(value.dm.group)) {
+      return false;
+    }
   }
   return (
     typeof value.id === "string" &&

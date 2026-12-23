@@ -417,6 +417,41 @@ code {
   box-shadow: 0 0 0 1.5px var(--avatar-presence-ring, var(--canvas-bg));
 }
 
+/* A group DM: two people in the space of one Avatar */
+
+.group-avatar {
+  position: relative;
+  flex: none;
+}
+
+.group-avatar--xs {
+  width: 20px;
+  height: 20px;
+}
+
+.group-avatar--sm {
+  width: 24px;
+  height: 24px;
+}
+
+.group-avatar .avatar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 70%;
+  height: 70%;
+  border-radius: var(--radius-sm);
+  font-size: 7px;
+}
+
+.group-avatar .avatar + .avatar {
+  top: auto;
+  right: 0;
+  bottom: 0;
+  left: auto;
+  box-shadow: 0 0 0 1.5px var(--avatar-presence-ring, var(--canvas-bg));
+}
+
 .avatar--sm {
   width: 24px;
   height: 24px;

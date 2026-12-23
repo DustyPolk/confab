@@ -4,6 +4,7 @@ import { useContextMenuTargets } from "./context-menu/use-context-menu-targets";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { AuthSessionResponse, ChannelSummary, MentionItem } from "../shared/api";
+import { directMessageName, directMessagePeople } from "../shared/dm";
 import { isMentionedIn } from "../shared/mentions";
 import { ApiRequestError, fetchMentions } from "./api";
 import { MarkdownBody } from "./MarkdownBody";
@@ -54,12 +55,12 @@ function destinationFor(
       : channel.isGeneral
         ? HOME_PATH
         : channelPath(channel.slug);
-  const counterpartName =
+  const dmName =
     conversation.dm !== null
-      ? identity.resolveDisplayName(conversation.dm.counterpart)
-      : "Member";
+      ? directMessageName(directMessagePeople(conversation.dm).map(identity.resolveUser))
+      : "Unknown";
   const conversationLabel =
-    channel !== null ? `#${channel.slug}` : `Direct message with ${counterpartName}`;
+    channel !== null ? `#${channel.slug}` : `Direct message with ${dmName}`;
   const contextLabel =
     channel !== null
       ? conversationLabel

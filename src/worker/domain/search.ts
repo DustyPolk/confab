@@ -10,7 +10,7 @@
  * - per-Member `search` rate limiting via the Abuse-Control module;
  * - Conversation access filtering strictly inside SQL *before* cursor
  *   pagination: only joined Channels (via `channel_members`) and participating
- *   DMs (via `dm_conversations`) are visible, with zero Admin override. The
+ *   DMs (via `dm_participants`) are visible, with zero Admin override. The
  *   SQL access check filters every row, whatever route reached it, before it
  *   can count toward a page or its cursor. Routes that do not name the
  *   caller's Conversations in the FTS5 query (see `SearchRouting`) do visit
@@ -29,7 +29,6 @@ import { deriveAvatar } from "../../shared/avatar";
 import type {
   DirectMessageSummary,
   MentionConversationContext,
-  MessageAuthor,
   SearchResultItem,
   SearchThreadContext,
 } from "../../shared/api";
@@ -47,6 +46,7 @@ import {
 } from "../../shared/search";
 import type { RateLimitConfig } from "../config";
 import { isActiveMember } from "./auth";
+import { readDirectMessageSummaries } from "./dm-summary";
 import { SEARCH_KEY_CEILING_MS, SEARCH_KEY_SLOTS } from "../migrations";
 import { MESSAGE_SELECT, toMessages, type MessageRow } from "./messages";
 import { isSearchIndexRebuilding } from "./search-index";
@@ -80,16 +80,7 @@ type SearchPageRow = {
   conversation_id: string;
   conversation_kind: string;
   root_message_id: string | null;
-  dm_user_low_id: string | null;
-  dm_user_high_id: string | null;
 } & OptionalChannelSummaryColumns;
-
-type CounterpartRow = {
-  id: string;
-  handle: string;
-  display_name: string;
-  avatar_id: string | null;
-};
 
 type ThreadRootRow = {
   id: string;
@@ -101,15 +92,6 @@ type ThreadRootRow = {
   author_display_name: string;
   author_avatar_id: string | null;
 };
-
-function toAuthor(row: CounterpartRow): MessageAuthor {
-  return {
-    id: row.id,
-    handle: row.handle,
-    displayName: row.display_name,
-    avatar: deriveAvatar(row.handle, row.display_name, row.avatar_id),
-  };
-}
 
 function resolveAuthorIdByHandle(sql: DomainSqlStorage, handle: string): string | null {
   const row = sql
@@ -126,7 +108,7 @@ const READABLE_CONVERSATIONS = `
       JOIN channels jch ON jch.conversation_id = jc.conversation_id
      WHERE jc.user_id = ?
     UNION ALL
-    SELECT conversation_id FROM dm_conversations WHERE user_low_id = ? OR user_high_id = ?`;
+    SELECT conversation_id FROM dm_participants WHERE user_id = ?`;
 
 /**
  * How a text Search reaches its matches. Naming the caller's Conversations in
@@ -267,7 +249,6 @@ function currentSlugFor(sql: DomainSqlStorage, actingUserId: string, slug: strin
       slug,
       actingUserId,
       actingUserId,
-      actingUserId,
     )
     .toArray()[0];
   return renamed?.slug ?? slug;
@@ -277,7 +258,7 @@ function readableConversationQuery(
   actingUserId: string,
   channelSlug: string | null,
 ): { readonly query: string; readonly params: DomainSqlValue[] } {
-  const params: DomainSqlValue[] = [actingUserId, actingUserId, actingUserId];
+  const params: DomainSqlValue[] = [actingUserId, actingUserId];
   let query = `SELECT r.conversation_id FROM (${READABLE_CONVERSATIONS}) r`;
   if (channelSlug !== null) {
     query += " JOIN channels ch ON ch.conversation_id = r.conversation_id WHERE ch.slug = ?";
@@ -300,7 +281,7 @@ function pageScope(input: SearchPageInput): PageScope {
     `m.conversation_id IN (${READABLE_CONVERSATIONS})`,
     "m.deleted_at IS NULL",
   ];
-  const params: DomainSqlValue[] = [input.actingUserId, input.actingUserId, input.actingUserId];
+  const params: DomainSqlValue[] = [input.actingUserId, input.actingUserId];
   if (input.channelSlug !== null) {
     clauses.push("ch.slug = ?");
     params.push(input.channelSlug);
@@ -336,14 +317,11 @@ function pageSelect(from: string, key: string, clauses: readonly string[]): stri
       m.conversation_id AS conversation_id,
       c.kind AS conversation_kind,
       m.root_message_id AS root_message_id,
-      ${channelSummaryColumns("ch")},
-      d.user_low_id AS dm_user_low_id,
-      d.user_high_id AS dm_user_high_id
+      ${channelSummaryColumns("ch")}
     FROM ${from}
     CROSS JOIN messages m ON m.search_key = ${key}
     JOIN conversations c ON c.id = m.conversation_id
     LEFT JOIN channels ch ON ch.conversation_id = c.id
-    LEFT JOIN dm_conversations d ON d.conversation_id = c.id
     WHERE ${clauses.join(" AND ")}`;
 }
 
@@ -486,7 +464,7 @@ function readFromMessages(
   if (driver === "author") {
     from = `(${READABLE_CONVERSATIONS}) r
        CROSS JOIN messages m ON m.conversation_id = r.conversation_id AND m.author_id = ?`;
-    params.push(input.actingUserId, input.actingUserId, input.actingUserId, input.authorId);
+    params.push(input.actingUserId, input.actingUserId, input.authorId);
   } else if (driver === "attachment") {
     from = `(SELECT DISTINCT message_id FROM attachments WHERE status = 'attached') a
        CROSS JOIN messages m ON m.id = a.message_id`;
@@ -503,13 +481,10 @@ function readFromMessages(
          m.conversation_id AS conversation_id,
          c.kind AS conversation_kind,
          m.root_message_id AS root_message_id,
-         ${channelSummaryColumns("ch")},
-         d.user_low_id AS dm_user_low_id,
-         d.user_high_id AS dm_user_high_id
+         ${channelSummaryColumns("ch")}
        FROM ${from}
        JOIN conversations c ON c.id = m.conversation_id
        LEFT JOIN channels ch ON ch.conversation_id = c.id
-       LEFT JOIN dm_conversations d ON d.conversation_id = c.id
        WHERE ${scope.clauses.join(" AND ")}
        ORDER BY m.created_at DESC, m.id DESC
        LIMIT ?`,
@@ -537,7 +512,6 @@ function sparseFilter(
            SELECT 1 FROM messages
             WHERE conversation_id IN (${READABLE_CONVERSATIONS}) AND author_id = ?
             LIMIT ?)`,
-        input.actingUserId,
         input.actingUserId,
         input.actingUserId,
         input.authorId,
@@ -702,43 +676,16 @@ function readThreadRootRows(
   return rows;
 }
 
-function readCounterparts(
-  sql: DomainSqlStorage,
-  userIds: readonly string[],
-): Map<string, CounterpartRow> {
-  const rows = new Map<string, CounterpartRow>();
-  for (const row of queryInBatches<CounterpartRow, string>(sql, userIds, (placeholders, batch) => ({
-    query: `SELECT id, handle, display_name, avatar_id FROM users WHERE id IN (${placeholders})`,
-    params: batch,
-  }))) {
-    rows.set(row.id, row);
-  }
-  return rows;
-}
-
 function buildConversationContext(
   row: SearchPageRow,
-  actingUserId: string,
-  counterparts: ReadonlyMap<string, CounterpartRow>,
+  dms: ReadonlyMap<string, DirectMessageSummary>,
 ): MentionConversationContext | null {
   if (row.conversation_kind === "channel") {
     const channel = joinedChannelSummary(row.conversation_id, row);
     return channel === null ? null : { id: row.conversation_id, kind: "channel", channel, dm: null };
   }
-  if (row.conversation_kind === "dm") {
-    const counterpartId =
-      row.dm_user_low_id === actingUserId ? row.dm_user_high_id : row.dm_user_low_id;
-    if (counterpartId === null || counterpartId === actingUserId) {
-      return null;
-    }
-    const counterpart = counterparts.get(counterpartId);
-    if (counterpart === undefined) {
-      return null;
-    }
-    const dm: DirectMessageSummary = { counterpart: toAuthor(counterpart) };
-    return { id: row.conversation_id, kind: "dm", channel: null, dm };
-  }
-  return null;
+  const dm = dms.get(row.conversation_id);
+  return dm === undefined ? null : { id: row.conversation_id, kind: "dm", channel: null, dm };
 }
 
 function buildThreadContext(
@@ -857,21 +804,17 @@ export function searchMessages(
     row.root_message_id === null ? [] : [row.root_message_id],
   );
   const roots = readThreadRootRows(sql, rootIds);
-  const counterpartIds = orderedPageRows.flatMap((row) => {
-    if (row.conversation_kind !== "dm") {
-      return [];
-    }
-    const counterpartId =
-      row.dm_user_low_id === input.actingUserId ? row.dm_user_high_id : row.dm_user_low_id;
-    return counterpartId === null ? [] : [counterpartId];
-  });
-  const counterparts = readCounterparts(sql, counterpartIds);
+  const dms = readDirectMessageSummaries(
+    sql,
+    orderedPageRows.flatMap((row) => (row.conversation_kind === "dm" ? [row.conversation_id] : [])),
+    input.actingUserId,
+  );
 
   const results: SearchResultItem[] = [];
   for (let index = 0; index < orderedPageRows.length; index += 1) {
     const row = orderedPageRows[index]!;
     const message = messages[index]!;
-    const conversation = buildConversationContext(row, input.actingUserId, counterparts);
+    const conversation = buildConversationContext(row, dms);
     if (conversation === null) {
       continue;
     }
