@@ -496,6 +496,8 @@ const idOf = (index) => `nightly-${dateOf(index)}`;
 /**
  * Starts a Custom emoji upload and sends only half of it. The server has reserved it by then, so a
  * snapshot holds its reservation, whose picture doesn't exist. `end` breaks the upload off.
+ * Until then a byte follows now and then, as on a very slow connection: Caddy ends an upload that
+ * sends nothing for 60 seconds, with a 499, and the snapshots take longer than that.
  */
 async function startUnfinishedUpload(client) {
   const bytes = crypto.randomBytes(UNFINISHED_UPLOAD_BYTES);
@@ -510,11 +512,19 @@ async function startUnfinishedUpload(client) {
   });
   // Breaking it off is an error of the request's own.
   request.on("error", () => {});
-  request.write(bytes.subarray(0, bytes.length / 2));
+  let sent = bytes.length / 2;
+  request.write(bytes.subarray(0, sent));
+  const trickle = setInterval(() => {
+    request.write(bytes.subarray(sent, sent + 1));
+    sent += 1;
+  }, 5_000);
   await sleep(1_000);
   return {
     answered: () => answered,
-    end: () => request.destroy(),
+    end: () => {
+      clearInterval(trickle);
+      request.destroy();
+    },
   };
 }
 
