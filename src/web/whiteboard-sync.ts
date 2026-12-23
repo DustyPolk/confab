@@ -15,6 +15,7 @@ import {
   type WhiteboardElement,
 } from "../shared/whiteboards";
 import { ContentSync, type ContentSyncOptions } from "./content-sync";
+import { isChannelArchived } from "./transport";
 
 /** Room for `{"elements":[]}` around the elements of one request. */
 const BATCH_BYTES = MAX_WHITEBOARD_SAVE_BYTES - 1_024;
@@ -119,11 +120,23 @@ export class WhiteboardSync extends ContentSync {
     if (batches.length > 0) {
       this.options.onStatus({ kind: "saving" });
     }
+    let refused: unknown = null;
     for (const batch of batches) {
       // The editor changes elements in place, also while this request is out, so
       // note what was sent. Otherwise a newer edit would count as saved.
       const sent = batch.map(({ id, version, versionNonce }) => ({ id, version, versionNonce }));
-      const { whiteboard, newer } = await this.options.save(batch);
+      let saved: SaveWhiteboardElementsResponse;
+      try {
+        saved = await this.options.save(batch);
+      } catch (caught) {
+        // An archived Channel still shows what others drew before.
+        if (!isChannelArchived(caught)) {
+          throw caught;
+        }
+        refused = caught;
+        break;
+      }
+      const { whiteboard, newer } = saved;
       if (this.stopped) {
         return;
       }
@@ -136,6 +149,9 @@ export class WhiteboardSync extends ContentSync {
     }
     if (this.reloadAll || this.announcedVersion > this.version) {
       await this.catchUp();
+    }
+    if (refused !== null) {
+      throw refused;
     }
     this.options.onStatus(
       tooLarge.length > 0

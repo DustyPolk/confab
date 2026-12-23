@@ -117,11 +117,13 @@ export function QuickSwitcher({
         searchText: `${channel.slug} #${channel.slug} ${channel.visibility} channel`,
         meta: channel.isGeneral
           ? "Default Channel"
+          : channel.archivedAt !== null
+            ? "Archived Channel"
           : channel.visibility === "private"
             ? "Private Channel"
             : "Public Channel",
         visibility: channel.visibility,
-        unreadCount: summary?.unreadCount ?? 0,
+        unreadCount: channel.archivedAt === null ? (summary?.unreadCount ?? 0) : 0,
         unreadMentionCount: summary?.unreadMentionCount ?? 0,
       });
     }

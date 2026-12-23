@@ -1,4 +1,5 @@
 import {
+  ArchiveIcon,
   AtSignIcon,
   BellIcon,
   BellOffIcon,
@@ -22,6 +23,7 @@ import {
 import type { IconName } from "./types";
 
 const ICONS: Record<IconName, (props: { size: number }) => React.JSX.Element> = {
+  archive: ArchiveIcon,
   "at-sign": AtSignIcon,
   bell: BellIcon,
   "bell-off": BellOffIcon,

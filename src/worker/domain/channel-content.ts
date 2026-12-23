@@ -4,7 +4,8 @@
  * for reads and writes (ADR-0003).
  *
  * Every request is checked in one order: active Membership, then for a write its
- * throttle, then existence, Channel access, and the delete rule. Something unknown and
+ * throttle, then existence, Channel access, for a write that the Channel is not archived,
+ * and the delete rule. Something unknown and
  * something in a private Channel the caller cannot see are both `not_found`.
  *
  * A kind that describes itself as a `ContentKind` gets listing, creating, opening,
@@ -35,9 +36,15 @@ export function toPerson(
   return { id, handle, displayName, avatar: deriveAvatar(handle, displayName, avatarId) };
 }
 
-type ChannelAccess =
-  | { status: "allowed"; visibility: "public" | "private" }
-  | AccessFailure;
+export type Archived = { status: "archived" };
+
+type AllowedChannel = {
+  status: "allowed";
+  visibility: "public" | "private";
+  /** Its members can read what is in it, and change nothing. */
+  archived: boolean;
+};
+type ChannelAccess = AllowedChannel | AccessFailure;
 
 export function checkChannelAccess(
   sql: DomainSqlStorage,
@@ -49,7 +56,7 @@ export function checkChannelAccess(
     return access;
   }
   return access.kind === "channel"
-    ? { status: "allowed", visibility: access.visibility }
+    ? { status: "allowed", visibility: access.visibility, archived: access.archived }
     : { status: "not_found" };
 }
 
@@ -97,8 +104,13 @@ export interface ContentAccess<Item extends { conversationId: string }> {
   find(sql: DomainSqlStorage, id: string): Item | null;
 }
 
-type OpenItem<Item> = { status: "ok"; item: Item; visibility: "public" | "private" };
+type OpenItem<Item> = Omit<AllowedChannel, "status"> & { status: "ok"; item: Item };
 export type Opened<Item> = OpenItem<Item> | AccessFailure;
+
+/** What stops every write to what is in an archived Channel. */
+function unlessArchived<Access extends { status: string }>(access: Access): Access | Archived {
+  return "archived" in access && access.archived === true ? { status: "archived" } : access;
+}
 
 /** Opens a Channel to create something in it, which counts against the Member's throttle. */
 export function admitToChannel(
@@ -107,10 +119,10 @@ export function admitToChannel(
   input: ChannelRefInput,
   rateLimit: RateLimitConfig,
   nowMs: number,
-): ChannelAccess | RateLimited {
+): ChannelAccess | RateLimited | Archived {
   return (
     admitWrite(sql, input.actingUserId, writeBucket, rateLimit, nowMs) ??
-    checkChannelAccess(sql, input.conversationId, input.actingUserId)
+    unlessArchived(checkChannelAccess(sql, input.conversationId, input.actingUserId))
   );
 }
 
@@ -129,7 +141,7 @@ export function openContent<Item extends { conversationId: string }>(
   }
   const access = checkChannelAccess(sql, item.conversationId, actingUserId);
   return access.status === "allowed"
-    ? { status: "ok", item, visibility: access.visibility }
+    ? { status: "ok", item, visibility: access.visibility, archived: access.archived }
     : access;
 }
 
@@ -140,10 +152,10 @@ export function admitToContent<Item extends { conversationId: string }>(
   input: ContentRefInput,
   rateLimit: RateLimitConfig,
   nowMs: number,
-): Opened<Item> | RateLimited {
+): Opened<Item> | RateLimited | Archived {
   return (
     admitWrite(sql, input.actingUserId, kind.writeBucket, rateLimit, nowMs) ??
-    openContent(sql, kind, input)
+    unlessArchived(openContent(sql, kind, input))
   );
 }
 
@@ -204,7 +216,11 @@ export interface RenameContentInput extends ContentRefInput {
 }
 
 export type ListContentResult<Item> = { status: "ok"; items: Item[] } | AccessFailure;
-export type WriteContentResult<Item> = { status: "ok"; item: Item } | AccessFailure | RateLimited;
+export type WriteContentResult<Item> = 
+  | { status: "ok"; item: Item }
+  | AccessFailure
+  | RateLimited
+  | Archived;
 export type CreateContentResult<Item> = WriteContentResult<Item> | { status: "limit_reached" };
 /** `item` is what was deleted. */
 export type DeleteContentResult<Item> = WriteContentResult<Item> | { status: "not_allowed" };

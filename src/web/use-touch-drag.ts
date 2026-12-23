@@ -89,7 +89,7 @@ export function useTouchDrag(board: RefObject<HTMLElement | null>, handlers: Tou
       const touch = event.touches[0];
       const target =
         event.target instanceof Element && event.target.closest(".property-popup") === null
-          ? event.target.closest<HTMLElement>("[data-task-id]")
+          ? event.target.closest<HTMLElement>('[data-task-id][draggable="true"]')
           : null;
       if (event.touches.length !== 1 || touch === undefined || target === null) {
         cancel();

@@ -210,6 +210,7 @@ export interface TrackedThreadUnread {
 /**
  * Computes the alert-eligible unread count for one Conversation respecting its
  * Notification preference:
+ * - an archived Channel: always `0`, because it is not in the sidebar.
  * - `"muted"`: always `0` (suppresses tab-title counts, alerts, and chimes).
  * - `"mentions"`: direct unread Mentions (`unreadMentionCount`) plus
  *   non-mention unread Replies in participated Threads (preserving server-
@@ -225,7 +226,7 @@ export function computeConversationAlertUnreadCount(
   liveAllThreadReplyCount = 0,
 ): number {
   const preference: NotificationPreferenceLevel = conversation.notificationPreference;
-  if (preference === "muted") {
+  if (preference === "muted" || (conversation.channel?.archivedAt ?? null) !== null) {
     return 0;
   }
 

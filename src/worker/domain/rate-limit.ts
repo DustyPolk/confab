@@ -232,7 +232,7 @@ export function adminWorkspaceRateLimitBucket(userId: string): string {
   return `${POLICY_BUCKET_PREFIX.adminWorkspace}${userId}`;
 }
 
-/** Channel creation is throttled per Member to curb slug probing and immutable Channel spam. */
+/** Channel creation and renaming are throttled together per Member, to curb slug probing and Channel spam. */
 export function channelCreateRateLimitBucket(userId: string): string {
   return `${POLICY_BUCKET_PREFIX.channelCreate}${userId}`;
 }

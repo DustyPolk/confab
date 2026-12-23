@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { AuthSessionResponse, MemberDirectoryEntry } from "../shared/api";
 import { formatThreadReplyCount } from "../shared/threads";
+import { useIsArchived } from "./archived";
 import { LoadingNote, useConnection } from "./connection";
 import { useAppMenuActions } from "./context-menu/app-actions";
 import { findSentMessage, resolveMessageRegionMenu } from "./context-menu/message-region";
@@ -180,16 +181,17 @@ export function ThreadPanel({
   const groupedReplies = useMemo(() => groupTimelineEntries(thread.entries), [thread.entries]);
 
   const appActions = useAppMenuActions();
+  const archived = useIsArchived();
   const messageMenuTargets = useContextMenuTargets((target) =>
     !serverReached ? null : resolveMessageRegionMenu(target, {
       viewerId: userId,
       canModeratePublicChannel,
       wired: {
         openThread: false,
-        edit: true,
+        edit: !archived,
         delete: true,
-        react: true,
-        pin: onPinMessage !== undefined && onUnpinMessage !== undefined,
+        react: !archived,
+        pin: !archived && onPinMessage !== undefined && onUnpinMessage !== undefined,
       },
       findMessage: (messageId) =>
         (rootEntry !== null ? findSentMessage([rootEntry], messageId) : null) ??
@@ -293,7 +295,9 @@ export function ThreadPanel({
                 <p className="muted">
                   {rootTombstoned
                     ? "This message was deleted. No new replies can be added."
-                    : "Start the conversation with a Reply."}
+                    : archived
+                      ? "This Channel is archived. No new replies can be added."
+                      : "Start the conversation with a Reply."}
                 </p>
               </div>
             ) : (
@@ -341,6 +345,10 @@ export function ThreadPanel({
         >
           This message was deleted. Existing replies remain readable, and no new replies can be
           added.
+        </p>
+      ) : archived ? (
+        <p className="thread-tombstone-note muted" data-testid="thread-archived-note" role="note">
+          This Channel is archived. No new replies can be added.
         </p>
       ) : (
         <MessageStreamComposer

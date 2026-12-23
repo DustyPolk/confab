@@ -197,6 +197,10 @@ Coverage in these tickets:
 - `test/unit/channel-mentions.test.ts` — whom `@channel` and `@here` alert (current members, never the
   author, only online members for `@here`), plain text in Replies and DMs, unread counts and the
   Mentions view, edits that end one but never start one, deletion, and no Thread participation.
+- `test/unit/channel-rename.test.ts` — who may rename and archive a Channel, old names and who sees
+  them, another Channel taking a name, the limit of 20, and the rate limit.
+- `test/unit/channel-names.test.ts` — which Channel an address leads to, and that an open one stays open
+  while it is renamed.
 - `test/unit/channel-alert.test.ts` — when the composer asks before a Channel-wide Mention, and how
   many people it says are alerted.
 - `test/unit/mention-view.test.ts` — pure Mentions-view helpers: opaque Mention cursor
@@ -392,11 +396,14 @@ Coverage in these tickets:
   isolation, window recovery); `GET /api/members` active-only picker data with exactly ID, Handle,
   display name, and derived Avatar (ordered, no emails/roles/status/timestamps), exclusion of
   deactivated Members, reactivation, and 401/405 handling.
+- `test/integration/channel-archive.test.ts` — goes through every route that writes: each one that
+  changes something in a Channel is refused in an archived Channel, or is on a short list of what still
+  works. Also restoring, searching, and what outsiders see.
 - `test/integration/channels.test.ts` — public directory (only public Channels, `#general` first,
   per-Member joined state, 401 for unauthenticated/deactivated callers, 405/allow); Channel
   creation (normalization, 1–50 boundaries, reserved `general`, duplicate/global conflicts,
   unsupported control rejection, atomic Conversation/Channel/creator membership, auto-join,
-  Origin/auth/JSON bounds, no rename/archive/delete routes); Conversation summaries (joined public
+  Origin/auth/JSON bounds, no delete route); Conversation summaries (joined public
   and private Channels only, `#general`-first ordering, stable `lastActivityAt`/`unreadCount`/
   `unreadMentionCount` fields, no emails, 401/405); public join/leave (idempotency, access removal,
   rejoin, `#general` refusals, byte-identical private/unknown responses, Admin public join with no
@@ -697,6 +704,9 @@ Coverage in these tickets:
   unavailable reset states for forged/revoked/used/missing links; and mobile-width rendering of
   Members, picker, Workspace settings, and reset pages without horizontal overflow (the signed-in
   Member landing assertion is scoped to the header banner because `#general` lists Members).
+- `test/browser/channel-settings.spec.ts` — renaming a Channel that someone else is typing in, links with
+  old names, and an archived Channel being read-only everywhere until a member restores it. The same by
+  touch is in `phone.spec.ts`.
 - `test/browser/channels.spec.ts` — public Channel creation in `/channels` with client validation
   (required, malformed, reserved), server duplicate-slug conflict, auto-join and navigation to the
   Channel view, directory join/open/leave with sidebar updates, public non-member join affordance

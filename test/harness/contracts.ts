@@ -42,7 +42,16 @@ import type { HttpResponse } from "./http";
 
 export type ContractResponse = Pick<HttpResponse, "bodyText">;
 
-const CHANNEL_KEYS = ["id", "isGeneral", "joined", "slug", "topic", "visibility"] as const;
+const CHANNEL_KEYS = [
+  "archivedAt",
+  "id",
+  "isGeneral",
+  "joined",
+  "previousSlugs",
+  "slug",
+  "topic",
+  "visibility",
+] as const;
 const CONVERSATION_PIN_KEYS = ["message", "pinnedAt", "pinnedBy", "rootSequence"] as const;
 const DM_SUMMARY_KEYS = ["counterpart"] as const;
 const CONVERSATION_KEYS = [
@@ -215,7 +224,13 @@ export function assertChannelSummary(response: ContractResponse, value: unknown)
     typeof record.joined !== "boolean" ||
     !isNullableString(record.topic) ||
     (typeof record.topic === "string" &&
-      (Array.from(record.topic).length < 1 || Array.from(record.topic).length > 250))
+      (Array.from(record.topic).length < 1 || Array.from(record.topic).length > 250)) ||
+    !isNullableString(record.archivedAt) ||
+    !Array.isArray(record.previousSlugs) ||
+    !record.previousSlugs.every(
+      (previous: Record<string, unknown> | null) =>
+        isNonEmptyString(previous?.slug) && isNonEmptyString(previous?.until),
+    )
   ) {
     fail(response, "Response is missing a valid Channel summary");
   }

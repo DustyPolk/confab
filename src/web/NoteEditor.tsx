@@ -17,6 +17,7 @@ import * as Y from "yjs";
 
 import { NOTE_NAME_MAX_LENGTH, type Note, type NoteDetailResponse } from "../shared/notes";
 import type { ApiRequestError } from "./api";
+import { useIsArchived } from "./archived";
 import { AutosaveText } from "./AutosaveText";
 import type { SyncStatus } from "./content-sync";
 import { insideCode } from "./note-blocks";
@@ -82,6 +83,11 @@ export default function NoteEditor({
   onReceived,
   onLost,
 }: NoteEditorProps): React.JSX.Element {
+  const archived = useIsArchived();
+  const [outdated, setOutdated] = useState(false);
+  const readOnly = archived || outdated;
+  const readOnlyRef = useRef(readOnly);
+  readOnlyRef.current = readOnly;
   const [doc] = useState(() => {
     const created = new Y.Doc();
     for (const update of readUpdates(loaded.detail)) {
@@ -106,15 +112,17 @@ export default function NoteEditor({
     ],
     // The Content-Security-Policy blocks added style tags. notes.css has these rules.
     injectCSS: false,
+    editable: !readOnly,
     // A phone would open its keyboard over the text.
-    autofocus: !touch && noteBlocks(doc).length === 0 ? "end" : false,
+    autofocus: !readOnly && !touch && noteBlocks(doc).length === 0 ? "end" : false,
     editorProps: {
-      attributes: {
+      attributes: () => ({
         class: "note-text",
         role: "textbox",
         "aria-label": "Note text",
         "aria-multiline": "true",
-      },
+        "aria-readonly": String(readOnlyRef.current),
+      }),
       scrollMargin: 24,
       scrollThreshold: 24,
     },
@@ -132,7 +140,7 @@ export default function NoteEditor({
         save: (update) => saveNote(noteId, update),
         onStatus,
         onLost,
-        onOutdated: () => editor.setEditable(false),
+        onOutdated: () => setOutdated(true),
       },
       loaded.detail,
     );
@@ -155,6 +163,15 @@ export default function NoteEditor({
       sync.reconnected();
     }
   }, [sync, reconnectCount]);
+
+  useLayoutEffect(() => {
+    editor.setEditable(!readOnly);
+  }, [editor, readOnly]);
+  useEffect(() => {
+    if (!archived) {
+      sync?.restored();
+    }
+  }, [sync, archived]);
 
   useEffect(() => {
     const warn = (event: BeforeUnloadEvent): void => {
@@ -231,8 +248,8 @@ export default function NoteEditor({
           <EditorContent editor={editor} className="note-content" />
         </div>
       </div>
-      {menu === null ? null : <BlockMenu editor={editor} menu={menu} area={scroller} />}
-      {touch ? (
+      {menu === null || readOnly ? null : <BlockMenu editor={editor} menu={menu} area={scroller} />}
+      {readOnly ? null : touch ? (
         <div
           ref={dock}
           className="note-dock"

@@ -7,10 +7,10 @@ request each. A batch starts only after the one before it is merged.
 
 1. Saved drafts and Markdown lists (tickets 01 and 02).
 2. `@channel` and `@here` (ticket 03).
-3. Renaming and archiving a Channel.
+3. Renaming and archiving a Channel (tickets 04 and 05).
 4. Group DMs.
 
-Tickets for batches 3 and 4 are written when their batch starts.
+The ticket for batch 4 is written when it starts.
 
 ## Decisions
 

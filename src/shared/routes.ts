@@ -109,7 +109,7 @@ export function isConversationRoute(route: AppRoute): route is ConversationRoute
   }
 }
 
-/** Builds the SPA path for one Channel from its immutable slug. */
+/** Builds the SPA path for one Channel. */
 export function channelPath(slug: string): string {
   return `${CHANNEL_DIRECTORY_PATH}/${encodeURIComponent(slug)}`;
 }
@@ -132,6 +132,12 @@ export function parseChannelPath(pathname: string): string | null {
     return null;
   }
   return CHANNEL_SLUG_PATTERN.test(decoded) ? decoded : null;
+}
+
+/** The same page of a Channel, under another name of it. */
+export function withChannelSlug(pathname: string, slug: string): string {
+  const [, directory, , ...rest] = pathname.split("/");
+  return ["", directory, encodeURIComponent(slug), ...rest].join("/");
 }
 
 /** Builds the SPA path for a Channel's Notes, or for one of them. */

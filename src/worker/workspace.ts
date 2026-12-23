@@ -152,7 +152,13 @@ import {
   listChannelMembers as listChannelMembersInTransaction,
   listPublicChannels as listPublicChannelsInTransaction,
   removeChannelMember as removeChannelMemberInTransaction,
+  renameChannel as renameChannelInTransaction,
+  setChannelArchived as setChannelArchivedInTransaction,
   updateChannelTopic as updateChannelTopicInTransaction,
+  type RenameChannelInput,
+  type RenameChannelResult,
+  type SetChannelArchivedInput,
+  type SetChannelArchivedResult,
   type AddChannelMemberInput,
   type AddChannelMemberResult,
   type CreateChannelInput,
@@ -527,6 +533,11 @@ const SEARCH_INDEX_REBUILD = {
 
 /** A counted attempt left a bucket behind, which the maintenance alarm has to prune. */
 const PRUNE_RATE_LIMIT_BUCKETS: WorkspacePostCommitEffects = { maintenance: "ensure_alarm" };
+
+/** Sends every member who may read the Conversation their own summary of it. */
+function conversationUpdated(conversationId: string): RealtimePublishEffect {
+  return { kind: "conversation.updated", conversationId };
+}
 
 /** Post-commit effects of one Member joining, leaving, being added to, or removed from a Channel. */
 function channelMembershipEffects(
@@ -1747,7 +1758,43 @@ export class Workspace extends DurableObject<Env> {
                   conversationId: result.channel.id,
                   affectedUserIds: [input.actingUserId],
                 },
+                ...result.tookSlugFrom.map(conversationUpdated),
               ]
+            : undefined,
+        maintenance: "ensure_alarm",
+      }),
+    );
+  }
+
+  /** Renames a Channel and tells its members, and those of a Channel that lost the name. */
+  async renameChannel(input: RenameChannelInput): Promise<RenameChannelResult> {
+    return this.runner.run(
+      (sql, nowMs) =>
+        renameChannelInTransaction(sql, input, resolveRateLimit(this.env, "channelCreate"), nowMs),
+      (result) => ({
+        publishRealtime:
+          result.status === "renamed" && result.changed
+            ? [input.channelId, ...result.tookSlugFrom].map(conversationUpdated)
+            : undefined,
+        maintenance: "ensure_alarm",
+      }),
+    );
+  }
+
+  /** Archives a Channel or brings it back, and tells its members. */
+  async setChannelArchived(input: SetChannelArchivedInput): Promise<SetChannelArchivedResult> {
+    return this.runner.run(
+      (sql, nowMs) =>
+        setChannelArchivedInTransaction(
+          sql,
+          input,
+          resolveRateLimit(this.env, "channelTopic"),
+          nowMs,
+        ),
+      (result) => ({
+        publishRealtime:
+          result.status === "ok" && result.changed
+            ? [conversationUpdated(input.channelId)]
             : undefined,
         maintenance: "ensure_alarm",
       }),
@@ -1774,7 +1821,7 @@ export class Workspace extends DurableObject<Env> {
           : {
               publishRealtime:
                 result.status === "updated" && result.changed
-                  ? [{ kind: "conversation.updated", conversationId: input.channelId }]
+                  ? [conversationUpdated(input.channelId)]
                   : undefined,
               maintenance: "ensure_alarm",
             },

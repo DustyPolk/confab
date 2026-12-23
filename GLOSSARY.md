@@ -103,6 +103,10 @@ _Avoid_: Room, group, server
 A short human-readable description of a Channel's current purpose, shown in the Channel header.
 _Avoid_: Channel description, subtitle, purpose
 
+**Archived Channel**:
+A Channel that its members closed to changes: it can be read and searched, and any member can restore it.
+_Avoid_: Deleted Channel, closed Channel
+
 **Channel member**:
 A User with access to a Channel; channel membership grants posting and full retained history.
 _Avoid_: Subscriber, follower

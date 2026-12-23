@@ -29,7 +29,6 @@
  */
 import { deriveAvatar } from "../../shared/avatar";
 import type {
-  ChannelSummary,
   DirectMessageSummary,
   MentionConversationContext,
   MentionItem,
@@ -41,6 +40,11 @@ import {
   mentionRootExcerpt,
   type MentionCursor,
 } from "../../shared/mentions";
+import {
+  channelSummaryColumns,
+  joinedChannelSummary,
+  type OptionalChannelSummaryColumns,
+} from "./channel-summary";
 import { isMentionUnread } from "../../shared/read-state";
 import { isActiveMember } from "./auth";
 import { MESSAGE_SELECT, toMessages, type MessageRow } from "./messages";
@@ -65,13 +69,9 @@ type MentionPageRow = {
   conversation_id: string;
   conversation_kind: string;
   root_message_id: string | null;
-  channel_slug: string | null;
-  channel_visibility: string | null;
-  channel_is_general: number | null;
-  channel_topic: string | null;
   dm_user_low_id: string | null;
   dm_user_high_id: string | null;
-};
+} & OptionalChannelSummaryColumns;
 
 type CounterpartRow = {
   id: string;
@@ -111,10 +111,7 @@ function readMentionPage(
       m.conversation_id AS conversation_id,
       c.kind AS conversation_kind,
       m.root_message_id AS root_message_id,
-      ch.slug AS channel_slug,
-      ch.visibility AS channel_visibility,
-      ch.is_general AS channel_is_general,
-      ch.topic AS channel_topic,
+      ${channelSummaryColumns("ch")},
       d.user_low_id AS dm_user_low_id,
       d.user_high_id AS dm_user_high_id
     FROM message_mentions mm
@@ -258,21 +255,8 @@ function buildConversationContext(
   counterparts: ReadonlyMap<string, CounterpartRow>,
 ): MentionConversationContext | null {
   if (row.conversation_kind === "channel") {
-    if (
-      row.channel_slug === null ||
-      (row.channel_visibility !== "public" && row.channel_visibility !== "private")
-    ) {
-      return null;
-    }
-    const channel: ChannelSummary = {
-      id: row.conversation_id,
-      slug: row.channel_slug,
-      visibility: row.channel_visibility,
-      isGeneral: Number(row.channel_is_general) === 1,
-      joined: true,
-      topic: row.channel_topic ?? null,
-    };
-    return { id: row.conversation_id, kind: "channel", channel, dm: null };
+    const channel = joinedChannelSummary(row.conversation_id, row);
+    return channel === null ? null : { id: row.conversation_id, kind: "channel", channel, dm: null };
   }
   if (row.conversation_kind === "dm") {
     const counterpartId =

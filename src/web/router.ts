@@ -29,6 +29,7 @@ export {
   channelWhiteboardsPath,
   dmConversationPath,
   parseAppRoute,
+  withChannelSlug,
   parseChannelPath,
   parseDirectMessagePath,
   parseMessageSequenceQuery,

@@ -314,11 +314,11 @@ h3#content-heading {
   text-align: left;
 }
 
-button.property {
+button.property:not(:disabled) {
   cursor: pointer;
 }
 
-button.property:hover,
+button.property:not(:disabled):hover,
 button.property[aria-expanded="true"] {
   background: var(--surface-hover);
 }

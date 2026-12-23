@@ -32,7 +32,7 @@ import type { Message } from "../../shared/api";
 import { MAX_DISTINCT_REACTIONS_PER_MESSAGE } from "../../shared/reactions";
 import type { RateLimitConfig } from "../config";
 import { isActiveMember } from "./auth";
-import { checkConversationAccess } from "./conversation-access";
+import { checkConversationChangeAccess } from "./conversation-access";
 import {
   findMessageAccessRow,
   findMessageById,
@@ -66,6 +66,7 @@ export type ReactionMutationResult =
   | { status: "member_required" }
   | { status: "message_not_found" }
   | { status: "message_deleted" }
+  | { status: "archived" }
   | { status: "rate_limited"; retryAfterSeconds: number };
 
 export type AddReactionResult = ReactionMutationResult | { status: "reaction_limit_reached" };
@@ -75,7 +76,13 @@ type TargetResolution =
   | { ok: true; row: MessageAccessRow }
   | {
       ok: false;
-      status: "forbidden" | "not_found" | "member_required" | "message_not_found" | "message_deleted";
+      status:
+        | "forbidden"
+        | "not_found"
+        | "member_required"
+        | "archived"
+        | "message_not_found"
+        | "message_deleted";
     };
 
 /**
@@ -93,7 +100,7 @@ function resolveReactionTarget(
   if (row === null) {
     return { ok: false, status: "message_not_found" };
   }
-  const access = checkConversationAccess(sql, row.conversation_id, actingUserId);
+  const access = checkConversationChangeAccess(sql, row.conversation_id, actingUserId);
   if (access.status !== "allowed") {
     return { ok: false, status: access.status };
   }

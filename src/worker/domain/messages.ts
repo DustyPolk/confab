@@ -60,6 +60,7 @@ import {
 import { isActiveAdmin, isActiveMember } from "./auth";
 import {
   checkConversationAccess,
+  checkConversationChangeAccess,
   checkConversationPostAccess,
   readConversationAudience,
 } from "./conversation-access";
@@ -794,6 +795,7 @@ export type SendMessageResult =
   | { status: "not_found" }
   | { status: "member_required" }
   | { status: "dm_participant_not_active" }
+  | { status: "archived" }
   | { status: "rate_limited"; retryAfterSeconds: number };
 
 /**
@@ -1147,6 +1149,7 @@ export type EditMessageResult =
   | { status: "message_not_found" }
   | { status: "not_author" }
   | { status: "message_deleted" }
+  | { status: "archived" }
   | { status: "rate_limited"; retryAfterSeconds: number };
 
 /**
@@ -1191,7 +1194,7 @@ export function editMessage(
   if (row === null) {
     return { status: "message_not_found" };
   }
-  const access = checkConversationAccess(sql, row.conversation_id, input.actingUserId);
+  const access = checkConversationChangeAccess(sql, row.conversation_id, input.actingUserId);
   if (access.status !== "allowed") {
     return { status: access.status };
   }
@@ -1279,7 +1282,8 @@ export type DeleteMessageResult =
  * for deletion), bumps the root's Thread version when a Reply is deleted (so
  * reply counts and last-reply metadata can decrease), preserves existing
  * Replies when a root is deleted, and leaves identity, sequence, and Thread
- * relation intact. Callers run this inside one DO transaction and fan out
+ * relation intact. An archived Channel allows deletion too: people must be able to
+ * take back what they wrote. Callers run this inside one DO transaction and fan out
  * `message.deleted` after commit.
  */
 export function deleteMessage(

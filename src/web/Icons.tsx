@@ -359,6 +359,15 @@ export function SlidersIcon({ size = 16, ...props }: IconProps): React.JSX.Eleme
   );
 }
 
+export function ArchiveIcon({ size = 15, ...props }: IconProps): React.JSX.Element {
+  return (
+    <svg {...iconAttrs(size, props)}>
+      <rect x="3" y="4" width="14" height="3.5" rx="1" />
+      <path d="M4.5 7.5v7a1.5 1.5 0 0 0 1.5 1.5h8a1.5 1.5 0 0 0 1.5-1.5v-7M8.2 10.5h3.6" />
+    </svg>
+  );
+}
+
 export function PinIcon({ size = 15, ...props }: IconProps): React.JSX.Element {
   return (
     <svg {...iconAttrs(size, props)}>

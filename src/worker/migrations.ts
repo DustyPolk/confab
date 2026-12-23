@@ -1882,6 +1882,35 @@ export const MIGRATIONS: readonly Migration[] = [
         CHECK (channel_mention IN ('channel', 'here'))`,
     ],
   },
+  {
+    version: 34,
+    name: "channel_rename_and_archive",
+    statements: [
+      // Members can rename every Channel but #general, whose name the table's CHECK fixes.
+      `DROP TRIGGER channels_immutable`,
+      `CREATE TRIGGER channels_immutable
+      BEFORE UPDATE OF conversation_id, visibility, is_general, created_at ON channels
+      WHEN NEW.conversation_id != OLD.conversation_id
+        OR NEW.visibility != OLD.visibility
+        OR NEW.is_general != OLD.is_general
+        OR NEW.created_at != OLD.created_at
+      BEGIN
+        SELECT RAISE(ABORT, 'channels cannot be modified after creation');
+      END`,
+      // Names that links to a Channel may still use. Two Channels can have had the same
+      // name, one after the other.
+      `CREATE TABLE channel_previous_slugs (
+        conversation_id TEXT NOT NULL REFERENCES channels(conversation_id),
+        slug TEXT NOT NULL,
+        until TEXT NOT NULL,
+        PRIMARY KEY (conversation_id, slug)
+      ) WITHOUT ROWID`,
+      `CREATE INDEX channel_previous_slugs_slug_idx ON channel_previous_slugs(slug)`,
+      // Set while the Channel is archived, which makes it read-only.
+      `ALTER TABLE channels ADD COLUMN archived_at TEXT DEFAULT NULL
+        CHECK (archived_at IS NULL OR is_general = 0)`,
+    ],
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

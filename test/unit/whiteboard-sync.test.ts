@@ -222,6 +222,29 @@ describe("WhiteboardSync", () => {
     expect([server.saves, editor.lost]).toEqual([4, [404]]);
   });
 
+  it("keeps what an archived Channel refused, and saves it once the Channel is back", async () => {
+    const server = new FakeServer();
+    const editor = openEditor(server);
+    server.failWith = new ApiRequestError(409, "channel_archived", "Archived.");
+    editor.draw(shape("a"));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(server.saves).toBe(1);
+    expect(editor.statuses.at(-1)).toEqual({ kind: "refused", message: "Archived." });
+    // What someone else drew just before still arrives.
+    server.failWith = null;
+    server.save([shape("b")]);
+    server.failWith = new ApiRequestError(409, "channel_archived", "Archived.");
+    editor.sync.versionAnnounced(server.version);
+    await settle();
+    expect([...editor.live()].sort()).toEqual(["a1", "b1"]);
+    expect(editor.statuses.at(-1)?.kind).toBe("refused");
+    server.failWith = null;
+    editor.sync.restored();
+    await settle();
+    expect(server.elements.has("a")).toBe(true);
+    expect(editor.statuses.at(-1)).toEqual({ kind: "saved" });
+  });
+
   it("sends the last edits when it is closed", async () => {
     const server = new FakeServer();
     const editor = openEditor(server);

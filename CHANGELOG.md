@@ -12,9 +12,9 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 ### Upgrade notes
 
 - **Take and check a backup first. You can't go back by starting the older version.** The database
-  migrates from schema 32 to 33 (Migration 33: columns for `@channel` and `@here`). An earlier image
-  refuses the migrated data. A rollback restores the snapshot from before the upgrade, without anything
-  written since.
+  migrates from schema 32 to 34 (Migration 33: columns for `@channel` and `@here`; Migration 34: old
+  names of Channels, and whether they are archived). An earlier image refuses the migrated data. A
+  rollback restores the snapshot from before the upgrade, without anything written since.
 
 ### Added
 
@@ -30,6 +30,14 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   six or more members in the Channel, Confab asks first and says how many people it alerts. They don't
   work in Threads or DMs, and adding one while editing alerts nobody. New Members can't take `channel`,
   `here`, or `everyone` as a Handle; a Member who has one keeps it.
+- **Renaming Channels.** Any member can rename a Channel, from the "…" button beside its name, the
+  sidebar's menu, or the Members screen on a phone. The new name shows for everyone at once, and people
+  who have it open stay where they are. Links with an old name keep working until another Channel takes
+  that name; Confab remembers the last 20 names of a Channel. `#general` can't be renamed.
+- **Archiving Channels.** Any member can archive a Channel. It becomes read-only, leaves the sidebar, and
+  moves to an "Archived" list on the Channels page, where any member can restore it. It can still be read
+  and searched, keeps its name, and nothing in it is lost. People can still delete their own Messages, and
+  Admins those in public Channels. `#general` can't be archived.
 
 ## [0.5.0-beta.1] - 2026-12-22
 

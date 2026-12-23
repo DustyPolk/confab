@@ -109,14 +109,18 @@ describe("Public Channel directory", () => {
           isGeneral: true,
           joined: true,
           topic: null,
+          archivedAt: null,
+          previousSlugs: [],
         },
       ]);
       const general = body.channels[0];
       expect(general).toEqual(admin.session.generalChannel);
       expect(Object.keys(general ?? {}).sort()).toEqual([
+        "archivedAt",
         "id",
         "isGeneral",
         "joined",
+        "previousSlugs",
         "slug",
         "topic",
         "visibility",
@@ -181,9 +185,11 @@ describe("Channel creation", () => {
       const publicBody = publicCreate.json<CreateChannelResponse>();
       expect(Object.keys(publicBody)).toEqual(["channel"]);
       expect(Object.keys(publicBody.channel).sort()).toEqual([
+        "archivedAt",
         "id",
         "isGeneral",
         "joined",
+        "previousSlugs",
         "slug",
         "topic",
         "visibility",
@@ -196,6 +202,8 @@ describe("Channel creation", () => {
         isGeneral: false,
         joined: true,
         topic: null,
+        archivedAt: null,
+        previousSlugs: [],
       } satisfies ChannelSummary);
 
       // A second public Channel by an ordinary Member sorts by slug after #general.
@@ -220,6 +228,8 @@ describe("Channel creation", () => {
         isGeneral: false,
         joined: true,
         topic: null,
+        archivedAt: null,
+        previousSlugs: [],
       });
 
       // The public directory lists public Channels only, with per-Member joined state.
@@ -392,12 +402,10 @@ describe("Channel creation", () => {
       expect(oversized.status).toBe(413);
       expect(oversized.json<ApiErrorBody>().error.code).toBe("payload_too_large");
 
-      // There are no rename, archive, or delete controls: item routes do not exist.
+      // A Channel can't be deleted, or changed as a whole: item routes do not exist.
       for (const [method, path] of [
         ["PATCH", `/api/channels/${existingId}`],
         ["DELETE", `/api/channels/${existingId}`],
-        ["POST", `/api/channels/${existingId}/archive`],
-        ["POST", `/api/channels/${existingId}/rename`],
         ["PUT", `/api/channels/${existingId}`],
       ] as const) {
         const response = await admin.client.request(method, path, { json: { slug: "renamed" } });

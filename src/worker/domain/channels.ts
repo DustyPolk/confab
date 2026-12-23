@@ -1,9 +1,9 @@
 /**
  * Channels and Channel membership against the Workspace DO database.
  *
- * A Channel is a Conversation with an immutable lowercase slug, immutable
- * visibility, and a fixed `#general` marker; Channels are never renamed,
- * archived, or deleted. Channel membership is the access boundary for Channel
+ * A Channel is a Conversation with a lowercase slug, immutable visibility, and
+ * a fixed `#general` marker. Any member may rename or archive any Channel but
+ * `#general`; Channels are never deleted. Channel membership is the access boundary for Channel
  * content, and `#general` membership is automatic for every active Member.
  * Admins have no special Channel-membership authority: every active Member is
  * treated the same here, and callers must run these functions inside a DO
@@ -18,6 +18,11 @@ import type {
 import type { RateLimitConfig } from "../config";
 import { isActiveAdmin, isActiveMember } from "./auth";
 import {
+  channelSummaryColumns,
+  toChannelSummary,
+  type ChannelSummaryColumns,
+} from "./channel-summary";
+import {
   channelCreateRateLimitBucket,
   channelTopicRateLimitBucket,
   consumeRateLimit,
@@ -25,14 +30,13 @@ import {
 import { initializeConversationReadPosition } from "./read-state";
 import type { DomainSqlStorage } from "./sql-storage";
 
-type ChannelRow = {
-  id: string;
-  slug: string;
-  visibility: string;
-  is_general: number;
-  topic: string | null;
-  joined: number;
-};
+/**
+ * How many earlier names of one Channel keep working. Every summary carries them, so
+ * they can't pile up without end.
+ */
+export const MAX_PREVIOUS_CHANNEL_SLUGS = 20;
+
+type ChannelRow = ChannelSummaryColumns & { id: string };
 
 /**
  * Public Channels in display order (`#general` first, then slugs A-Z), with
@@ -41,10 +45,7 @@ type ChannelRow = {
  */
 const PUBLIC_CHANNEL_SELECT = `SELECT
     c.conversation_id AS id,
-    c.slug,
-    c.visibility,
-    c.is_general,
-    c.topic,
+    ${channelSummaryColumns("c")},
     EXISTS (
       SELECT 1
         FROM channel_members cm
@@ -61,53 +62,26 @@ const PUBLIC_CHANNEL_SELECT = `SELECT
  */
 const JOINED_CHANNEL_SELECT = `SELECT
     c.conversation_id AS id,
-    c.slug,
-    c.visibility,
-    c.is_general,
-    c.topic,
-    1 AS joined
+    ${channelSummaryColumns("c")}
   FROM channel_members cm
   JOIN channels c ON c.conversation_id = cm.conversation_id
  WHERE cm.user_id = ?
  ORDER BY c.is_general DESC, c.slug ASC`;
 
-function toChannelSummary(row: ChannelRow): ChannelSummary {
-  return channelSummaryFromRow(row, Number(row.joined) === 1);
-}
-
-type ChannelLookupRow = {
-  id: string;
-  slug: string;
-  visibility: string;
-  is_general: number;
-  topic: string | null;
-};
-
 const CHANNEL_LOOKUP_SELECT = `SELECT
-    conversation_id AS id,
-    slug,
-    visibility,
-    is_general,
-    topic
-  FROM channels
- WHERE conversation_id = ?`;
+    c.conversation_id AS id,
+    ${channelSummaryColumns("c")}
+  FROM channels c
+ WHERE c.conversation_id = ?`;
 
-function channelSummaryFromRow(
-  row: Pick<ChannelLookupRow, "id" | "slug" | "visibility" | "is_general" | "topic">,
+/** Checks nothing. */
+function readChannel(
+  sql: DomainSqlStorage,
+  channelId: string,
   joined: boolean,
-): ChannelSummary {
-  return {
-    id: row.id,
-    slug: row.slug,
-    visibility: row.visibility === "private" ? "private" : "public",
-    isGeneral: Number(row.is_general) === 1,
-    joined,
-    topic: row.topic ?? null,
-  };
-}
-
-function readChannelRow(sql: DomainSqlStorage, channelId: string): ChannelLookupRow | undefined {
-  return sql.exec<ChannelLookupRow>(CHANNEL_LOOKUP_SELECT, channelId).toArray()[0];
+): ChannelSummary | null {
+  const row = sql.exec<ChannelRow>(CHANNEL_LOOKUP_SELECT, channelId).toArray()[0];
+  return row === undefined ? null : toChannelSummary(row.id, row, joined);
 }
 
 function isChannelMember(sql: DomainSqlStorage, channelId: string, userId: string): boolean {
@@ -212,8 +186,11 @@ export function listPublicChannels(
   if (!isActiveMember(sql, input.actingUserId)) {
     return { status: "forbidden" };
   }
-  const rows = sql.exec<ChannelRow>(PUBLIC_CHANNEL_SELECT, input.actingUserId).toArray();
-  return { status: "ok", channels: rows.map(toChannelSummary) };
+  const channels = sql
+    .exec<ChannelRow & { joined: number }>(PUBLIC_CHANNEL_SELECT, input.actingUserId)
+    .toArray()
+    .map((row) => toChannelSummary(row.id, row, Number(row.joined) === 1));
+  return { status: "ok", channels };
 }
 
 /** Lists every Channel the given User belongs to, including private Channels. */
@@ -221,7 +198,42 @@ export function listJoinedChannels(sql: DomainSqlStorage, userId: string): Chann
   return sql
     .exec<ChannelRow>(JOINED_CHANNEL_SELECT, userId)
     .toArray()
-    .map(toChannelSummary);
+    .map((row) => toChannelSummary(row.id, row, true));
+}
+
+/**
+ * Whether a Channel has this name now. Earlier names are free to take.
+ *
+ * Known, accepted limitation: slugs are unique across public and private Channels, so
+ * `slug_taken` lets any Member confirm a guessed private slug. Creating and renaming
+ * share one throttle to curb that.
+ */
+function isSlugTaken(sql: DomainSqlStorage, slug: string): boolean {
+  return (
+    sql.exec("SELECT 1 AS present FROM channels WHERE slug = ?", slug).toArray().length > 0
+  );
+}
+
+/**
+ * Ends the use of `slug` as an earlier name of other Channels, once a Channel has it.
+ * Returns the Channels that lost it. For a private Channel nothing changes: losing the
+ * name would tell people outside it that it exists. Its own members' apps prefer the
+ * Channel that has the name now, and the others go on to the earlier one.
+ */
+function takeOverPreviousSlug(
+  sql: DomainSqlStorage,
+  { slug, visibility }: Pick<ChannelSummary, "slug" | "visibility">,
+): string[] {
+  if (visibility === "private") {
+    return [];
+  }
+  return sql
+    .exec<{ id: string }>(
+      "DELETE FROM channel_previous_slugs WHERE slug = ? RETURNING conversation_id AS id",
+      slug,
+    )
+    .toArray()
+    .map(({ id }) => id);
 }
 
 export interface CreateChannelInput {
@@ -236,7 +248,12 @@ export interface CreateChannelInput {
 }
 
 export type CreateChannelResult =
-  | { status: "created"; channel: ChannelSummary }
+  | {
+      status: "created";
+      channel: ChannelSummary;
+      /** Channels whose links with this name now lead to the new Channel. */
+      tookSlugFrom: string[];
+    }
   | { status: "forbidden" }
   | { status: "slug_taken" }
   | { status: "rate_limited"; retryAfterSeconds: number };
@@ -244,7 +261,7 @@ export type CreateChannelResult =
 /**
  * Atomically creates a public or private Channel (Conversation + Channel +
  * creator membership) for an active Member. Throttled per Member without
- * clearing on success to curb private-slug probing and immutable Channel spam.
+ * clearing on success to curb private-slug probing and Channel spam.
  * Slugs are globally unique, case-insensitively (the caller normalizes and the
  * database stores lowercase); `#general` and malformed slugs are refused before
  * this call. The creator is auto-joined to the new Channel and starts at the
@@ -270,12 +287,7 @@ export function createChannel(
   if (!rate.allowed) {
     return { status: "rate_limited", retryAfterSeconds: rate.retryAfterSeconds };
   }
-  // Known, accepted limitation: slugs are unique across public and private
-  // Channels, so `slug_taken` lets any Member confirm a guessed private slug.
-  const existing = sql
-    .exec<{ present: number }>("SELECT 1 AS present FROM channels WHERE slug = ?", input.slug)
-    .toArray();
-  if (existing.length > 0) {
+  if (isSlugTaken(sql, input.slug)) {
     return { status: "slug_taken" };
   }
 
@@ -305,6 +317,7 @@ export function createChannel(
 
   return {
     status: "created",
+    tookSlugFrom: takeOverPreviousSlug(sql, input),
     channel: {
       id: input.channelId,
       slug: input.slug,
@@ -312,6 +325,8 @@ export function createChannel(
       isGeneral: false,
       joined: true,
       topic: null,
+      archivedAt: null,
+      previousSlugs: [],
     },
   };
 }
@@ -343,15 +358,15 @@ export function joinChannel(
   if (!isActiveMember(sql, input.actingUserId)) {
     return { status: "forbidden" };
   }
-  const row = readChannelRow(sql, input.channelId);
-  if (row === undefined) {
+  const channel = readChannel(sql, input.channelId, true);
+  if (channel === null) {
     return { status: "not_found" };
   }
-  if (Number(row.is_general) === 1) {
+  if (channel.isGeneral) {
     return { status: "general_fixed" };
   }
   const alreadyMember = isChannelMember(sql, input.channelId, input.actingUserId);
-  if (row.visibility === "private" && !alreadyMember) {
+  if (channel.visibility === "private" && !alreadyMember) {
     return { status: "not_found" };
   }
   if (!alreadyMember) {
@@ -366,7 +381,7 @@ export function joinChannel(
     // idempotent and never resets an advanced position.
     initializeConversationReadPosition(sql, input.channelId, input.actingUserId, nowMs);
   }
-  return { status: "joined", channel: channelSummaryFromRow(row, true), changed: !alreadyMember };
+  return { status: "joined", channel, changed: !alreadyMember };
 }
 
 export interface LeaveChannelInput {
@@ -391,21 +406,21 @@ export function leaveChannel(sql: DomainSqlStorage, input: LeaveChannelInput): L
   if (!isActiveMember(sql, input.actingUserId)) {
     return { status: "forbidden" };
   }
-  const row = readChannelRow(sql, input.channelId);
-  if (row === undefined) {
+  const channel = readChannel(sql, input.channelId, true);
+  if (channel === null) {
     return { status: "not_found" };
   }
-  if (Number(row.is_general) === 1) {
+  if (channel.isGeneral) {
     return { status: "general_fixed" };
   }
   const alreadyMember = isChannelMember(sql, input.channelId, input.actingUserId);
-  if (row.visibility === "private" && !alreadyMember) {
+  if (channel.visibility === "private" && !alreadyMember) {
     return { status: "not_found" };
   }
   if (alreadyMember) {
     deleteChannelMembership(sql, input.channelId, input.actingUserId);
   }
-  return { status: "left", channel: channelSummaryFromRow(row, false), changed: alreadyMember };
+  return { status: "left", channel: { ...channel, joined: false }, changed: alreadyMember };
 }
 
 export interface ListChannelMembersInput {
@@ -432,12 +447,12 @@ export function listChannelMembers(
   if (!isActiveMember(sql, input.actingUserId)) {
     return { status: "forbidden" };
   }
-  const row = readChannelRow(sql, input.channelId);
-  if (row === undefined) {
+  const channel = readChannel(sql, input.channelId, true);
+  if (channel === null) {
     return { status: "not_found" };
   }
   if (!isChannelMember(sql, input.channelId, input.actingUserId)) {
-    return row.visibility === "private" ? { status: "not_found" } : { status: "member_required" };
+    return channel.visibility === "private" ? { status: "not_found" } : { status: "member_required" };
   }
   return { status: "ok", members: listActiveChannelMemberEntries(sql, input.channelId) };
 }
@@ -471,15 +486,15 @@ export function addChannelMember(
   if (!isActiveMember(sql, input.actingUserId)) {
     return { status: "forbidden" };
   }
-  const row = readChannelRow(sql, input.channelId);
-  if (row === undefined) {
+  const channel = readChannel(sql, input.channelId, true);
+  if (channel === null) {
     return { status: "not_found" };
   }
-  if (Number(row.is_general) === 1) {
+  if (channel.isGeneral) {
     return { status: "general_fixed" };
   }
   if (!isChannelMember(sql, input.channelId, input.actingUserId)) {
-    return row.visibility === "private" ? { status: "not_found" } : { status: "member_required" };
+    return channel.visibility === "private" ? { status: "not_found" } : { status: "member_required" };
   }
 
   const target = sql
@@ -543,15 +558,15 @@ export function removeChannelMember(
   if (!isActiveMember(sql, input.actingUserId)) {
     return { status: "forbidden" };
   }
-  const row = readChannelRow(sql, input.channelId);
-  if (row === undefined) {
+  const channel = readChannel(sql, input.channelId, true);
+  if (channel === null) {
     return { status: "not_found" };
   }
-  if (Number(row.is_general) === 1) {
+  if (channel.isGeneral) {
     return { status: "general_fixed" };
   }
   if (!isChannelMember(sql, input.channelId, input.actingUserId)) {
-    return row.visibility === "private" ? { status: "not_found" } : { status: "member_required" };
+    return channel.visibility === "private" ? { status: "not_found" } : { status: "member_required" };
   }
 
   const target = sql
@@ -580,6 +595,7 @@ export type UpdateChannelTopicResult =
   | { status: "admin_required" }
   | { status: "not_found" }
   | { status: "member_required" }
+  | { status: "archived" }
   | { status: "rate_limited"; retryAfterSeconds: number };
 
 /**
@@ -590,7 +606,8 @@ export type UpdateChannelTopicResult =
  * - `#general` requires active `Admin` authority (`admin_required` for ordinary Members);
  * - all other Channels require active Channel membership (`member_required`
  *   for unjoined public Channels, `not_found` for inaccessible private Channels
- *   with zero Admin override per ADR-0003).
+ *   with zero Admin override per ADR-0003);
+ * - an archived Channel refuses (`archived`).
  */
 export function updateChannelTopic(
   sql: DomainSqlStorage,
@@ -614,20 +631,23 @@ export function updateChannelTopic(
     return { status: "rate_limited", retryAfterSeconds: rate.retryAfterSeconds };
   }
 
-  const row = readChannelRow(sql, input.channelId);
-  if (row === undefined) {
+  const channel = readChannel(sql, input.channelId, true);
+  if (channel === null) {
     return { status: "not_found" };
   }
-  if (Number(row.is_general) === 1) {
+  if (channel.isGeneral) {
     if (!isActiveAdmin(sql, input.actingUserId)) {
       return { status: "admin_required" };
     }
   } else if (!isChannelMember(sql, input.channelId, input.actingUserId)) {
-    return row.visibility === "private" ? { status: "not_found" } : { status: "member_required" };
+    return channel.visibility === "private" ? { status: "not_found" } : { status: "member_required" };
   }
 
-  const currentTopic = row.topic ?? null;
-  const changed = currentTopic !== input.topic;
+  if (channel.archivedAt !== null) {
+    return { status: "archived" };
+  }
+
+  const changed = channel.topic !== input.topic;
   if (changed) {
     sql.exec(
       "UPDATE channels SET topic = ? WHERE conversation_id = ?",
@@ -638,6 +658,188 @@ export function updateChannelTopic(
   return {
     status: "updated",
     changed,
-    channel: channelSummaryFromRow({ ...row, topic: input.topic }, true),
+    channel: { ...channel, topic: input.topic },
   };
+}
+
+type ChannelChangeRefusal =
+  | { status: "forbidden" }
+  | { status: "not_found" }
+  | { status: "member_required" }
+  | { status: "general_fixed" }
+  | { status: "rate_limited"; retryAfterSeconds: number };
+
+/** What renaming and archiving share: any member may, and never for `#general`. */
+function admitToChannelSettings(
+  sql: DomainSqlStorage,
+  { actingUserId, channelId }: { actingUserId: string; channelId: string },
+  bucket: string,
+  rateLimit: RateLimitConfig,
+  nowMs: number,
+): { status: "allowed"; channel: ChannelSummary } | ChannelChangeRefusal {
+  if (!isActiveMember(sql, actingUserId)) {
+    return { status: "forbidden" };
+  }
+  const rate = consumeRateLimit(
+    sql,
+    { bucket, maxAttempts: rateLimit.maxAttempts, windowSeconds: rateLimit.windowSeconds },
+    nowMs,
+  );
+  if (!rate.allowed) {
+    return { status: "rate_limited", retryAfterSeconds: rate.retryAfterSeconds };
+  }
+  const channel = readChannel(sql, channelId, true);
+  if (channel === null) {
+    return { status: "not_found" };
+  }
+  if (channel.isGeneral) {
+    return { status: "general_fixed" };
+  }
+  if (!isChannelMember(sql, channelId, actingUserId)) {
+    return channel.visibility === "private"
+      ? { status: "not_found" }
+      : { status: "member_required" };
+  }
+  return { status: "allowed", channel };
+}
+
+export interface RenameChannelInput {
+  actingUserId: string;
+  channelId: string;
+  /** Validated lowercase slug. */
+  slug: string;
+}
+
+export type RenameChannelResult =
+  | {
+      status: "renamed";
+      channel: ChannelSummary;
+      changed: boolean;
+      /** Other Channels whose links with this name now lead here. */
+      tookSlugFrom: string[];
+    }
+  | { status: "slug_taken" }
+  | { status: "archived" }
+  | ChannelChangeRefusal;
+
+/**
+ * Renames a Channel. Any member may, and an Admin has no more say than others. The old
+ * name goes on leading here for those who can open the Channel, until a public Channel
+ * takes it. Counts against the same throttle as creating one, because both can tell
+ * whether a name is in use.
+ */
+export function renameChannel(
+  sql: DomainSqlStorage,
+  input: RenameChannelInput,
+  rateLimit: RateLimitConfig,
+  nowMs: number = Date.now(),
+): RenameChannelResult {
+  const admitted = admitToChannelSettings(
+    sql,
+    input,
+    channelCreateRateLimitBucket(input.actingUserId),
+    rateLimit,
+    nowMs,
+  );
+  if (admitted.status !== "allowed") {
+    return admitted;
+  }
+  const { channel } = admitted;
+  if (channel.archivedAt !== null) {
+    return { status: "archived" };
+  }
+  if (channel.slug === input.slug) {
+    return { status: "renamed", channel, changed: false, tookSlugFrom: [] };
+  }
+  if (isSlugTaken(sql, input.slug)) {
+    return { status: "slug_taken" };
+  }
+
+  sql.exec(
+    "UPDATE channels SET slug = ? WHERE conversation_id = ?",
+    input.slug,
+    input.channelId,
+  );
+  // Back to a name it had before.
+  sql.exec(
+    "DELETE FROM channel_previous_slugs WHERE conversation_id = ? AND slug = ?",
+    input.channelId,
+    input.slug,
+  );
+  const tookSlugFrom = takeOverPreviousSlug(sql, {
+    slug: input.slug,
+    visibility: channel.visibility,
+  });
+  sql.exec(
+    "INSERT INTO channel_previous_slugs (conversation_id, slug, until) VALUES (?, ?, ?)",
+    input.channelId,
+    channel.slug,
+    new Date(nowMs).toISOString(),
+  );
+  sql.exec(
+    `DELETE FROM channel_previous_slugs
+      WHERE conversation_id = ?
+        AND slug NOT IN (
+          SELECT slug FROM channel_previous_slugs
+           WHERE conversation_id = ?
+           ORDER BY until DESC, slug ASC
+           LIMIT ?
+        )`,
+    input.channelId,
+    input.channelId,
+    MAX_PREVIOUS_CHANNEL_SLUGS,
+  );
+  return { status: "renamed", channel: requireChannel(sql, input.channelId), changed: true, tookSlugFrom };
+}
+
+export interface SetChannelArchivedInput {
+  actingUserId: string;
+  channelId: string;
+  archived: boolean;
+}
+
+export type SetChannelArchivedResult =
+  | { status: "ok"; channel: ChannelSummary; changed: boolean }
+  | ChannelChangeRefusal;
+
+/**
+ * Archives a Channel, or brings it back as it was. Any member may do either.
+ * Archiving only sets `archived_at`; `checkConversationChangeAccess` and Channel
+ * content's `admitToChannel` and `admitToContent` are what make it read-only.
+ */
+export function setChannelArchived(
+  sql: DomainSqlStorage,
+  input: SetChannelArchivedInput,
+  rateLimit: RateLimitConfig,
+  nowMs: number = Date.now(),
+): SetChannelArchivedResult {
+  const admitted = admitToChannelSettings(
+    sql,
+    input,
+    channelTopicRateLimitBucket(input.actingUserId),
+    rateLimit,
+    nowMs,
+  );
+  if (admitted.status !== "allowed") {
+    return admitted;
+  }
+  const { channel } = admitted;
+  if ((channel.archivedAt !== null) === input.archived) {
+    return { status: "ok", channel, changed: false };
+  }
+  const archivedAt = input.archived ? new Date(nowMs).toISOString() : null;
+  sql.exec(
+    "UPDATE channels SET archived_at = ? WHERE conversation_id = ?",
+    archivedAt,
+    input.channelId,
+  );
+  return { status: "ok", channel: { ...channel, archivedAt }, changed: true };
+}
+
+function requireChannel(sql: DomainSqlStorage, channelId: string): ChannelSummary {
+  const channel = readChannel(sql, channelId, true);
+  if (channel === null) {
+    throw new Error("A Channel change did not leave a readable Channel.");
+  }
+  return channel;
 }

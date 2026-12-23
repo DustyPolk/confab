@@ -112,8 +112,10 @@ are ever sent.
 | `DELETE /api/admin/members/:userId/password-resets/:resetId` | Admin | Requires a same-origin `Origin` and shares the per-Admin member-mutation throttle; cancels a pending reset link and returns `{ "member" }`. `404 password_reset_not_found` for an unknown one, `409 password_reset_not_pending` for one that is no longer pending. |
 | `GET /api/auth/me/admin-reset` | Active session | Returns `{ "reset": null }` or the pending reset link an Admin made for the caller: `{ "reset": { "id", "createdBy", "createdAt", "expiresAt" } }`. Never the link itself. |
 | `DELETE /api/auth/me/admin-reset/:resetId` | Active session | Requires a same-origin `Origin` and is throttled per Member (`ADMIN_RESET_CANCEL_RATE_LIMIT_*`, `20 / 900s`); cancels that link. Any other id is `404 password_reset_not_found`. |
-| `GET /api/channels` | Active session | Lists public Channels including `#general` with `{ "id", "slug", "visibility", "isGeneral", "joined" }`, ordered `#general` first then slug. Private Channels are never listed. |
+| `GET /api/channels` | Active session | Lists public Channels including `#general` with `{ "id", "slug", "visibility", "isGeneral", "joined", "topic", "archivedAt", "previousSlugs" }`, ordered `#general` first then slug. Private Channels are never listed. |
 | `POST /api/channels` | Active session | Requires a same-origin `Origin`; accepts `slug` (1–50 lowercase letters, digits, or hyphens, trimmed and lowercased) and `visibility` (`public`/`private`), rejects reserved `general`, duplicates (`409 slug_taken`), and unsupported fields; atomically creates the Channel and the creator's membership and returns `201 { "channel": { … } }`. |
+| `PATCH /api/channels/:channelId/name` | Channel member | Renames a Channel. See [Renaming and archiving](#renaming-and-archiving). |
+| `POST /api/channels/:channelId/archive`, `POST /api/channels/:channelId/restore` | Channel member | Makes a Channel read-only, or brings it back. See [Renaming and archiving](#renaming-and-archiving). |
 | `POST /api/channels/:channelId/join` | Active session | Joins a public Channel idempotently; refuses `#general` (`403 general_channel_fixed`); non-members of a private Channel get `404 channel_not_found`; returns the Channel summary with `joined: true`. |
 | `POST /api/channels/:channelId/leave` | Active session | Leaves a Channel idempotently and drops access immediately; refuses `#general`; non-members of a private Channel get `404 channel_not_found`; returns the Channel summary with `joined: false`. |
 | `GET /api/channels/:channelId/members` | Channel member | Lists the Channel's active Members as `{ "members": [{ "id", "handle", "displayName", "avatar" }] }` (never emails). Non-members of a public Channel get `403 channel_member_required`; non-members of a private Channel get `404 channel_not_found`. |
@@ -383,8 +385,9 @@ cannot, it says so and keeps what it showed.
 
 ## Channels and Channel membership
 
-Channels are named Conversations with an immutable lowercase slug and immutable visibility; there
-is no rename, archive, delete, topic, description, owner, or Channel-role control. `#general` is
+Channels are named Conversations with a unique lowercase slug and immutable visibility. Any member can
+rename, archive, and restore one (see [Renaming and archiving](#renaming-and-archiving)); there is no
+delete, owner, or Channel-role control. `#general` is
 fixed, public, automatically shared by every active Member, and cannot be joined or left through
 membership actions. Migration 2 already provided `conversations`, `channels` (unique `general`
 singleton, immutable and no-delete triggers), and `channel_members` (with a trigger blocking deletion
@@ -394,7 +397,8 @@ of `#general` membership), so ticket 07 adds **no schema migration**; ticket 08 
 Conversation read positions and Thread participation (see [Read state and unread counts](#read-state-and-unread-counts)).
 
 - **Public directory:** `GET /api/channels` is available to any active Member and returns
-  `{ "channels": [{ "id", "slug", "visibility", "isGeneral", "joined" }] }`, ordered `#general`
+  `{ "channels": [{ "id", "slug", "visibility", "isGeneral", "joined", "topic", "archivedAt",
+  "previousSlugs" }] }`, ordered `#general`
   first and then slugs A–Z, with `joined` computed for the caller. Only `public` Channels appear:
   private Channels are never listed, even for their members (joined private Channels appear in the
   caller's Conversations instead). Unauthenticated and deactivated callers receive `401`.
@@ -408,8 +412,8 @@ Conversation read positions and Thread participation (see [Read state and unread
   explicitly with per-field `422` errors. The Workspace DO transaction creates the Conversation,
   the Channel, the creator's `channel_members` row, and the creator's Conversation read position
   (at the newest sequence, `0` for a new Channel) atomically, and returns
-  `201 { "channel": { … } }` with `joined: true`. There are no item `PATCH`/`DELETE`, archive, or
-  rename routes; unknown item paths return `404 not_found`.
+  `201 { "channel": { … } }` with `joined: true`. There are no item `PATCH`/`DELETE`
+  routes; unknown item paths return `404 not_found`.
 - **Joining and leaving public Channels:** `POST /api/channels/:channelId/join` joins a public
   Channel and is idempotent; repeating it returns the same `200 { "channel": { … "joined": true } }`
   without duplicating membership. Existing members of a private Channel get the same idempotent
@@ -2260,6 +2264,35 @@ Governed by [ADR-0007](adr/0007-ephemeral-websocket-presence.md):
   on sign-out and refreshing from `presence.snapshot` on reconnect) and renders a green online dot
   on `UserAvatar` in DM sidebar rows, DM headers, `MemberPicker`, and `ChannelMembersPanel` — never
   on deactivated Users.
+
+## Renaming and archiving
+
+Both need membership of the Channel, not an Admin: an Admin outside a private Channel gets the same
+`404 channel_not_found` as for an unknown one. `#general` refuses both (`403 general_channel_fixed`).
+Migration 34 adds what they store.
+
+- **Renaming (`PATCH /api/channels/:channelId/name`, body `{ "slug" }`):**
+  - The same rules as at creation, and the same rate limit (`CHANNEL_CREATE_RATE_LIMIT_*`), because both
+    can probe which names exist. Returns `200 { channel }`; `409 slug_taken` for a name in use.
+  - The old name goes into `channel_previous_slugs`, at most 20 per Channel. A `ChannelSummary` lists
+    them as `previousSlugs: [{ "slug", "until" }]`, so only people who can see the Channel learn them. The
+    web app finds the Channel for an address: the one with that name now, or else the last to have it.
+  - A public Channel that takes a name removes it from the old names of all others. A private Channel
+    does not, because that would tell people outside it that it exists.
+  - Search's `in:#name` follows an old name in the same way.
+  - An open Channel stays open in the web app, with what is being typed, and only its address changes.
+- **Archiving (`POST /api/channels/:channelId/archive` and `/restore`):**
+  - Rate-limited with topics (`CHANNEL_TOPIC_RATE_LIMIT_*`). Returns `200 { channel }` with `archivedAt`,
+    also when nothing changed.
+  - Every change in an archived Channel is refused with `409 channel_archived`: Messages, Replies, edits,
+    Reactions, Pins, the topic, the name, and everything in Projects, Whiteboards, and Notes. Deleting a
+    Message, joining, leaving, adding and removing members, reading, and notification settings still work.
+  - The web app leaves it out of the sidebar and the unread count, and lists it under "Archived" in
+    `/channels`: a public one for everyone, a private one only for its members. Edits to a Note or a
+    Whiteboard that were not saved yet stay in the open page and are saved after a restore.
+- Both broadcast `conversation.updated` to the Channel's members.
+- `test/unit/channel-rename.test.ts`, `test/unit/channel-names.test.ts`,
+  `test/integration/channel-archive.test.ts`, and `test/browser/channel-settings.spec.ts` cover them.
 
 ## Channel topics and Conversation Pins (v0.2)
 

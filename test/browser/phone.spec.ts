@@ -1,7 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import type { AuthSessionResponse } from "../../src/shared/api";
-import { completeFirstRunSetup, joinViaInvite, sendMessage, uniquePassword } from "../harness";
+import { completeFirstRunSetup, createChannel, joinViaInvite, sendMessage, uniquePassword } from "../harness";
 import { horizontalOverflow, signInThroughUi, waitForRealtimeConnected, withApp } from "./support";
 
 /**
@@ -329,6 +329,66 @@ test("alerts a whole Channel from a phone after asking", async ({ page }) => {
     const sent = page.getByRole("listitem").filter({ hasText: "lunch?" });
     await expect(sent.getByTestId("channel-mention-chip")).toHaveText("@channel");
     await expect(dialog).toHaveCount(0);
+  });
+});
+
+test("renames, archives, and restores a Channel by touch", async ({ page }) => {
+  await withApp(async (app) => {
+    const password = uniquePassword("phone-admin");
+    const setup = await completeFirstRunSetup(app, {
+      workspaceName: "Phone",
+      email: "phone-admin@example.test",
+      handle: "dana",
+      displayName: "Dana Admin",
+      password,
+    });
+    const { channel } = await createChannel(setup.client, { slug: "plans" });
+    await signInThroughUi(page, app, "phone-admin@example.test", password);
+    await page.goto(`${app.baseUrl}/channels/plans`);
+    await waitForRealtimeConnected(page);
+    const composer = page.getByLabel("Message text");
+    await composer.fill("Half a thought");
+
+    // Someone else renames it while Dana types.
+    await tap(page, composer);
+    await setup.client.patch(`/api/channels/${channel.id}/name`, { json: { slug: "ideas" } });
+    await expect(page).toHaveURL(/\/channels\/ideas$/);
+    await expect(composer).toBeFocused();
+    await expect(composer).toHaveValue("Half a thought");
+
+    const members = page.getByTestId("channel-members-toggle");
+    await tap(page, members);
+    await tap(page, page.getByRole("button", { name: "Rename channel" }));
+    const rename = page.getByRole("dialog", { name: "Rename #ideas" });
+    await rename.getByRole("textbox").fill("dreams");
+    await expectFullWidth(page);
+    await tap(page, rename.getByRole("button", { name: "Rename" }));
+    await expect(rename).toHaveCount(0);
+    await expect(page).toHaveURL(/\/channels\/dreams$/);
+
+    await tap(page, page.getByRole("button", { name: "Archive channel" }));
+    const archive = page.getByRole("dialog", { name: "Archive #dreams?" });
+    await expectFullWidth(page);
+    await tap(page, archive.getByRole("button", { name: "Archive" }));
+    await expect(archive).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Restore channel" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Rename channel" })).toHaveCount(0);
+    await tap(page, page.getByRole("button", { name: "Close members" }));
+
+    const notice = page.getByTestId("archived-notice");
+    const restore = notice.getByRole("button", { name: "Restore" });
+    expect((await restore.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    await expectFullWidth(page);
+    await tap(page, page.getByRole("link", { name: "Back" }));
+    await expect(page.getByRole("link", { name: /general/ })).toBeVisible();
+    await expect(page.getByRole("link", { name: /dreams/ })).toHaveCount(0);
+    await page.goto(`${app.baseUrl}/channels`);
+    const archived = page.getByRole("region", { name: "Archived" });
+    await archived.scrollIntoViewIfNeeded();
+    await expectFullWidth(page);
+    await tap(page, archived.getByRole("link", { name: "Open #dreams" }));
+    await tap(page, restore);
+    await expect(composer).toHaveValue("Half a thought");
   });
 });
 

@@ -33,6 +33,8 @@ function channelSummary(
       isGeneral: slug === "general",
       joined: true,
       topic: null,
+      archivedAt: null,
+      previousSlugs: [],
     },
     dm: null,
     lastActivityAt: null,
@@ -508,6 +510,20 @@ describe("notification-preference.updated and computeAlertUnreadCount", () => {
     });
     expect(unmatched.matched).toBe(false);
     expect(unmatched.conversations).toEqual(current);
+  });
+
+  it("leaves an archived Channel out of the alert count", () => {
+    const channel = channelSummary("chn_a", "old", {
+      unreadCount: 3,
+      unreadMentionCount: 2,
+      notificationPreference: "all",
+    });
+    expect(computeAlertUnreadCount([channel])).toBeGreaterThan(0);
+    expect(
+      computeAlertUnreadCount([
+        { ...channel, channel: { ...channel.channel!, archivedAt: "2026-01-01T00:00:00.000Z" } },
+      ]),
+    ).toBe(0);
   });
 
   it("computes alertUnreadCount respecting all, mentions (including participated Thread replies), and muted", () => {

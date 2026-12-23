@@ -216,6 +216,7 @@ export type SendReplyResult =
   | { status: "not_found" }
   | { status: "member_required" }
   | { status: "dm_participant_not_active" }
+  | { status: "archived" }
   | { status: "thread_not_found" }
   | { status: "message_deleted" }
   | { status: "rate_limited"; retryAfterSeconds: number };

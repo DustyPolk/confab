@@ -279,6 +279,34 @@ describe("NoteSync", () => {
     expect(two.read()).toEqual(["b"]);
   });
 
+  it("keeps what an archived Channel refused, and saves it once the Channel is back", async () => {
+    const server = new FakeServer();
+    const editor = openEditor(server);
+    server.failWith = new ApiRequestError(409, "channel_archived", "Archived.");
+    editor.add(0, "a");
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(server.saves).toBe(1);
+    expect(editor.outdated()).toBe(0);
+    expect(editor.statuses.at(-1)).toEqual({ kind: "refused", message: "Archived." });
+    expect(editor.sync.hasUnsavedChanges()).toBe(true);
+    // Someone else's text from just before still arrives.
+    server.failWith = null;
+    const other = openEditor(server);
+    other.add(0, "b");
+    await settle();
+    server.failWith = new ApiRequestError(409, "channel_archived", "Archived.");
+    editor.sync.versionAnnounced(server.version);
+    await settle();
+    expect([...editor.read()].sort()).toEqual(["a", "b"]);
+    expect(server.read()).toEqual(["b"]);
+    expect(editor.statuses.at(-1)?.kind).toBe("refused");
+    server.failWith = null;
+    editor.sync.restored();
+    await settle();
+    expect([...server.read()].sort()).toEqual(["a", "b"]);
+    expect(editor.statuses.at(-1)).toEqual({ kind: "saved" });
+  });
+
   it("stops when the text format is newer, or access is lost", async () => {
     const server = new FakeServer();
     const saving = openEditor(server);

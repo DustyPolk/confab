@@ -2,6 +2,7 @@ import { useState } from "react";
 
 import type { ConversationPin } from "../shared/api";
 import { ApiRequestError } from "./api";
+import { useIsArchived } from "./archived";
 import { CloseIcon, PaperclipIcon, PinIcon } from "./Icons";
 import { useAppMenuActions } from "./context-menu/app-actions";
 import { resolveMessageRegionMenu } from "./context-menu/message-region";
@@ -76,11 +77,12 @@ export function ConversationPinsPanel({
   }
 
   const appActions = useAppMenuActions();
+  const archived = useIsArchived();
   const menuTargets = useContextMenuTargets((target) =>
     resolveMessageRegionMenu(target, {
       viewerId: currentUserId,
       canModeratePublicChannel: false,
-      wired: { openThread: false, edit: false, delete: false, react: false, pin: true },
+      wired: { openThread: false, edit: false, delete: false, react: false, pin: !archived },
       findMessage: (messageId) =>
         pins?.find((pin) => pin.message.id === messageId)?.message ?? null,
       isPinned: () => true,
@@ -149,7 +151,9 @@ export function ConversationPinsPanel({
               <PinIcon size={20} className="pins-empty-icon" />
               <p className="empty-title">No pinned messages yet</p>
               <p className="muted">
-                Pin important messages from their menu to keep them easy to find.
+                {archived
+                  ? "This Channel is archived. Nothing can be pinned."
+                  : "Pin important messages from their menu to keep them easy to find."}
               </p>
             </div>
           ) : (
@@ -214,18 +218,20 @@ export function ConversationPinsPanel({
                         >
                           {isReply ? "Jump to reply" : "Jump to message"}
                         </a>
-                        <button
-                          type="button"
-                          className="button button--ghost pin-action-btn"
-                          data-testid="pin-unpin-button"
-                          aria-label={`Unpin message by ${author.displayName}`}
-                          disabled={unpinningId !== null}
-                          onClick={() => {
-                            void handleUnpin(pin.message.id);
-                          }}
-                        >
-                          {unpinningId === pin.message.id ? "Unpinning…" : "Unpin"}
-                        </button>
+                        {archived ? null : (
+                          <button
+                            type="button"
+                            className="button button--ghost pin-action-btn"
+                            data-testid="pin-unpin-button"
+                            aria-label={`Unpin message by ${author.displayName}`}
+                            disabled={unpinningId !== null}
+                            onClick={() => {
+                              void handleUnpin(pin.message.id);
+                            }}
+                          >
+                            {unpinningId === pin.message.id ? "Unpinning…" : "Unpin"}
+                          </button>
+                        )}
                       </div>
                     </div>
                   </li>

@@ -191,6 +191,8 @@ function sampleChannelSummary(): ConversationSummary {
       isGeneral: true,
       joined: true,
       topic: null,
+      archivedAt: null,
+      previousSlugs: [],
     },
     dm: null,
     lastActivityAt: null,

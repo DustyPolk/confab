@@ -371,6 +371,11 @@
   content: "Quote";
 }
 
+/* Nothing to write in an archived Channel. */
+.note-text[aria-readonly="true"] .note-block.is-empty::after {
+  display: none;
+}
+
 /* Toolbar: over the selection with a mouse, above the keyboard on a touch screen */
 
 .note-toolbar {

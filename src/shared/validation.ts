@@ -656,9 +656,9 @@ export type ChannelCreateValidationResult =
 
 /**
  * Validates Channel creation: a unique lowercase slug and public/private
- * visibility only. Channel names and visibility are immutable at creation, and
- * there is no rename, archive, delete, topic, description, owner, or
- * Channel-role control, so attempts to supply those fields are rejected
+ * visibility only. Visibility is immutable, a new Channel has no topic and is
+ * not archived, and there is no description, owner, or Channel-role control, so
+ * attempts to supply those fields are rejected
  * explicitly rather than silently ignored. Error messages never echo submitted
  * values.
  */
@@ -669,13 +669,13 @@ export function validateCreateChannelInput(
   const fields: ChannelCreateFieldErrors = {};
 
   if (record.name !== undefined) {
-    fields.name = "Channel names are set by the slug at creation and cannot be changed.";
+    fields.name = "Set the Channel name with the slug field.";
   }
   if (record.isGeneral !== undefined) {
     fields.isGeneral = "The #general Channel is fixed and cannot be created.";
   }
   if (record.topic !== undefined) {
-    fields.topic = "Channels have no topic.";
+    fields.topic = "A new Channel has no topic.";
   }
   if (record.description !== undefined) {
     fields.description = "Channels have no description.";
@@ -687,7 +687,7 @@ export function validateCreateChannelInput(
     fields.owner = "Channels have no owner.";
   }
   if (record.archived !== undefined) {
-    fields.archived = "Channels cannot be archived.";
+    fields.archived = "A new Channel cannot be archived.";
   }
 
   const slug = validateChannelSlug(readStringField(record, "slug"));
@@ -710,6 +710,29 @@ export function validateCreateChannelInput(
       visibility: visibility as ChannelVisibility,
     },
   };
+}
+
+export type RenameChannelValidationResult =
+  | { ok: true; values: { slug: string } }
+  | { ok: false; fields: Record<string, string> };
+
+/** Validates a `PATCH /api/channels/:channelId/name` body: only `{ "slug": string }`. */
+export function validateRenameChannelInput(
+  raw: Record<string, unknown>,
+): RenameChannelValidationResult {
+  const fields: Record<string, string> = {};
+  for (const key of Object.keys(raw)) {
+    if (key !== "slug") {
+      fields[key] = "Unsupported field.";
+    }
+  }
+  const slug = validateChannelSlug(readStringField(raw, "slug"));
+  if (!slug.ok) {
+    fields.slug = slug.message;
+  }
+  return slug.ok && Object.keys(fields).length === 0
+    ? { ok: true, values: { slug: slug.value } }
+    : { ok: false, fields };
 }
 
 export interface UpdateChannelTopicFormValues {

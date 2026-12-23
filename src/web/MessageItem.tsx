@@ -8,6 +8,7 @@ import { ApiRequestError } from "./api";
 import { useConnection } from "./connection";
 import { dateText } from "./date-text";
 import { onMessageCommand, type MessageCommand } from "./context-menu/message-commands";
+import { useIsArchived } from "./archived";
 import { resolveMessageCapabilities } from "./message-capabilities";
 import {
   MoreIcon,
@@ -163,6 +164,7 @@ export const MessageItem = memo(function MessageItem({
   const editTextareaRef = useRef<HTMLTextAreaElement>(null);
   const addReactionButtonRef = useRef<HTMLButtonElement>(null);
 
+  const archived = useIsArchived();
   const capabilities = resolveMessageCapabilities({
     authorId: sentMessage !== null ? sentMessage.author.id : null,
     deleted: isTombstone,
@@ -170,11 +172,11 @@ export const MessageItem = memo(function MessageItem({
     viewerId: currentUserId,
     canModeratePublicChannel,
     wired: {
-      openThread: onOpenThread !== undefined,
-      edit: onEditMessage !== undefined,
+      openThread: onOpenThread !== undefined && !archived,
+      edit: onEditMessage !== undefined && !archived,
       delete: onDeleteMessage !== undefined,
-      react: onAddReaction !== undefined && onRemoveReaction !== undefined,
-      pin: onPinMessage !== undefined && onUnpinMessage !== undefined,
+      react: onAddReaction !== undefined && onRemoveReaction !== undefined && !archived,
+      pin: onPinMessage !== undefined && onUnpinMessage !== undefined && !archived,
     },
   });
   const canReact = capabilities.canReact;
@@ -741,7 +743,7 @@ export const MessageItem = memo(function MessageItem({
             <button
               className="button button--ghost"
               type="button"
-              disabled={retryDisabled || !serverReached || onRetry === undefined}
+              disabled={retryDisabled || archived || !serverReached || onRetry === undefined}
               onClick={() => {
                 onRetry?.(entry);
               }}
@@ -787,11 +789,12 @@ export const MessageItem = memo(function MessageItem({
           </p>
         ) : null}
 
-        {canReact && sentMessage !== null ? (
+        {(canReact || (archived && !isTombstone)) && sentMessage !== null ? (
           <ReactionBar
             message={sentMessage}
             controller={reactions}
-            disabled={deleting || !serverReached}
+            disabled={deleting || archived || !serverReached}
+            readOnly={archived}
             containerRef={itemRef}
           />
         ) : null}

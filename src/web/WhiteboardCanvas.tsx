@@ -15,6 +15,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { whiteboardElementProblem, type Whiteboard, type WhiteboardElement } from "../shared/whiteboards";
 import type { ApiRequestError } from "./api";
+import { useIsArchived } from "./archived";
 import type { SyncStatus } from "./content-sync";
 import type { LoadedDrawing } from "./use-whiteboards";
 import { withoutNewRevisions } from "./whiteboard-revisions";
@@ -107,6 +108,7 @@ export default function WhiteboardCanvas({
   onReceived,
   onLost,
 }: WhiteboardCanvasProps): React.JSX.Element {
+  const archived = useIsArchived();
   const [api, setApi] = useState<EditorApi | null>(null);
   const [initialData] = useState(() => ({
     elements: mergeElements(
@@ -175,6 +177,12 @@ export default function WhiteboardCanvas({
   }, [sync, reconnectCount]);
 
   useEffect(() => {
+    if (!archived) {
+      sync?.restored();
+    }
+  }, [sync, archived]);
+
+  useEffect(() => {
     const warn = (event: BeforeUnloadEvent): void => {
       if (syncRef.current?.hasUnsavedChanges() === true) {
         event.preventDefault();
@@ -191,6 +199,7 @@ export default function WhiteboardCanvas({
       theme={theme}
       name={whiteboard.name}
       autoFocus
+      viewModeEnabled={archived ? true : undefined}
       aiEnabled={false}
       validateEmbeddable={false}
       UIOptions={UI_OPTIONS}
@@ -206,8 +215,12 @@ export default function WhiteboardCanvas({
         <MainMenu.DefaultItems.Export />
         <MainMenu.DefaultItems.SearchMenu />
         <MainMenu.DefaultItems.Help />
-        <MainMenu.Separator />
-        <MainMenu.DefaultItems.ClearCanvas />
+        {archived ? null : (
+          <>
+            <MainMenu.Separator />
+            <MainMenu.DefaultItems.ClearCanvas />
+          </>
+        )}
       </MainMenu>
     </Excalidraw>
   );
