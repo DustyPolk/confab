@@ -5,6 +5,10 @@ import {
   RESERVED_MENTION_HANDLES,
   applyMentionSelection,
   extractMentionHandles,
+  extractMentions,
+  filterChannelMentionWords,
+  isPartOfChannelMention,
+  requestedChannelMention,
   filterMentionCandidates,
   findMentionQuery,
   isReservedMentionHandle,
@@ -103,6 +107,31 @@ describe("mention handle extraction", () => {
     }
     expect(isReservedMentionHandle("ada")).toBe(false);
     expect(extractMentionHandles("@channel @here @everyone @ada")).toEqual(["ada"]);
+  });
+
+  it("finds Channel-wide Mentions, the wider one first", () => {
+    const requested = (body: string) => requestedChannelMention(extractMentions(body));
+    expect(requested("@channel hi")).toBe("channel");
+    expect(requested("- @Everyone")).toBe("channel");
+    expect(requested("> **@here**")).toBe("here");
+    expect(requested("@here @channel")).toBe("channel");
+    expect(requested("`@channel` \\@here me@channel @channels @ada")).toBeNull();
+  });
+
+  it("shows only the words that the Message was sent with as Channel-wide Mentions", () => {
+    expect(isPartOfChannelMention("channel", "everyone")).toBe(true);
+    expect(isPartOfChannelMention("channel", "here")).toBe(true);
+    expect(isPartOfChannelMention("here", "here")).toBe(true);
+    expect(isPartOfChannelMention("here", "channel")).toBe(false);
+    expect(isPartOfChannelMention(null, "channel")).toBe(false);
+    expect(isPartOfChannelMention("channel", "ada")).toBe(false);
+  });
+
+  it("suggests the words for Channel-wide Mentions by what was typed", () => {
+    expect(filterChannelMentionWords("")).toEqual(["channel", "here"]);
+    expect(filterChannelMentionWords("H")).toEqual(["here"]);
+    expect(filterChannelMentionWords("ev")).toEqual(["everyone"]);
+    expect(filterChannelMentionWords("nel")).toEqual([]);
   });
 
   it("ignores mention-like text in code spans, fenced code, links, escapes, and HTML tags", () => {

@@ -29,6 +29,7 @@ function message(id: string, body: string, conversationId = CONVERSATION): Messa
     body,
     attachments: [],
     mentions: [],
+    channelMention: null,
     clientMessageId: `cid_${id}`,
     rootMessageId: null,
     thread: { replyCount: 0, lastReplyAt: null, lastReplyAuthor: null, version: 0 },

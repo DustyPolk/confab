@@ -9,6 +9,13 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- **Take and check a backup first. You can't go back by starting the older version.** The database
+  migrates from schema 32 to 33 (Migration 33: columns for `@channel` and `@here`). An earlier image
+  refuses the migrated data. A rollback restores the snapshot from before the upgrade, without anything
+  written since.
+
 ### Added
 
 - **Drafts.** Text that was not sent stays in each Conversation and each Thread, also after a reload. A
@@ -18,6 +25,11 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 - **Bullet and numbered lists in Messages.** Lines that start with `-`, `*`, or `1.` show as lists, and
   can be nested. Shift+Enter, or Enter on a phone, starts the next item. The formatting bar has a button
   for each kind. Older Messages with such lines show as lists too.
+- **`@channel` and `@here`.** In a Channel, `@channel` (or `@everyone`) alerts every member, and `@here`
+  alerts the members who have Confab open. Both count as a Mention, and a muted Channel stays silent. With
+  six or more members in the Channel, Confab asks first and says how many people it alerts. They don't
+  work in Threads or DMs, and adding one while editing alerts nobody. New Members can't take `channel`,
+  `here`, or `everyone` as a Handle; a Member who has one keeps it.
 
 ## [0.5.0-beta.1] - 2026-12-22
 

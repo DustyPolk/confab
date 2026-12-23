@@ -1011,7 +1011,7 @@ unit tests.
   Conversation summaries (`unreadCount`) and the active timeline/Thread state, and read positions
   survive restarts.
 - **Explicit non-goals:** no mark-unread, per-Message read receipts, typing indicators, presence,
-  Thread following/unfollowing, standalone Threads inbox, group/`@channel`/`@here` mentions, or
+  Thread following/unfollowing, standalone Threads inbox, group mentions, or
   mention notifications outside the Mentions view and derived indicators are added.
 
 ## Mentions view, unread mentions, and mention-based Thread participation
@@ -1271,10 +1271,9 @@ stored records.
 - **Direct Mention rules:** only direct `@handle` tokens resolve, and only to active Members with
   current access to the Conversation — Channel members for Channels and the two active
   participants for DMs. Self-mentions resolve when the author is an active Member with access.
-  Unknown Handles, deactivated Members, active non-members of a Channel, non-DM participants, and
-  reserved channel-wide words never become Mentions and remain plain text. `@channel`, `@here`,
-  and `@everyone` are reserved: they are never structured, never notified, and never rendered as
-  chips, even when an active Member owns that Handle. Handles match case-insensitively and
+  Unknown Handles, deactivated Members, active non-members of a Channel, and non-DM participants never
+  become Mentions and remain plain text. `@channel`, `@here`, and `@everyone` are reserved for
+  Channel-wide Mentions (below) and never mean an active Member who owns that Handle. Handles match case-insensitively and
   normalize to their canonical lowercase form; each Member is recorded at most once per Message
   even when the Handle appears repeatedly. Token boundaries: `@` must start the text or follow a
   character other than a Unicode letter, digit, `_`, `-`, `.`, `+`, `@`, or `\`; the maximal
@@ -1284,6 +1283,17 @@ stored records.
   match. Mention-like text inside inline code spans, fenced code blocks, link labels and
   destinations, raw HTML tags, and backslash-escaped `@` never produces a Mention. The same
   parser and rules drive composer autocomplete and server resolution.
+- **Channel-wide Mentions (migration 33):** in a new root Message of a Channel, `@channel` (or
+  `@everyone`) alerts every current member of the Channel except the author, and `@here` alerts
+  those of them who have an authorized live connection at that moment. A phone with Confab closed has
+  none. `@channel` wins when a body holds both. Whom it alerts is decided in the send transaction, and any
+  Member who may post can use it. It counts as a Mention: the badge, the Mentions view, and desktop and
+  push notifications, and a muted Channel stays silent. It makes nobody a Thread participant. In Replies and DMs
+  the words stay plain text. An edit can end a Channel-wide Mention, by removing the word, but never
+  start or widen one; deleting the Message ends it. A new Handle can't be one of the three words
+  (setup and Invite acceptance answer `422`); a User who already has one keeps it. In the database,
+  `message_mentions.by_handle` and `by_channel` say how each row came about, and
+  `messages.channel_mention` holds `channel` or `here` when it alerted somebody, otherwise `NULL`.
 - **Storage (migration 11):** `message_mentions` stores `message_id`, `conversation_id` (the
   denormalized Conversation for access checks and Mentions-view queries),
   `mentioned_user_id`, and `created_at`, with composite `PRIMARY KEY (message_id,
@@ -1310,7 +1320,8 @@ stored records.
   `attachments`, and `reactions`/`reactionsVersion` together. No new event type is needed:
   `message.created` carries the resolved Mentions; `message.updated` carries the reconciled
   Mentions of an edited body (and clears them when all Handles were removed); `message.deleted`
-  carries a Tombstone with `mentions: []`. The strict realtime parser validates the mention list
+  carries a Tombstone with `mentions: []`. `channelMention` is `"channel"`, `"here"`, or `null`: the
+  Members it alerted are not listed in `mentions`, and it is always `null` on Replies, DMs, and Tombstones. The strict realtime parser validates the mention list
   shape, rejects email-bearing/extra fields, uppercase or reserved Handles, duplicate references,
   and Tombstones carrying Mentions.
 - **Editing reconciliation:** editing a Message re-resolves Mentions from the edited body against
@@ -1323,13 +1334,17 @@ stored records.
   through `MarkdownBody` in the main timeline and Thread panel for Channels and DMs. Mention tokens
   render as chips (`data-testid="mention-chip"`, `data-mention-handle`, `data-mention-user-id`, and
   a display-name tooltip) only when the token matches a structured Mention on the Message; unknown,
-  non-member, inactive, and reserved Handles stay plain text. Optimistic local Messages render
+  non-member, and inactive Handles stay plain text. A Channel-wide Mention that alerted somebody
+  renders as a chip (`data-testid="channel-mention-chip"`), and as plain text otherwise. Optimistic local Messages render
   Markdown formatting immediately with plain mention tokens until the canonical response arrives.
   The Channel/DM and Thread Reply composers offer accessible Handle autocomplete: typing `@` (or
   `@prefix`) opens a labelled `Mention suggestions` listbox of active Members with access to the
   Conversation — Channel members for Channels, and the two active participants (recipient and self)
   for a new or existing DM — sorted by Handle and filtered by Handle or display name, excluding
-  non-members, deactivated Members, and reserved words. ArrowUp/ArrowDown move the active option,
+  non-members and deactivated Members. In a Channel's main composer `@channel` and `@here` come first
+  (`@everyone` once it is typed), but the first person is the active option until one of the words is
+  typed in full, so Enter alone doesn't alert everyone. In a Channel with six or more members the composer asks before it sends
+  a Channel-wide Mention and says how many people it alerts (`src/web/channel-alert.ts`). ArrowUp/ArrowDown move the active option,
   Enter or Tab selects it, Escape closes the menu without changing the draft, and a mouse click
   selects it. Selecting replaces the typed token with `@handle ` as plain text, preserving
   surrounding text and caret position; Enter still sends when no suggestions are open, and
@@ -1344,7 +1359,9 @@ stored records.
 - **Tests:** `test/unit/markdown.test.ts` covers the subset, malformed markup, raw HTML/script/
   image/iframe inertness, and safe/unsafe link schemes; `test/unit/mentions.test.ts` covers token
   boundaries, emails, reserved words, code/link/escape exclusions, query detection, candidate
-  filtering, and insertion; `test/unit/realtime.test.ts` and `test/unit/timeline-state.test.ts`
+  filtering, and insertion; `test/unit/channel-mentions.test.ts` covers whom a Channel-wide Mention
+  alerts, edits, deletion, and Threads, and `test/unit/channel-alert.test.ts` the question before
+  sending; `test/unit/realtime.test.ts` and `test/unit/timeline-state.test.ts`
   cover strict Mention event validation and reconciliation; `test/integration/mentions.test.ts`
   covers Channel/DM/root/Reply resolution, unknown/inactive/non-member/reserved/email/boundary
   cases, duplicates, self and case-insensitive resolution, code/link/escape exclusions,

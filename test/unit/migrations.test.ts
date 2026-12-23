@@ -521,6 +521,9 @@ describe("application migrations", () => {
       for (const migration of MIGRATIONS.filter((candidate) => candidate.version <= 17)) {
         for (const statement of migration.statements) db.exec(statement);
       }
+      // Search reads these columns of a later migration.
+      db.exec("ALTER TABLE messages ADD COLUMN channel_mention TEXT");
+      db.exec("ALTER TABLE message_mentions ADD COLUMN by_handle INTEGER NOT NULL DEFAULT 1");
       db.exec(`
         INSERT INTO workspace (singleton, id, name, created_at, updated_at)
         VALUES (1, 'wsp_1', 'Migration 18 Test', '${nowIso}', '${nowIso}');

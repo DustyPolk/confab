@@ -817,6 +817,14 @@ function isMessage(value: unknown): value is Message {
   if (!isMentionList(value.mentions)) {
     return false;
   }
+  const { channelMention } = value;
+  if (channelMention !== null && channelMention !== "channel" && channelMention !== "here") {
+    return false;
+  }
+  // Only a live root Message carries a Channel-wide Mention.
+  if (channelMention !== null && (rootMessageId !== null || value.deletedAt !== null)) {
+    return false;
+  }
   // A Tombstone always exposes an empty Reaction summary and no Mentions.
   if (
     typeof value.deletedAt === "string" &&

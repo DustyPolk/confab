@@ -124,7 +124,7 @@ A root Message together with its one-level Replies; any Message can root a Threa
 _Avoid_: Reply chain, comment thread
 
 **Thread participant**:
-A Member who authored a Thread's root or a Reply, or was mentioned in the Thread.
+A Member who authored a Thread's root or a Reply, or was mentioned by handle in the Thread.
 _Avoid_: Follower, subscriber
 
 **Reply**:
@@ -134,6 +134,10 @@ _Avoid_: Comment, response
 **Mention**:
 A structured reference to a User by handle inside a Message.
 _Avoid_: Tag, ping
+
+**Channel-wide Mention**:
+A Mention of a whole Channel in one word: `@channel` for every member, `@here` for the members who are online.
+_Avoid_: Broadcast, group mention
 
 **Reaction**:
 An emoji response from a Member to a Message.

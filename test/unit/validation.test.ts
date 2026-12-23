@@ -26,6 +26,7 @@ import {
   validateEditMessageInput,
   validateEmail,
   validateHandle,
+  validateNewHandle,
   validateInviteAcceptInput,
   validateInviteTokenInput,
   validateMemberUpdateInput,
@@ -142,6 +143,17 @@ describe("handle validation", () => {
       ok: true,
       value: "a".repeat(HANDLE_MAX_LENGTH),
     });
+  });
+
+  it("refuses words that mention a whole Channel for a new User only", () => {
+    for (const handle of ["channel", "here", "everyone"]) {
+      expect(validateHandle(handle).ok).toBe(true);
+      expect(validateNewHandle(handle)).toEqual({
+        ok: false,
+        message: `@${handle} mentions a whole channel. Choose another handle.`,
+      });
+    }
+    expect(validateNewHandle("channels")).toEqual({ ok: true, value: "channels" });
   });
 
   it("rejects uppercase, invalid characters, and out-of-range lengths", () => {

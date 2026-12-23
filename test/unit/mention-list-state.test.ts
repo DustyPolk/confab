@@ -24,6 +24,7 @@ function message(overrides: Partial<Message> = {}): Message {
     body: "Hello",
     attachments: [],
     mentions: [AUTHOR],
+    channelMention: null,
     clientMessageId: "key-1",
     rootMessageId: null,
     thread: { replyCount: 0, lastReplyAt: null, lastReplyAuthor: null, version: 0 },

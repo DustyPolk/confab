@@ -128,7 +128,7 @@ export function patchLocal(
  * late `reaction.updated` event or an in-flight fetch page never regresses a
  * newer summary, while the freshest edit and Thread metadata still compose
  * with the newest Reaction state. Structured Mentions travel with the chosen
- * content snapshot (body and `mentions` are reconciled together by edits), so a
+ * content snapshot (body, `mentions`, and `channelMention` are reconciled together by edits), so a
  * stale body snapshot can never bring back removed Mentions, and a Tombstone is
  * terminal and always exposes `reactions: []` and `mentions: []`; a live
  * snapshot can never reintroduce either on it.

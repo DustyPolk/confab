@@ -436,9 +436,8 @@ test("offers accessible Handle autocomplete in Channel, DM, and Thread Reply com
     const admin = await setupAdmin(app);
     const bob = await seedMember(app, admin.client, "bob");
     await seedMember(app, admin.client, "carol");
-    const reservedHere = await seedMember(app, admin.client, "reserved-here", "here");
     const room = await createChannel(admin.client, { slug: "mention-autocomplete", visibility: "public" });
-    for (const userId of [bob.userId, reservedHere.userId]) {
+    for (const userId of [bob.userId]) {
       expect(
         (await admin.client.post(`/api/channels/${room.channel.id}/members`, {
           json: { userId },
@@ -454,23 +453,25 @@ test("offers accessible Handle autocomplete in Channel, DM, and Thread Reply com
     const channelTextarea = timeline(page, "mention-autocomplete").getByLabel("Message text");
     const channelListbox = mentionListbox(timeline(page, "mention-autocomplete"));
 
-    // Typing "@" lists eligible Members only: active Channel Members who are not
-    // reserved words; non-members (carol) and @here are absent.
+    // Typing "@" lists the words for the whole Channel, then its members, without
+    // carol. A member is picked first, so that Enter can't alert everyone by accident.
     await channelTextarea.click();
     await channelTextarea.pressSequentially("Hi @");
     await expect(channelListbox).toBeVisible();
     await expect(channelTextarea).toHaveAttribute("aria-expanded", "true");
     await expect(channelTextarea).toHaveAttribute("aria-controls", "message-mention-listbox");
     const options = channelListbox.getByRole("option");
-    await expect(options).toHaveCount(2);
-    await expect(options.nth(0)).toContainText("@admin-mentions-browser");
-    await expect(options.nth(1)).toContainText("@bob-mentions");
+    await expect(options).toHaveCount(4);
+    await expect(options.nth(0)).toContainText("@channel");
+    await expect(options.nth(1)).toContainText("@here");
+    await expect(options.nth(2)).toContainText("@admin-mentions-browser");
+    await expect(options.nth(2)).toHaveAttribute("aria-selected", "true");
+    await expect(options.nth(3)).toContainText("@bob-mentions");
     await expect(channelListbox).not.toContainText("@carol-mentions");
-    await expect(channelListbox).not.toContainText("@here");
 
     // Keyboard: ArrowDown moves the active option, Enter inserts @handle + space.
     await channelTextarea.press("ArrowDown");
-    await expect(options.nth(1)).toHaveAttribute("aria-selected", "true");
+    await expect(options.nth(3)).toHaveAttribute("aria-selected", "true");
     await channelTextarea.press("Enter");
     await expect(channelListbox).toHaveCount(0);
     await expect(channelTextarea).toHaveValue("Hi @bob-mentions ");
@@ -498,7 +499,8 @@ test("offers accessible Handle autocomplete in Channel, DM, and Thread Reply com
     await channelTextarea.fill("@ca");
     await expect(channelListbox).toHaveCount(0);
     await channelTextarea.fill("@he");
-    await expect(channelListbox).toHaveCount(0);
+    await expect(options).toHaveCount(1);
+    await expect(options.first()).toContainText("@here");
     await channelTextarea.fill("");
 
     // New DM composer: only the two DM participants are offered; selecting by
@@ -573,5 +575,100 @@ test("offers accessible Handle autocomplete in Channel, DM, and Thread Reply com
     await expect(reloaded).toBeVisible();
     await expect(reloaded.getByTestId("mention-chip")).toHaveText("@bob-mentions");
     expect(monitor.consoleErrors).toEqual([]);
+  });
+});
+
+test("asks before alerting a large Channel, and shows the Mention to those it alerted", async ({
+  page,
+  browser,
+}) => {
+  await withApp(async (app) => {
+    const admin = await setupAdmin(app);
+    const members: SeededMember[] = [];
+    for (const label of ["bob", "carol", "dora", "emil", "finn"]) {
+      members.push(await seedMember(app, admin.client, label));
+    }
+    const bob = members[0]!;
+    const small = await createChannel(admin.client, { slug: "small-room", visibility: "public" });
+    await admin.client.post(`/api/channels/${small.channel.id}/members`, { json: { userId: bob.userId } });
+
+    const bobContext = await browser.newContext();
+    try {
+      const bobPage = await bobContext.newPage();
+      await signInThroughUi(bobPage, app, bob.email, bob.password);
+      await waitForRealtimeConnected(bobPage);
+      // Away from #general, so that nothing there counts as read.
+      await openChannel(bobPage, "small-room");
+      const bobMentions = bobPage
+        .getByRole("navigation", { name: "Mentions" })
+        .getByTestId("mentions-nav-badge");
+
+      await signInThroughUi(page, app, ADMIN_EMAIL, admin.password);
+      await waitForRealtimeConnected(page);
+      await openChannel(page, "general");
+      const textarea = timeline(page, "general").getByLabel("Message text");
+      const dialog = page.getByRole("alertdialog", { name: "Send with @here?" });
+      const messages = timeline(page, "general").getByRole("listitem");
+
+      // Six members: Confab asks, and Cancel keeps the text.
+      await textarea.fill("@here lunch?");
+      await textarea.press("Enter");
+      await expect(dialog).toContainText("This alerts 1 person.");
+      await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(dialog).toHaveCount(0);
+      await expect(textarea).toHaveValue("@here lunch?");
+      await expect(textarea).toBeFocused();
+      await expect(messages.filter({ hasText: "lunch?" })).toHaveCount(0);
+
+      // The question is only about the text it was asked for.
+      await textarea.press("Enter");
+      await expect(dialog).toBeVisible();
+      await textarea.fill("@channel lunch?");
+      await expect(page.getByTestId("channel-mention-dialog")).toHaveCount(0);
+      await textarea.fill("@here lunch?");
+
+      await textarea.press("Enter");
+      await dialog.getByRole("button", { name: "Send" }).click();
+      const sent = messages.filter({ hasText: "lunch?" });
+      await expect(sent).toHaveAttribute("data-message-state", "sent");
+      await expect(sent.getByTestId("channel-mention-chip")).toHaveText("@here");
+      await expect(textarea).toHaveValue("");
+
+      await expect(bobMentions).toHaveAttribute("data-unread-mention-count", "1");
+      await bobPage.getByRole("link", { name: /^Mentions/ }).first().click();
+      const item = bobPage.getByTestId("mention-item");
+      await expect(item).toHaveCount(1);
+      await expect(item.getByTestId("channel-mention-chip")).toHaveText("@here");
+
+      await textarea.fill("@everyone dinner?");
+      await textarea.press("Enter");
+      await expect(page.getByTestId("channel-mention-dialog")).toContainText("This alerts 5 people.");
+      await page.getByTestId("channel-mention-dialog").getByRole("button", { name: "Send" }).click();
+      await expect(bobPage.getByTestId("mention-item")).toHaveCount(2);
+
+      // In a Thread the word alerts nobody, so it is offered and asked about nowhere.
+      await openThreadFromRoot(page, sent);
+      const reply = threadRegion(page).getByLabel("Reply text");
+      await reply.fill("@chan");
+      await expect(mentionListbox(threadRegion(page))).toHaveCount(0);
+      await reply.fill("@channel in a thread");
+      await reply.press("Enter");
+      const replyItem = threadRegion(page).getByRole("listitem").filter({ hasText: "in a thread" });
+      await expect(replyItem).toHaveAttribute("data-message-state", "sent");
+      await expect(replyItem.getByTestId("channel-mention-chip")).toHaveCount(0);
+      await expect(page.getByTestId("channel-mention-dialog")).toHaveCount(0);
+
+      // A small Channel is alerted without a question.
+      await openChannel(page, "small-room");
+      const smallText = timeline(page, "small-room").getByLabel("Message text");
+      await smallText.fill("@channel hi");
+      await smallText.press("Enter");
+      await expect(
+        timeline(page, "small-room").getByRole("listitem").getByTestId("channel-mention-chip"),
+      ).toHaveText("@channel");
+    } finally {
+      await bobContext.close();
+    }
   });
 });

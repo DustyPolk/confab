@@ -100,6 +100,7 @@ function validMessage(overrides: Partial<Message> = {}): Message {
     body: "Hello @bob",
     attachments: [validAttachment()],
     mentions: [validMember({ id: "usr_bob", handle: "bob", displayName: "Bob" })],
+    channelMention: null,
     clientMessageId: "cmid_01",
     rootMessageId: null,
     thread: validThreadSummary(),
@@ -307,6 +308,7 @@ describe("harness contract assertions", () => {
       body: "",
       attachments: [],
       mentions: [],
+      channelMention: null,
       reactions: [],
       deletedAt: "2026-12-17T10:05:00.000Z",
     });

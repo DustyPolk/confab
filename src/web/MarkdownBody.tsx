@@ -1,7 +1,8 @@
 import { Fragment, useMemo, type ReactNode } from "react";
 
-import type { MessageMention } from "../shared/api";
+import type { ChannelMention, MessageMention } from "../shared/api";
 import { parseMarkdown, type BlockNode, type InlineNode } from "../shared/markdown";
+import { isPartOfChannelMention } from "../shared/mentions";
 import { buildSearchExcerpt } from "../shared/search-excerpt";
 import type { SearchTerm } from "../shared/search";
 import { useUserIdentity } from "./user-identity";
@@ -11,6 +12,8 @@ export interface MarkdownBodyProps {
   body: string;
   /** Structured direct Mentions resolved for this Message. */
   mentions: readonly MessageMention[];
+  /** The Channel-wide Mention this Message was sent with, if any. */
+  channelMention?: ChannelMention | null;
   /** Optional acting Member's User ID to highlight self-mentions in warm Slack yellow. */
   currentUserId?: string;
   /**
@@ -22,6 +25,7 @@ export interface MarkdownBodyProps {
 
 interface RenderContext {
   readonly mentionByHandle: ReadonlyMap<string, MessageMention>;
+  readonly channelMention: ChannelMention | null;
   readonly currentUserId: string | undefined;
   readonly renderText: (text: string) => ReactNode;
 }
@@ -36,17 +40,19 @@ const plainText = (text: string): ReactNode => text;
  * by the parser and open in a new tab with `noopener noreferrer nofollow`.
  *
  * Mention chips are rendered only when the parsed `@handle` token matches a
- * structured Mention from the Message DTO; unknown, inactive, non-member, and
- * reserved handles are rendered as the original plain text.
+ * structured Mention from the Message DTO, or is a word of the Channel-wide
+ * Mention the Message was sent with; every other handle is rendered as the
+ * original plain text.
  */
 export function MarkdownBody({
   body,
   mentions,
+  channelMention = null,
   currentUserId,
   renderText = plainText,
 }: MarkdownBodyProps): React.JSX.Element {
   const blocks = useMemo(() => parseMarkdown(body), [body]);
-  const context = useRenderContext(mentions, currentUserId, renderText);
+  const context = useRenderContext(mentions, channelMention, currentUserId, renderText);
   return <>{renderBlocks(blocks, context)}</>;
 }
 
@@ -66,6 +72,7 @@ export interface MarkdownExcerptProps extends Omit<MarkdownBodyProps, "renderTex
 export function MarkdownExcerpt({
   body,
   mentions,
+  channelMention = null,
   currentUserId,
   terms,
   maxLength,
@@ -75,7 +82,7 @@ export function MarkdownExcerpt({
     () => buildSearchExcerpt(body, terms, maxLength),
     [body, terms, maxLength],
   );
-  const context = useRenderContext(mentions, currentUserId, renderText);
+  const context = useRenderContext(mentions, channelMention, currentUserId, renderText);
   if (nodes.length === 0) {
     return null;
   }
@@ -84,6 +91,7 @@ export function MarkdownExcerpt({
 
 function useRenderContext(
   mentions: readonly MessageMention[],
+  channelMention: ChannelMention | null,
   currentUserId: string | undefined,
   renderText: (text: string) => ReactNode,
 ): RenderContext {
@@ -95,7 +103,7 @@ function useRenderContext(
     }
     return map;
   }, [mentions, resolveUser]);
-  return { mentionByHandle, currentUserId, renderText };
+  return { mentionByHandle, channelMention, currentUserId, renderText };
 }
 
 function renderInline(nodes: readonly InlineNode[], context: RenderContext): ReactNode[] {
@@ -135,6 +143,22 @@ function renderInline(nodes: readonly InlineNode[], context: RenderContext): Rea
           </a>
         );
       case "mention": {
+        if (isPartOfChannelMention(context.channelMention, node.handle)) {
+          return (
+            <span
+              key={index}
+              className="mention-chip mention-chip--self"
+              data-testid="channel-mention-chip"
+              title={
+                context.channelMention === "here"
+                  ? "Alerted everyone who was online"
+                  : "Alerted everyone in the channel"
+              }
+            >
+              {node.text}
+            </span>
+          );
+        }
         const mention = mentionByHandle.get(node.handle);
         if (mention === undefined) {
           return <Fragment key={index}>{node.text}</Fragment>;

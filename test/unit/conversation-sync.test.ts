@@ -72,6 +72,7 @@ function makeMessage(overrides: Partial<Message> = {}): Message {
     body: "Hello world",
     attachments: [],
     mentions: [],
+    channelMention: null,
     clientMessageId: "cid_1",
     rootMessageId: null,
     thread: isReply

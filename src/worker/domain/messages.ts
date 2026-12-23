@@ -36,6 +36,7 @@ import type {
   Attachment,
   Message,
   MessageAuthor,
+  ChannelMention,
   MessageMention,
   ReactionSummary,
   ThreadReadState,
@@ -105,12 +106,14 @@ export type MessageRow = {
   edited_at: string | null;
   deleted_at: string | null;
   reactions_version: number;
+  channel_mention: ChannelMention | null;
   author_handle: string;
   author_display_name: string;
   author_avatar_id: string | null;
 };
 
-export const MESSAGE_SELECT = `SELECT
+/** Every column of a `MessageRow`, from `messages m` joined with its author `users u`. */
+export const MESSAGE_COLUMNS = `
     m.id,
     m.conversation_id,
     m.author_id,
@@ -122,9 +125,12 @@ export const MESSAGE_SELECT = `SELECT
     m.edited_at,
     m.deleted_at,
     m.reactions_version,
+    m.channel_mention,
     u.handle AS author_handle,
     u.display_name AS author_display_name,
-    u.avatar_id AS author_avatar_id
+    u.avatar_id AS author_avatar_id`;
+
+export const MESSAGE_SELECT = `SELECT ${MESSAGE_COLUMNS}
   FROM messages m
   JOIN users u ON u.id = m.author_id`;
 
@@ -357,6 +363,7 @@ function buildMessageDto(
     body: row.body,
     attachments: row.deleted_at === null ? attachments : [],
     mentions: row.deleted_at === null ? mentions : [],
+    channelMention: row.channel_mention,
     clientMessageId: row.client_message_id,
     rootMessageId: row.root_message_id,
     thread: row.root_message_id === null ? (threadSummary ?? EMPTY_THREAD_SUMMARY) : null,
@@ -775,6 +782,9 @@ export interface SendMessageInput {
   clientMessageId: string;
 }
 
+/** Who has Confab open right now, read only when a Message mentions `@here`. */
+export type ReadOnlineUserIds = () => ReadonlySet<string>;
+
 export type SendMessageResult =
   | { status: "created"; message: Message }
   | { status: "replayed"; message: Message }
@@ -836,6 +846,8 @@ export interface InsertMessageInConversationInput {
   /** Ordered pending Attachment IDs to claim atomically with this Message. */
   attachmentIds: string[];
   clientMessageId: string;
+  /** Given only for a root Message to an existing Conversation, which may mention a whole Channel. */
+  onlineUserIds?: ReadOnlineUserIds;
 }
 
 export type InsertMessageInConversationResult =
@@ -935,6 +947,8 @@ export function insertMessageInConversation(
     conversationId: input.conversationId,
     body: input.body,
     at: createdAt,
+    authorId: input.actingUserId,
+    onlineUserIds: input.onlineUserIds ?? null,
   });
   if (input.rootMessageId !== null) {
     sql.exec(
@@ -985,6 +999,7 @@ export function sendMessage(
   input: SendMessageInput,
   rateLimit: RateLimitConfig,
   nowMs: number = Date.now(),
+  onlineUserIds: ReadOnlineUserIds = () => new Set(),
 ): SendMessageResult {
   if (!isActiveMember(sql, input.actingUserId)) {
     return { status: "forbidden" };
@@ -1017,6 +1032,7 @@ export function sendMessage(
       body: input.body,
       attachmentIds: input.attachmentIds,
       clientMessageId: input.clientMessageId,
+      onlineUserIds,
     },
     nowMs,
   );

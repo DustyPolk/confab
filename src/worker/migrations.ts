@@ -1864,6 +1864,24 @@ export const MIGRATIONS: readonly Migration[] = [
       )`,
     ],
   },
+  {
+    version: 33,
+    name: "channel_mentions",
+    statements: [
+      // How the Message mentioned the Member: by Handle, as part of the Channel
+      // (@channel or @here), or both. Every row so far is by Handle. Only a root
+      // Message can mention a whole Channel.
+      `ALTER TABLE message_mentions ADD COLUMN by_handle INTEGER NOT NULL DEFAULT 1
+        CHECK (by_handle IN (0, 1))`,
+      `ALTER TABLE message_mentions ADD COLUMN by_channel INTEGER NOT NULL DEFAULT 0
+        CHECK (by_channel IN (0, 1) AND by_handle + by_channel > 0
+          AND (by_channel = 0 OR root_message_id IS NULL))`,
+      // The Channel-wide Mention that alerted someone when the Message was sent.
+      // Older Messages alerted nobody, so theirs stays NULL.
+      `ALTER TABLE messages ADD COLUMN channel_mention TEXT
+        CHECK (channel_mention IN ('channel', 'here'))`,
+    ],
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

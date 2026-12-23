@@ -32,6 +32,7 @@ function makeMessage(overrides: Partial<Message> = {}): Message {
     deletedAt: overrides.deletedAt ?? null,
     attachments: overrides.attachments ?? [],
     mentions: overrides.mentions ?? [],
+    channelMention: null,
     reactions: overrides.reactions ?? [],
     thread: overrides.thread ?? null,
     threadParticipant: overrides.threadParticipant ?? false,

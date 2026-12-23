@@ -1862,6 +1862,13 @@ ul.markdown-list ul.markdown-list {
   font-size: 10px;
 }
 
+.mention-option-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  color: var(--text-muted);
+}
+
 .mention-option-copy {
   display: flex;
   align-items: baseline;

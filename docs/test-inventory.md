@@ -187,12 +187,18 @@ Coverage in these tickets:
   deduplication and lowercase normalization; email/`a@b`/`user@ada.example`/`foo-@`/`foo.@`/
   `@@ada`/`@ada@example.test` boundaries; allowed punctuation, line-start, blockquote, bold, and
   code-adjacent tokens; 2–32 character bounds and unicode-adjacent rejection; reserved
-  `@channel`/`@here`/`@everyone` never resolving even with an active Handle; exclusion from
+  `@channel`/`@here`/`@everyone` never resolving to a Member, and which Channel-wide Mention a body
+  asks for; exclusion from
   inline code, fenced code, link labels/destinations, backslash escapes, and raw HTML tags;
   composer query detection at the caret (including empty query, punctuation, nested contexts,
   email/mid-token/escaped/overlong rejection); candidate filtering by Handle/display-name prefix/
   substring with reserved and non-member entries excluded; and `@handle ` insertion preserving
   surrounding text, reusing existing whitespace, and restoring the caret.
+- `test/unit/channel-mentions.test.ts` — whom `@channel` and `@here` alert (current members, never the
+  author, only online members for `@here`), plain text in Replies and DMs, unread counts and the
+  Mentions view, edits that end one but never start one, deletion, and no Thread participation.
+- `test/unit/channel-alert.test.ts` — when the composer asks before a Channel-wide Mention, and how
+  many people it says are alerted.
 - `test/unit/mention-view.test.ts` — pure Mentions-view helpers: opaque Mention cursor
   format/parse round-trips and malformed/empty/ambiguous cursor rejection, `before`/`limit` query
   parsing (default 50, cap 100, field errors), single-line root-excerpt normalization/truncation by
@@ -818,7 +824,8 @@ Coverage in these tickets:
   in Channel, new-DM, and Thread Reply composers (eligible Member list, non-member and reserved
   exclusions, `aria-expanded`/`aria-controls`/`aria-activedescendant`, ArrowDown/Enter insertion,
   Escape close, click insertion, trailing space/plain-text insertion, Enter-to-send after
-  selection, sent chips, and reload persistence).
+  selection, sent chips, and reload persistence); and the question before a Channel-wide Mention in a
+  Channel with six members (cancel, send, and the chip).
 - `test/browser/mentions.spec.ts` — Chromium coverage for ticket 17: Mentions loading/error/retry
   and empty states; live root and Reply Mention arrival on an open Mentions view with sidebar and
   Mentions navigation badges; rendered body/mention chips, author, Conversation context, Thread

@@ -292,6 +292,46 @@ test("uses the whole app by touch on a phone", async ({ page }) => {
   });
 });
 
+test("alerts a whole Channel from a phone after asking", async ({ page }) => {
+  await withApp(async (app) => {
+    const password = uniquePassword("phone-admin");
+    const setup = await completeFirstRunSetup(app, {
+      workspaceName: "Phone",
+      email: "phone-admin@example.test",
+      handle: "dana",
+      displayName: "Dana Admin",
+      password,
+    });
+    await Promise.all(
+      ["alice", "bob", "carol", "emil", "finn"].map((handle) =>
+        joinViaInvite(app, setup.client, {
+          email: `${handle}@example.test`,
+          handle,
+          displayName: handle,
+        }),
+      ),
+    );
+    await signInThroughUi(page, app, "phone-admin@example.test", password);
+    await waitForRealtimeConnected(page);
+    const composer = page.getByLabel("Message text");
+    await tap(page, composer);
+    await page.keyboard.type("@");
+    const option = page.getByRole("option", { name: /@channel/ });
+    expect((await option.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    await tap(page, option);
+    await expect(composer).toHaveValue("@channel ");
+    await page.keyboard.type("lunch?");
+    await tap(page, page.getByRole("button", { name: "Send" }));
+    const dialog = page.getByRole("alertdialog", { name: "Send with @channel?" });
+    await expect(dialog).toContainText("This alerts 5 people.");
+    await expectFullWidth(page);
+    await tap(page, dialog.getByRole("button", { name: "Send" }));
+    const sent = page.getByRole("listitem").filter({ hasText: "lunch?" });
+    await expect(sent.getByTestId("channel-mention-chip")).toHaveText("@channel");
+    await expect(dialog).toHaveCount(0);
+  });
+});
+
 test("keeps clear of the rounded corners in the Home Screen app", async ({ page }) => {
   test.setTimeout(60_000);
   await page.addInitScript(() => {

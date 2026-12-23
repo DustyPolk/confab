@@ -45,6 +45,7 @@ import { isMentionUnread } from "../../shared/read-state";
 import { isActiveMember } from "./auth";
 import { MESSAGE_SELECT, toMessages, type MessageRow } from "./messages";
 import { queryInBatches } from "./sql-batch";
+import type { DomainSqlStorage } from "./sql-storage";
 
 export interface ListMentionsInput {
   actingUserId: string;
@@ -99,7 +100,7 @@ function toAuthor(row: CounterpartRow): MessageAuthor {
 }
 
 function readMentionPage(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   actingUserId: string,
   before: MentionCursor | null,
   limit: number,
@@ -156,7 +157,7 @@ function readMentionPage(
     .toArray();
 }
 
-function readMessageRows(sql: SqlStorage, messageIds: readonly string[]): Map<string, MessageRow> {
+function readMessageRows(sql: DomainSqlStorage, messageIds: readonly string[]): Map<string, MessageRow> {
   const rows = new Map<string, MessageRow>();
   for (const row of queryInBatches<MessageRow, string>(sql, messageIds, (placeholders, batch) => ({
     query: `${MESSAGE_SELECT} WHERE m.id IN (${placeholders})`,
@@ -168,7 +169,7 @@ function readMessageRows(sql: SqlStorage, messageIds: readonly string[]): Map<st
 }
 
 function readThreadRootRows(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   rootMessageIds: readonly string[],
 ): Map<string, ThreadRootRow> {
   const rows = new Map<string, ThreadRootRow>();
@@ -196,7 +197,7 @@ function readThreadRootRows(
 }
 
 function readCounterparts(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   userIds: readonly string[],
 ): Map<string, CounterpartRow> {
   const rows = new Map<string, CounterpartRow>();
@@ -210,7 +211,7 @@ function readCounterparts(
 }
 
 function readConversationReadSequences(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   actingUserId: string,
   conversationIds: readonly string[],
 ): Map<string, number> {
@@ -231,7 +232,7 @@ function readConversationReadSequences(
 }
 
 function readThreadReadSequences(
-  sql: SqlStorage,
+  sql: DomainSqlStorage,
   actingUserId: string,
   rootMessageIds: readonly string[],
 ): Map<string, number> {
@@ -316,7 +317,7 @@ function buildThreadContext(
  * inaccessible Conversations, Tombstones, and deleted Mentions are filtered
  * before paging, so they never consume page slots or leak existence.
  */
-export function listMentions(sql: SqlStorage, input: ListMentionsInput): ListMentionsResult {
+export function listMentions(sql: DomainSqlStorage, input: ListMentionsInput): ListMentionsResult {
   if (!isActiveMember(sql, input.actingUserId)) {
     return { status: "forbidden" };
   }

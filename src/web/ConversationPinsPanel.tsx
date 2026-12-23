@@ -185,6 +185,7 @@ export function ConversationPinsPanel({
                         <MarkdownBody
                           body={pin.message.body}
                           mentions={pin.message.mentions}
+                          channelMention={pin.message.channelMention}
                           currentUserId={currentUserId}
                         />
                       </div>

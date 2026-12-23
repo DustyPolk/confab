@@ -35,6 +35,7 @@ function message(conversationId: string, sequence: number, changes: Partial<Mess
     body: `message ${sequence}`,
     attachments: [],
     mentions: [],
+    channelMention: null,
     clientMessageId: `client_${conversationId}_${sequence}`,
     rootMessageId: null,
     thread: { replyCount: 0, lastReplyAt: null, lastReplyAuthor: null, version: 0 },

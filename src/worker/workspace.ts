@@ -460,6 +460,7 @@ import {
   publishReplyCreated,
   publishTwoFactorUpdated,
   publishUserUpdated,
+  readOnlineUserIds,
   recentChangesOf,
 } from "./realtime/hub";
 import { generateVapidKeys, type VapidKeys } from "./push/crypto";
@@ -2194,7 +2195,13 @@ export class Workspace extends DurableObject<Env> {
   async sendMessage(input: SendMessageInput): Promise<SendMessageResult> {
     return this.runner.run(
       (sql, nowMs) =>
-        sendMessageInTransaction(sql, input, resolveRateLimit(this.env, "messageSend"), nowMs),
+        sendMessageInTransaction(
+          sql,
+          input,
+          resolveRateLimit(this.env, "messageSend"),
+          nowMs,
+          () => readOnlineUserIds(this.ctx, sql, nowMs),
+        ),
       (result) =>
         result.status === "forbidden"
           ? undefined
