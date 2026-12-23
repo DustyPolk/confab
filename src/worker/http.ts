@@ -327,7 +327,7 @@ export type JsonObjectResult =
 export async function readJsonObject(
   request: Request,
   maxBytes: number = MAX_JSON_BODY_BYTES,
-  options: { allowEmpty?: boolean } = {},
+  options: { allowEmpty?: boolean; allowForm?: boolean } = {},
 ): Promise<JsonObjectResult> {
   const result = await readBoundedJsonObject(request, maxBytes, options);
   if (!result.ok) {

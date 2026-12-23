@@ -38,6 +38,8 @@ A one-minute walkthrough. Select the preview for the full-quality video, or reco
   changes appear live for everyone in the Channel.
 - **Webhooks:** any member of a Channel can make a secret address that lets a script or another tool post
   there: `curl -d '{"text":"Backup finished"}' <address>`. See "Webhooks" in the Channel's "…" menu.
+  GitHub's webhooks, and tools that can post to Slack, such as Grafana, Alertmanager, and Uptime Kuma, take
+  the address as it is.
 - **Notes:** each Channel has a Notes tab with shared pages of headings, lists, to-dos, quotes, and
   code. Members can write in the same paragraph at the same time.
 - **Whiteboards:** each Channel has a Whiteboards tab with shared drawings in the

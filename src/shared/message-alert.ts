@@ -4,6 +4,7 @@
  * share it, so an alert reads the same whichever way it arrived.
  */
 import type { ConversationKind, Message } from "./api";
+import { markdownToText } from "./markdown";
 import {
   HOME_PATH,
   buildConversationThreadPath,
@@ -53,9 +54,11 @@ export function formatMessageAlert(
   conversation: AlertConversation,
   message: Message,
 ): { title: string; body: string } {
+  const fromWebhook = isWebhookAuthor(message.author.id);
   const bodyText =
     message.body.trim().length > 0
-      ? truncateExcerpt(message.body)
+      ? // Tools send many links, and their addresses would fill the alert.
+        truncateExcerpt(fromWebhook ? markdownToText(message.body) : message.body)
       : message.attachments.length === 1
         ? `Sent ${message.attachments[0]!.filename}`
         : message.attachments.length > 1
@@ -67,7 +70,7 @@ export function formatMessageAlert(
       message.rootMessageId !== null
         ? `Reply in #${conversation.channel.slug}`
         : `#${conversation.channel.slug}`;
-    const label = isWebhookAuthor(message.author.id) ? " (webhook)" : "";
+    const label = fromWebhook ? " (webhook)" : "";
     return {
       title,
       body: `${message.author.displayName}${label}: ${bodyText}`,

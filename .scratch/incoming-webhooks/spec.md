@@ -1,6 +1,6 @@
 # Incoming webhooks
 
-**Status:** in progress
+**Status:** done
 
 Tools outside Confab can post into a Channel. It ships in two pull requests:
 

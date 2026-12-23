@@ -997,3 +997,26 @@ function parseInline(source: string, options: InlineOptions): InlineNode[] {
   return nodes;
 }
 
+/** The words of a Message without its Markdown, for places that show text alone. */
+export function markdownToText(source: string): string {
+  const inline = (nodes: readonly InlineNode[]): string =>
+    nodes.map((node) => ("children" in node ? inline(node.children) : node.text)).join("");
+  const list = (node: ListNode): string =>
+    node.items.map((item) => [inline(item.children), ...item.lists.map(list)].join("\n")).join("\n");
+  const blocks = (nodes: readonly BlockNode[]): string =>
+    nodes
+      .map((node) => {
+        switch (node.type) {
+          case "paragraph":
+            return inline(node.children);
+          case "code-block":
+            return node.code;
+          case "blockquote":
+            return blocks(node.children);
+          case "list":
+            return list(node);
+        }
+      })
+      .join("\n");
+  return blocks(parseMarkdown(source));
+}

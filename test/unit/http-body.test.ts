@@ -168,6 +168,23 @@ describe("readBoundedJsonObject", () => {
     }
   });
 
+  it("takes JSON from a form's payload field only when allowed", async () => {
+    const form = () =>
+      new Request("https://chat.example.test/api/hooks/x", {
+        method: "POST",
+        body: new URLSearchParams({ payload: '{"a":"1 & 2+é"}' }),
+      });
+    expect(await readBoundedJsonObject(form(), 1024, { allowForm: true })).toEqual({
+      ok: true,
+      value: { a: "1 & 2+é" },
+    });
+    expect(await readBoundedJsonObject(form(), 1024)).toMatchObject({ ok: false, status: 400 });
+    expect(await readBoundedJsonObject(form(), 16, { allowForm: true })).toMatchObject({
+      ok: false,
+      status: 413,
+    });
+  });
+
   it("handles allowEmpty, non-object JSON, malformed JSON, and truncated streams cleanly", async () => {
     const emptyAllowed = await readBoundedJsonObject(
       new Request("https://chat.example.test/api/test", { method: "POST" }),

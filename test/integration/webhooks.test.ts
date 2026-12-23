@@ -87,8 +87,12 @@ describe("incoming webhooks", () => {
   }
 
   /** What a tool does: no cookie, no Origin, no content type. */
-  function post(address: string, body = JSON.stringify({ text: "Backup finished" })) {
-    return fetch(app.baseUrl + new URL(address).pathname, { method: "POST", body });
+  function post(
+    address: string,
+    body: string | URLSearchParams = JSON.stringify({ text: "Backup finished" }),
+    headers: Record<string, string> = {},
+  ) {
+    return fetch(app.baseUrl + new URL(address).pathname, { method: "POST", body, headers });
   }
 
   const newAddress = async (by: Person, id: string) =>
@@ -183,6 +187,55 @@ describe("incoming webhooks", () => {
       expect((await post(address, body)).status, body.slice(0, 20)).toBe(status);
     }
     expect(await messages(alice, channelId)).toHaveLength(1);
+  });
+
+  it("understands GitHub, and posts a delivery only once", async () => {
+    const channelId = await channelOf([]);
+    const { address } = await addWebhook(alice, channelId, "GitHub");
+    const send = async (event: string, delivery: string, payload: unknown) => {
+      // GitHub's default content type is a form.
+      const response = await post(
+        address,
+        new URLSearchParams({ payload: JSON.stringify(payload) }),
+        { "x-github-event": event, "x-github-delivery": delivery },
+      );
+      expect([response.status, await response.text()], event).toEqual([200, "ok"]);
+    };
+    const opened = {
+      action: "opened",
+      issue: { number: 7, title: "It broke", html_url: "https://github.com/acme/app/issues/7" },
+      sender: { login: "octocat" },
+    };
+    await send("ping", "d-0", { zen: "Keep it logically awesome." });
+    await send("issues", "d-1", { ...opened, action: "labeled" });
+    expect(await messages(alice, channelId)).toEqual([]);
+    await send("issues", "d-2", opened);
+    await send("issues", "d-2", opened);
+    const [message, ...others] = await messages(alice, channelId);
+    expect(others).toEqual([]);
+    expect(message!.body).toBe(
+      "**octocat** opened issue [#7 It broke](https://github.com/acme/app/issues/7)",
+    );
+    // Not even after somebody deleted it.
+    await alice.client.delete(`/api/messages/${message!.id}`);
+    await send("issues", "d-2", opened);
+    expect((await messages(alice, channelId)).filter(({ deletedAt }) => deletedAt === null)).toEqual(
+      [],
+    );
+    await send("issues", "d-3", opened);
+    expect(await messages(alice, channelId)).toHaveLength(2);
+  });
+
+  it("understands what is meant for Slack", async () => {
+    const channelId = await channelOf([]);
+    const { address } = await addWebhook(alice, channelId);
+    const payload = JSON.stringify({ attachments: [{ title: "Disk full", text: "*db1*" }] });
+    expect((await post(address, payload)).status).toBe(200);
+    expect((await post(address, new URLSearchParams({ payload }))).status).toBe(200);
+    expect((await messages(alice, channelId)).map(({ body }) => body)).toEqual(
+      Array(2).fill("**Disk full**\n**db1**"),
+    );
+    expect((await post(address, '{"attachments":[{"image_url":"https://x.example/a.png"}]}')).status).toBe(422);
   });
 
   it("shows its address once, and keeps only a hash of it", async () => {

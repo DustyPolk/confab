@@ -5,7 +5,6 @@ import {
   MAX_WEBHOOKS_PER_CHANNEL,
   MAX_WEBHOOK_BODY_BYTES,
   WEBHOOK_ID_PREFIX,
-  readWebhookText,
   validateWebhookInput,
   type DeleteWebhookResponse,
   type Webhook,
@@ -31,6 +30,7 @@ import {
   type ApiPublicContext,
 } from "../http";
 import { pushNewMessage } from "../push";
+import { readWebhookMessage } from "../webhook-formats";
 import { generateId, generateWebhookToken, hashWebhookToken } from "../security/tokens";
 
 type ChannelParams = ApiAuthContext<{ readonly channelId: string }>;
@@ -158,7 +158,6 @@ export async function handleWebhookDelete({
 /**
  * POST /api/hooks/:token — what tools send to. The token in the path is the whole permission, so
  * this reads no cookie, and the route table skips the Origin check for it (rules S6 and S8).
- * The plain "ok" is what Alertmanager and Grafana take as success.
  */
 export async function handleWebhookPost({
   request,
@@ -185,32 +184,45 @@ export async function handleWebhookPost({
     case "not_found":
       return webhookNotFoundResponse();
   }
-  const body = await readJsonObject(request, MAX_WEBHOOK_BODY_BYTES);
+  const body = await readJsonObject(request, MAX_WEBHOOK_BODY_BYTES, { allowForm: true });
   if (!body.ok) {
     return body.response;
   }
-  const text = readWebhookText(body.value);
-  if (!text.ok) {
-    return validationErrorResponse(text.fields, 'Send JSON with the message in "text".');
+  const message = readWebhookMessage(request.headers, body.value);
+  if (message.kind === "ignored") {
+    return okResponse();
+  }
+  if (message.kind === "invalid") {
+    return validationErrorResponse(
+      { text: "Send the message as text." },
+      'Send JSON with the message in "text".',
+    );
   }
   const result = await workspace.postWebhookMessage({
     tokenHash,
     messageId: generateId("msg"),
-    body: text.value,
+    body: message.text,
+    deliveryId: message.deliveryId,
   });
   switch (result.status) {
     case "archived":
       return channelArchivedResponse();
     case "not_found":
       return webhookNotFoundResponse();
-    case "created": {
+    case "created":
       pushNewMessage({ env, ctx, workspace }, result.message.id);
-      const headers = new Headers({
-        "content-type": "text/plain; charset=utf-8",
-        "cache-control": "no-store",
-      });
-      applyBaselineSecurityHeaders(headers);
-      return new Response("ok", { headers });
-    }
+      return okResponse();
+    case "duplicate":
+      return okResponse();
   }
+}
+
+/** The plain "ok" is what Alertmanager and Grafana take as success. */
+function okResponse(): Response {
+  const headers = new Headers({
+    "content-type": "text/plain; charset=utf-8",
+    "cache-control": "no-store",
+  });
+  applyBaselineSecurityHeaders(headers);
+  return new Response("ok", { headers });
 }

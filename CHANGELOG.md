@@ -24,6 +24,10 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   posts is labeled "Webhook", and any member can delete it. A webhook can't read anything or alert people
   with `@`, and stops when the Member who made its address leaves the Channel. The address is shown once
   and works like a password: anyone who has it can post.
+- **Webhooks understand GitHub and Slack's format.** Paste a webhook's address into a GitHub repository's
+  webhook settings to see pushes, pull requests, reviews, issues, comments, releases, and failed Actions
+  runs. Tools that can post to Slack, such as Grafana, Alertmanager, and Uptime Kuma, take the address in
+  place of Slack's. Colors, buttons, and images are left out.
 
 ## [0.6.0-beta.1] - 2026-12-23
 
