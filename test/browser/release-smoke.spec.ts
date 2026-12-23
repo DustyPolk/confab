@@ -29,6 +29,9 @@ import {
   withApp,
 } from "./support";
 
+// As people run it, with the service worker.
+test.use({ serviceWorkers: "allow" });
+
 /**
  * Cross-feature release smoke for Confab v1.
  *

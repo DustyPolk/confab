@@ -21,9 +21,6 @@ async function signedIn(page: Page, app: RunningApp): Promise<void> {
   await page.waitForLoadState("networkidle");
 }
 
-// Requests that go through the service worker can't be stopped by a test.
-test.use({ serviceWorkers: "block" });
-
 const isScript = (url: string): boolean => /\/assets\/.*\.js$/.test(url);
 
 test("every screen is ready before it is needed, and none of them delays the first one", async ({ page }) => {
