@@ -222,6 +222,7 @@ export function ConversationTimeline({
 
   const composer = useMessageComposer({
     resetKey,
+    draftPlace: conversationId === null ? null : { conversationId, threadRootId: null },
     sending: timeline.sending,
     disabled: !timeline.loaded,
     mentionCandidates,

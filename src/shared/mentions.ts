@@ -61,6 +61,11 @@ function visitBlocks(
       visitInline(block.children, onMention);
     } else if (block.type === "blockquote") {
       visitBlocks(block.children, onMention);
+    } else if (block.type === "list") {
+      for (const item of block.items) {
+        visitInline(item.children, onMention);
+        visitBlocks(item.lists, onMention);
+      }
     }
   }
 }

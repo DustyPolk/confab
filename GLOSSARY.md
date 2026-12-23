@@ -209,8 +209,12 @@ _Avoid_: Read receipt, cursor
 A Message after a Member's read position in a Conversation, or in a Thread the Member participates in, that the Member did not author.
 _Avoid_: New message
 
+**Draft**:
+Text that a **User** wrote in the composer of a Conversation or Thread and has not sent. It stays on the device.
+_Avoid_: Unsent message, saved message
+
 **Device copy**:
-The recent Messages, sidebar, and names that a browser keeps so that Confab can show them before the server answers. It belongs to one **User** on one device.
+The recent Messages, sidebar, names, and Drafts that a browser keeps so that Confab can show them before the server answers. It belongs to one **User** on one device.
 _Avoid_: Cache, offline mode, local database
 
 **Notification preference**:

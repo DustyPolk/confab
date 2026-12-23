@@ -599,6 +599,25 @@
   white-space: pre-wrap;
 }
 
+.markdown-list {
+  margin: 0 0 var(--space-1);
+  padding-left: 26px;
+  white-space: pre-wrap;
+}
+
+.markdown-list .markdown-list {
+  margin-bottom: 0;
+}
+
+/* The timeline is a list itself, so the browser would start with the bullet of a deeper level. */
+ul.markdown-list {
+  list-style-type: disc;
+}
+
+ul.markdown-list ul.markdown-list {
+  list-style-type: circle;
+}
+
 .markdown-blockquote {
   margin: var(--space-1) 0;
   padding: 2px 0 2px var(--space-3);

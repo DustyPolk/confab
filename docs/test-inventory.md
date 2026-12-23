@@ -175,8 +175,8 @@ Coverage in these tickets:
   paragraphs, bold/italic/strikethrough/inline code, nested emphasis, triple emphasis, intraword
   underscores staying literal, backtick-run matching, backslash escapes and malformed/unclosed
   markup, fenced code blocks (backtick and tilde fences, safe language labels, raw content,
-  unclosed-fence fallback), nested blockquotes and quotes containing code, non-subset headings/
-  lists/tables staying literal, safe link parsing with inline labels and balanced parentheses,
+  unclosed-fence fallback), nested blockquotes and quotes containing code, bullet and
+  numbered lists with nesting, non-subset headings/tables staying literal, safe link parsing with inline labels and balanced parentheses,
   acceptance of `http:`/`https:`/`mailto:` only, rejection of unsafe/deceptive/scheme-less/
   relative/control/whitespace/backslash URLs (`javascript:`, `data:`, `vbscript:`, `file:`,
   `blob:`, `about:`, protocol-relative, relative, and malformed links), unsafe destinations
@@ -891,7 +891,8 @@ Presence, jump-to-message). Run them with `pnpm test` (Vitest) or `pnpm test:e2e
 | `router.test.ts` | Worker router path matching, decoding, and 405 allowlists |
 | `browser-alerts.test.ts` | Document title formatting, device alert settings, alert controller |
 | `composer-media.test.ts` | Pasted-image names, clipboard and drag-and-drop file extraction |
-| `slack-ui-helpers.test.ts` | Timeline grouping, composer formatting helpers |
+| `slack-ui-helpers.test.ts` | Timeline grouping, composer formatting helpers, going on with a list |
+| `drafts.test.ts` | Drafts for each Conversation and Thread, when they are saved, and when they are dropped |
 | `avatar-lifecycle.test.ts` | Avatar reservation, rate limiting, orphan-safe cleanup |
 | `local-r2-storage.test.ts` | Local-R2 storage module (ADR-0005) |
 | `http-body.test.ts` | Content-Length parsing, bounded byte and JSON readers |

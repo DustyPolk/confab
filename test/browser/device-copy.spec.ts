@@ -36,6 +36,7 @@ interface StoredCopy {
   state: Record<string, { userId: string | null; signOutPending: boolean; lastAnswerAt: number }>;
   shell: Record<string, unknown>;
   conversations: Record<string, { messages: { body: string }[]; refreshedAt: number }>;
+  drafts: Record<string, { body: string }>;
 }
 
 /** Everything that Confab stored on the device, read past the app. */
@@ -46,7 +47,12 @@ function readStored(page: Page): Promise<StoredCopy> {
         request.onsuccess = () => resolve(request.result);
         request.onerror = () => reject(request.error);
       });
-    const result: Record<string, Record<string, unknown>> = { state: {}, shell: {}, conversations: {} };
+    const result: Record<string, Record<string, unknown>> = {
+      state: {},
+      shell: {},
+      conversations: {},
+      drafts: {},
+    };
     const database = await answer(indexedDB.open("confab-device-copy"));
     for (const name of [...database.objectStoreNames]) {
       const store = database.transaction(name).objectStore(name);
@@ -104,6 +110,7 @@ async function expectNothingStored(page: Page): Promise<void> {
   const stored = await readStored(page);
   expect(stored.conversations).toEqual({});
   expect(stored.shell).toEqual({});
+  expect(stored.drafts).toEqual({});
   expect(Object.values(stored.state).map(({ userId }) => userId)).toEqual(
     Object.values(stored.state).map(() => null),
   );
@@ -210,11 +217,93 @@ test("shows the copy before the server answers, then updates it in place", async
     await page.keyboard.type("ght");
     await expect(composer(page)).toHaveValue("half a thought");
 
-    // What was typed is not kept, and what was deleted is let go of.
+    // What was typed before the answer is kept, and what was deleted is let go of.
     await expectStored(page, "sent while Ada was away");
+    await expectStored(page, "half a thought");
     const stored = JSON.stringify(await readStored(page));
-    expect(stored).not.toContain("half a thou");
     expect(stored).not.toContain('"update 20"');
+  });
+});
+
+test("keeps a Draft for each composer, until it is sent or emptied", async ({ page }) => {
+  await withTeam(async (team) => {
+    const { gateway, plansId } = team;
+    const pencil = (id: string) =>
+      page.locator(`[data-conversation-id="${id}"]`).getByRole("img", { name: "Draft" });
+    const openPlans = async (): Promise<void> => {
+      await openPhoneHome(page);
+      await page.getByRole("link", { name: "#plans" }).click();
+      await expect(page.getByText("the secret plan")).toBeVisible();
+    };
+    const openGeneral = async (): Promise<void> => {
+      await openPhoneHome(page);
+      await page.getByRole("link", { name: "#general" }).click();
+      await expect(inTimeline(page, "hello everyone")).toBeVisible();
+    };
+    await openBoth(page, team);
+    await composer(page).fill("a plan of mine");
+    await openGeneral();
+    await expect(composer(page)).toHaveValue("");
+    await openPhoneHome(page);
+    await expect(pencil(plansId)).toBeVisible();
+
+    // In a Thread, and again after a reload.
+    await openPlans();
+    await expect(composer(page)).toHaveValue("a plan of mine");
+    const message = page.locator("[data-message-id]").filter({ hasText: "the secret plan" });
+    const rootId = await message.getAttribute("data-message-id");
+    const threadUrl = gateway.app.url(`/channels/plans?thread=${rootId}`);
+    await page.goto(threadUrl);
+    const reply = page.getByRole("combobox", { name: "Reply text" });
+    await reply.fill("a reply of mine");
+    await expectStored(page, "a reply of mine");
+    await page.goto(threadUrl);
+    await expect(reply).toHaveValue("a reply of mine");
+    await page.goto(gateway.app.url("/channels/plans"));
+    await expect(composer(page)).toHaveValue("a plan of mine");
+    await waitForRealtimeConnected(page);
+
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await expect(inTimeline(page, "a plan of mine")).toBeVisible();
+    await expect(composer(page)).toHaveValue("");
+    await expect
+      .poll(async () => Object.values((await readStored(page)).drafts).map(({ body }) => body))
+      .toEqual(["a reply of mine"]);
+    await openGeneral();
+    await openPhoneHome(page);
+    await expect(pencil(plansId)).toHaveCount(0);
+    await page.goto(threadUrl);
+    await reply.fill("");
+    await expect.poll(async () => (await readStored(page)).drafts).toEqual({});
+  });
+});
+
+test("a Draft that was sent is gone in every tab, and stays gone", async ({ page, context }) => {
+  await withTeam(async (team) => {
+    const { gateway } = team;
+    await openBoth(page, team);
+    await composer(page).fill("sent once");
+    await expectStored(page, "sent once");
+    // Another tab starts with it.
+    const other = await context.newPage();
+    await other.goto(gateway.app.url("/channels/plans"));
+    await expect(composer(other)).toHaveValue("sent once");
+    await waitForRealtimeConnected(other);
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await expect(inTimeline(other, "sent once")).toBeVisible();
+    await expect(composer(other)).toHaveValue("");
+    await composer(page).fill("written later");
+    await expect(composer(other)).toHaveValue("written later");
+
+    // A page that the Member may not visit takes the shell off the screen for a moment.
+    await other.evaluate(() => {
+      history.pushState(null, "", "/signin");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    await expect(other).toHaveURL(gateway.app.url("/"));
+    await openPhoneHome(other);
+    await other.getByRole("link", { name: "#plans" }).click();
+    await expect(composer(other)).toHaveValue("written later");
   });
 });
 
@@ -295,7 +384,9 @@ test("signing out wipes the copy, and no other tab writes it back", async ({ pag
     });
     await alone.goto(team.gateway.app.url("/channels/plans"));
     await waitForRealtimeConnected(alone);
-    await passSaves(alone);
+    await composer(alone).fill("a thought of mine");
+    await expectStored(page, "a thought of mine");
+    await composer(alone).fill("a thought that waits to be saved");
 
     // Both have something that waits to be saved, from just before.
     await sendMessage(team.bob.client, team.plansId, { body: "just before" });
@@ -310,6 +401,7 @@ test("signing out wipes the copy, and no other tab writes it back", async ({ pag
     await expectNothingStored(page);
     sendLate();
     await expect(alone.getByText("written back")).toBeVisible();
+    await composer(alone).fill("a thought written back");
     await passSaves(page);
     await expectNothingStored(page);
   });
@@ -462,6 +554,8 @@ test("a different Member never sees or keeps the copy of the one before", async 
     const { gateway, bob } = team;
     await sendMessage(team.admin, team.plansId, { body: "only while Ada is signed in" });
     await openBoth(page, team);
+    await composer(page).fill("a thought of Ada's");
+    await expectStored(page, "a thought of Ada's");
     await sendMessage(bob.client, team.generalId, { body: "for both" });
     await expectStored(page, ADA.email);
 
@@ -474,6 +568,7 @@ test("a different Member never sees or keeps the copy of the one before", async 
     const stored = await readStored(page);
     expect(JSON.stringify(stored)).not.toContain(ADA.email);
     expect(JSON.stringify(stored)).not.toContain("only while Ada is signed in");
+    expect(stored.drafts).toEqual({});
     expect(stored.state.state!.userId).toBe(bob.userId);
 
     // Even when the session changes behind Confab's back, nothing of Bob's copy survives the answer.
@@ -493,7 +588,9 @@ test("a different Member never sees or keeps the copy of the one before", async 
     await waitForRealtimeConnected(page);
     await expect(composer(page)).toHaveValue("");
     await expectStored(page, ADA.email);
+    await passSaves(page);
     expect(JSON.stringify(await readStored(page))).not.toContain(bob.email);
+    expect((await readStored(page)).drafts).toEqual({});
     // What was asked for as Bob was never sent as Ada.
     expect(gateway.requests.filter((request) => /^POST .*\/messages$/.test(request))).toEqual([]);
   });
@@ -538,6 +635,8 @@ test("losing access to one Conversation wipes it, in an open tab and at the next
       await expect(page.getByText("the secret plan")).toBeVisible();
       await waitForRealtimeConnected(page);
       await expectStored(page, "the secret plan");
+      await composer(page).fill("a plan of mine");
+      await expectStored(page, "a plan of mine");
       await page.goto(gateway.app.url("/"));
       await waitForRealtimeConnected(page);
       await passSaves(page);
@@ -548,6 +647,7 @@ test("losing access to one Conversation wipes it, in an open tab and at the next
       await passSaves(page);
       const stored = await readStored(page);
       expect(Object.keys(stored.conversations)).not.toContain(plansId);
+      expect(stored.drafts).toEqual({});
       expect(JSON.stringify(stored.shell)).not.toContain('"plans"');
       // The rest stays.
       expect(JSON.stringify(stored)).toContain("hello everyone");
@@ -556,7 +656,13 @@ test("losing access to one Conversation wipes it, in an open tab and at the next
     await remove();
     await expectGone();
 
+    // Back in while the tab is open, a Draft is kept again.
     await admin.post(`/api/channels/${plansId}/members`, { json: { userId: bob.userId } });
+    await openPhoneHome(page);
+    await page.getByRole("link", { name: "#plans" }).click();
+    await expect(page.getByText("the secret plan")).toBeVisible();
+    await composer(page).fill("another plan");
+    await expectStored(page, "another plan");
     await openPlans();
     await page.goto("about:blank");
     await remove();
@@ -610,8 +716,16 @@ test("keeps nothing for a Member who chose that at sign-in, for the whole sessio
     await signInThroughUiFormOnly(page);
     await expect(page.getByText("hello everyone")).toBeVisible();
     await waitForRealtimeConnected(page);
+    // A Draft lasts while the tab is open.
+    await composer(page).fill("half a thought");
     await passSaves(page);
     await expectNothingStored(page);
+    await openPhoneHome(page);
+    await page.getByRole("link", { name: "#plans" }).click();
+    await expect(page.getByText("the secret plan")).toBeVisible();
+    await openPhoneHome(page);
+    await page.getByRole("link", { name: "#general" }).click();
+    await expect(composer(page)).toHaveValue("half a thought");
     for (let round = 0; round < 2; round += 1) {
       const answer = gateway.hold("/api/opening");
       await page.goto(gateway.app.url("/"));
@@ -740,7 +854,7 @@ for (const outage of ["down", "bad gateway"] as const) {
   });
 }
 
-test("runs the newest build whenever the server can be reached", async ({ page }) => {
+test("runs the newest build whenever the server can be reached", async ({ page, context }) => {
   await withTeam(async (team) => {
     const { gateway } = team;
     await openBoth(page, team);
@@ -749,10 +863,26 @@ test("runs the newest build whenever the server can be reached", async ({ page }
       page.evaluate(() => document.querySelector('script[type="module"]')!.getAttribute("src"));
     const old = (await scripts())!;
     const renamed = old.replace(".js", ".newbuild.js");
+    await composer(page).fill("written before the update");
+    await expectStored(page, "written before the update");
+    const behind = await context.newPage();
+    await behind.goto(gateway.app.url("/"));
+    await waitForRealtimeConnected(behind);
     gateway.newBuild = true;
     await page.goto(gateway.app.url("/"));
     expect(await scripts()).toBe(renamed);
     await expect(page.getByText("hello everyone")).toBeVisible();
+    // The server can't send a Draft again, so an update keeps it.
+    await page.goto(gateway.app.url("/channels/plans"));
+    await expect(composer(page)).toHaveValue("written before the update");
+    // So does a tab that still runs the old build, and nothing else of it is kept.
+    await sendMessage(team.bob.client, team.generalId, { body: "seen by both builds" });
+    await expect(behind.getByText("seen by both builds")).toBeVisible();
+    await composer(behind).fill("written in the old build");
+    await expectStored(page, "written in the old build");
+    await behind.close();
+    await page.goto(gateway.app.url("/"));
+    await expect(composer(page)).toHaveValue("written in the old build");
 
     // The old build opened without the server. It makes way as soon as the server is back.
     await expect
@@ -772,6 +902,7 @@ test("runs the newest build whenever the server can be reached", async ({ page }
     gateway.state = "up";
     await expect.poll(() => scripts().catch(() => null), { timeout: 20_000 }).toBe(old);
     await expect(page.getByText("hello everyone")).toBeVisible();
+    await expect(composer(page)).toHaveValue("written in the old build");
   });
 });
 
@@ -823,7 +954,9 @@ for (const [what, script] of [
 test("a damaged copy is thrown away", async ({ page }) => {
   await withTeam(async (team) => {
     await openBoth(page, team);
-    for (const store of ["conversations", "shell", "state"]) {
+    for (const store of ["conversations", "shell", "state", "drafts"]) {
+      await composer(page).fill("half a thought");
+      await expectStored(page, "half a thought");
       await changeStored(page, team.gateway, { store, garbage: true });
       await page.goto(team.gateway.app.url("/channels/plans"));
       await expect(page.getByText("the secret plan")).toBeVisible();

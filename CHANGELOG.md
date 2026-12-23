@@ -9,6 +9,16 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 
 ## [Unreleased]
 
+### Added
+
+- **Drafts.** Text that was not sent stays in each Conversation and each Thread, also after a reload. A
+  pencil in the sidebar shows where one is waiting. Drafts are kept only on the device, in the copy that
+  signing out wipes, so they don't follow a Member to another device. Files that were attached but not
+  sent are not kept.
+- **Bullet and numbered lists in Messages.** Lines that start with `-`, `*`, or `1.` show as lists, and
+  can be nested. Shift+Enter, or Enter on a phone, starts the next item. The formatting bar has a button
+  for each kind. Older Messages with such lines show as lists too.
+
 ## [0.5.0-beta.1] - 2026-12-22
 
 ### Upgrade notes

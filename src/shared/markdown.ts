@@ -3,7 +3,7 @@
  *
  * Messages store canonical source text and the client renders a lightweight
  * subset from this AST: bold, italic, strikethrough, inline code, fenced code
- * blocks, blockquotes, and safe links. Nothing here produces HTML: the React
+ * blocks, blockquotes, lists, and safe links. Nothing here produces HTML: the React
  * renderer maps AST nodes to elements and text, so raw HTML, scripts, embeds,
  * images, and iframes can never be interpreted or executed.
  *
@@ -31,6 +31,8 @@
  */
 /** Maximum nesting accepted for blockquotes; deeper markers render as text. */
 const MAX_BLOCKQUOTE_DEPTH = 8;
+/** Maximum nesting accepted for lists; deeper items join the deepest list. */
+const MAX_LIST_DEPTH = 8;
 
 /** Handle-shaped mention token bounds, matching the Handle validation rule. */
 const MENTION_MIN_LENGTH = 2;
@@ -48,6 +50,10 @@ const WHITESPACE = /^\s$/;
 const FENCE_OPENING = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 const FENCE_CLOSING = /^ {0,3}(`{3,}|~{3,})\s*$/;
 const BLOCKQUOTE_LINE = /^ {0,3}> ?(.*)$/;
+const LIST_LINE = /^([ \t]*)(?:[-*]|(\d{1,9})\.)(?:[ \t]+(.*))?$/;
+/** Spaces that put an item, or more text of one, inside the item above it. */
+const LIST_INDENT = 2;
+const TAB_WIDTH = 4;
 const CODE_LANGUAGE = /^[A-Za-z0-9_+-]{1,32}/;
 
 const HTML_DECLARATION = /<![A-Za-z][^<>]*>/y;
@@ -68,7 +74,22 @@ export type InlineNode =
 export type BlockNode =
   | { type: "paragraph"; children: InlineNode[] }
   | { type: "code-block"; language: string | null; code: string }
-  | { type: "blockquote"; children: BlockNode[] };
+  | { type: "blockquote"; children: BlockNode[] }
+  | ListNode;
+
+export interface ListNode {
+  type: "list";
+  ordered: boolean;
+  /** The number of the first item; the others count up from it. 1 for bullets. */
+  start: number;
+  items: ListItem[];
+}
+
+export interface ListItem {
+  children: InlineNode[];
+  /** The lists inside this item. */
+  lists: ListNode[];
+}
 
 interface InlineOptions {
   allowLinks: boolean;
@@ -162,10 +183,137 @@ function parseCodeLanguage(info: string): string | null {
 
 /**
  * Parses Message source into safe block nodes. Plain text, unknown syntax
- * (headings, lists, tables), and malformed markup remain readable as text.
+ * (headings, tables), and malformed markup remain readable as text.
  */
 export function parseMarkdown(source: string): BlockNode[] {
   return parseBlocks(normalizeNewlines(source), 0);
+}
+
+interface ListLine {
+  indent: number;
+  /** Null for a bullet. */
+  number: number | null;
+  text: string;
+}
+
+function indentWidth(space: string): number {
+  let width = 0;
+  for (const char of space) {
+    width += char === "\t" ? TAB_WIDTH : 1;
+  }
+  return width;
+}
+
+function parseListLine(line: string): ListLine | null {
+  const match = LIST_LINE.exec(line);
+  if (match === null) {
+    return null;
+  }
+  return {
+    indent: indentWidth(match[1] ?? ""),
+    number: match[2] === undefined ? null : Number(match[2]),
+    text: (match[3] ?? "").trim(),
+  };
+}
+
+/**
+ * Whether a line starts a list. A number of more than two digits is more likely a year
+ * that starts a sentence, and right below other text only "1." counts as a list.
+ */
+function startsList(item: ListLine | null, belowText: boolean): item is ListLine {
+  if (item === null || item.text.length === 0) {
+    return false;
+  }
+  return item.number === null || (belowText ? item.number === 1 : item.number <= 99);
+}
+
+/**
+ * Parses the list that starts at `lines[from]`. A number that doesn't follow the one before
+ * it starts another list, so that the numbers shown are the ones that were typed. Only
+ * "1. 1. 1." counts up. A line that is neither an item nor indented ends the list.
+ */
+function parseList(lines: readonly string[], from: number): { list: ListNode; next: number } {
+  interface OpenList {
+    list: ListNode;
+    indent: number;
+    onlyOnes: boolean;
+  }
+  const open: OpenList[] = [];
+  const texts: { item: ListItem; lines: string[] }[] = [];
+  let index = from;
+
+  function start(line: ListLine): OpenList {
+    const ordered = line.number !== null;
+    return {
+      list: { type: "list", ordered, start: line.number ?? 1, items: [] },
+      indent: line.indent,
+      onlyOnes: true,
+    };
+  }
+
+  function follows({ list, onlyOnes }: OpenList, line: ListLine): boolean {
+    if (line.number === null || !list.ordered) {
+      return line.number === null && !list.ordered;
+    }
+    return line.number === list.start + list.items.length || (onlyOnes && line.number === 1);
+  }
+
+  for (; index < lines.length; index += 1) {
+    const line = lines[index] ?? "";
+    if (
+      line.trim().length === 0 ||
+      isFenceOpening(line) !== null ||
+      BLOCKQUOTE_LINE.test(line)
+    ) {
+      break;
+    }
+    const item = parseListLine(line);
+    if (item === null) {
+      const space = /^[ \t]*/.exec(line)?.[0] ?? "";
+      if (indentWidth(space) < LIST_INDENT) {
+        break;
+      }
+      texts.at(-1)?.lines.push(line.trim());
+      continue;
+    }
+    while (open.length > 1 && item.indent < (open.at(-1)?.indent ?? 0)) {
+      open.pop();
+    }
+    let current = open.at(-1);
+    if (current === undefined) {
+      current = start(item);
+      open.push(current);
+    } else if (item.indent >= current.indent + LIST_INDENT && open.length < MAX_LIST_DEPTH) {
+      if (!startsList(item, false)) {
+        break;
+      }
+      const inner = start(item);
+      current.list.items.at(-1)?.lists.push(inner.list);
+      open.push(inner);
+      current = inner;
+    } else if (!follows(current, item)) {
+      const outer = open.at(-2);
+      if (outer === undefined || !startsList(item, false)) {
+        break;
+      }
+      current = start(item);
+      outer.list.items.at(-1)?.lists.push(current.list);
+      open[open.length - 1] = current;
+    }
+    const added: ListItem = { children: [], lists: [] };
+    current.list.items.push(added);
+    current.onlyOnes &&= item.number === 1;
+    texts.push({ item: added, lines: [item.text] });
+  }
+
+  for (const { item, lines: text } of texts) {
+    item.children = parseInline(text.join("\n"), { allowLinks: true, allowMentions: true });
+  }
+  const outermost = open[0];
+  if (outermost === undefined) {
+    throw new Error("A list needs a first item.");
+  }
+  return { list: outermost.list, next: index };
 }
 
 function parseBlocks(source: string, depth: number): BlockNode[] {
@@ -223,13 +371,24 @@ function parseBlocks(source: string, depth: number): BlockNode[] {
       continue;
     }
 
+    if (startsList(parseListLine(line), false)) {
+      const { list, next } = parseList(lines, index);
+      blocks.push(list);
+      index = next;
+      continue;
+    }
+
     const paragraphLines: string[] = [];
     while (index < lines.length) {
       const current = lines[index] ?? "";
       if (current.trim().length === 0) {
         break;
       }
-      if (isFenceOpening(current) !== null || BLOCKQUOTE_LINE.test(current)) {
+      if (
+        isFenceOpening(current) !== null ||
+        BLOCKQUOTE_LINE.test(current) ||
+        (paragraphLines.length > 0 && startsList(parseListLine(current), true))
+      ) {
         break;
       }
       paragraphLines.push(current);

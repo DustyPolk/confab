@@ -70,6 +70,9 @@ import {
   SearchPage,
 } from "./later-screens";
 import { LeaveChannelConfirm } from "./LeaveChannelConfirm";
+import { DraftMark } from "./DraftMark";
+import type { Drafts } from "./drafts";
+import { DraftsProvider } from "./drafts-context";
 import { createOpenedConversations } from "./opened-conversations";
 import { OpenedConversationsProvider } from "./opened-conversations-context";
 import { dropOpeningAnswers } from "./opening-answers";
@@ -117,6 +120,8 @@ interface AppShellProps {
   session: AuthSessionResponse;
   /** What the Device copy holds for this screen, to show until the server answers. */
   saved: DeviceStart["saved"];
+  /** The Member's Drafts. They outlive the shell, which leaves the screen for some pages. */
+  drafts: Drafts;
   /** Current SPA pathname; selects the main surface without a full reload. */
   pathname: string;
   /** Current SPA query string, including a Thread deep-link `?thread=` when present. */
@@ -203,6 +208,7 @@ const MENU_ERROR_VISIBLE_MS = 5000;
 export function AppShell({
   session,
   saved,
+  drafts,
   pathname,
   search,
   onNavigate,
@@ -380,19 +386,23 @@ export function AppShell({
         },
         currentUser: session.user,
         onSave: (conversation) => void deviceCopy.saveConversation(conversation),
-        onDropped: (conversationId) => void deviceCopy.forgetConversation(conversationId),
+        onDropped: (conversationId) => {
+          drafts.drop(conversationId);
+          void deviceCopy.forgetConversation(conversationId);
+        },
       });
       if (saved?.conversation != null) {
         created.restore([saved.conversation]);
       }
       return created;
     },
-    [transport, refreshConversations, session.user.id],
+    [transport, drafts, refreshConversations, session.user.id],
   );
   useDeviceCopy({
     session,
     sidebarStore,
     openedConversations,
+    drafts,
     transport,
     savedConversationId: saved?.conversation?.id ?? null,
   });
@@ -401,14 +411,17 @@ export function AppShell({
     const unsubscribe = sidebarStore.subscribe(() => {
       const { conversations: listed, refreshedAt } = sidebarStore.getSnapshot();
       if (listed !== null && refreshedAt !== null) {
-        openedConversations.keepOnly(new Set(listed.map((conversation) => conversation.id)));
+        const listedIds = new Set(listed.map((conversation) => conversation.id));
+        openedConversations.keepOnly(listedIds);
+        drafts.keepOnly(listedIds);
       }
     });
     return () => {
       unsubscribe();
       openedConversations.clear();
+      drafts.save();
     };
-  }, [openedConversations, sidebarStore]);
+  }, [drafts, openedConversations, sidebarStore]);
 
   const handleConversationReadState = useCallback(
     (state: ConversationReadState): void => {
@@ -1136,6 +1149,7 @@ export function AppShell({
                                 </span>
                               ) : null}
                             </a>
+                            {current ? null : <DraftMark conversationId={channel.id} />}
                             {showRegularUnread || unreadMentionCount > 0 ? (
                               <span className="sidebar-badges">
                                 {unreadMentionCount > 0 ? (
@@ -1291,6 +1305,7 @@ export function AppShell({
                                   </span>
                                 ) : null}
                               </a>
+                              {current ? null : <DraftMark conversationId={entry.id} />}
                               {showRegularUnread || entry.unreadMentionCount > 0 ? (
                                 <span className="sidebar-badges">
                                   {entry.unreadMentionCount > 0 ? (
@@ -1668,7 +1683,9 @@ export function AppShell({
 
   return (
     <OpenedConversationsProvider value={openedConversations}>
-      <AppMenuActionsProvider value={menuActions}>{shell}</AppMenuActionsProvider>
+      <DraftsProvider value={drafts}>
+        <AppMenuActionsProvider value={menuActions}>{shell}</AppMenuActionsProvider>
+      </DraftsProvider>
     </OpenedConversationsProvider>
   );
 }

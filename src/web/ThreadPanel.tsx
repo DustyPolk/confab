@@ -155,6 +155,7 @@ export function ThreadPanel({
 
   const composer = useMessageComposer({
     resetKey,
+    draftPlace: { conversationId, threadRootId: thread.rootMessageId },
     sending: thread.sending,
     disabled: !thread.loaded || thread.root === null || thread.rootTombstoned,
     mentionCandidates,

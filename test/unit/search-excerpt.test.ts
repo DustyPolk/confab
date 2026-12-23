@@ -118,7 +118,7 @@ describe("buildSearchExcerpt", () => {
     expectClean(endCut);
   });
 
-  it("flattens code fences, blockquotes, and list-looking lines to one plain line", () => {
+  it("flattens code fences, blockquotes, and lists to one plain line", () => {
     const body = [
       "intro line",
       "",
@@ -137,7 +137,7 @@ describe("buildSearchExcerpt", () => {
     const nodes = excerpt(body, "needle");
     const text = visible(nodes);
     expect(text).toBe(
-      "intro line const a = 1; const needle = 2; quoted text second quoted line - first item - second item 1. numbered",
+      "intro line const a = 1; const needle = 2; quoted text second quoted line • first item • second item 1. numbered",
     );
     expect(text).not.toContain(">");
     expect(text).not.toContain("```");

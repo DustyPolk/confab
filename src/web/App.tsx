@@ -21,6 +21,7 @@ import {
 } from "./router";
 import { SetupPage } from "./SetupPage";
 import { SignInPage } from "./SignInPage";
+import { createDrafts, type Drafts } from "./drafts";
 import { finishSignOut, isSignOutPending } from "./sign-out";
 import { RealtimeProvider } from "./realtime";
 import { PresenceProvider } from "./presence";
@@ -44,6 +45,8 @@ type AppState =
       openedMark: string | null;
       /** What shows until the answer arrives. */
       saved: DeviceStart["saved"];
+      /** The Drafts of this Member, starting with those on the device. */
+      drafts: Drafts;
       serverReached: boolean;
     };
 
@@ -216,8 +219,14 @@ export function App(): React.JSX.Element {
         canVisitAuthenticatedRoute(route, start.saved.shell.session.capabilities)
           ? start.saved
           : null;
+      const draftsOf = (userId: string): Drafts =>
+        createDrafts({
+          saved: start.drafts?.userId === userId ? start.drafts.list : [],
+          onSave: (draft) => void deviceCopy.saveDraft(draft),
+        });
+      let drafts = saved === null ? null : draftsOf(saved.shell.session.user.id);
       setState(
-        saved === null
+        saved === null || drafts === null
           ? { phase: "loading" }
           : {
               phase: "authenticated",
@@ -225,6 +234,7 @@ export function App(): React.JSX.Element {
               session: saved.shell.session,
               openedMark: null,
               saved,
+              drafts,
               serverReached: true,
             },
       );
@@ -272,7 +282,10 @@ export function App(): React.JSX.Element {
           await deviceCopy.wipe();
           return;
         }
-        if ((attempt > 0 || startedKeptBuild()) && (await replaceOldBuild())) {
+        if (
+          (attempt > 0 || startedKeptBuild()) &&
+          (await replaceOldBuild(drafts?.hasUnsaved() ?? false))
+        ) {
           return;
         }
         if (signal.aborted) {
@@ -281,7 +294,7 @@ export function App(): React.JSX.Element {
         const { session, mark: openedMark, keepsDeviceCopy } = opened;
         deviceCopy.begin(session, keepsDeviceCopy);
         applyOpening(address, opened);
-        if (saved?.shell.session.user.id === session.user.id) {
+        if (drafts !== null && saved?.shell.session.user.id === session.user.id) {
           setState((current) =>
             current.phase === "authenticated"
               ? { ...current, session, openedMark, serverReached: true }
@@ -290,15 +303,18 @@ export function App(): React.JSX.Element {
           hold.release();
         } else {
           openingCountRef.current += 1;
+          drafts = draftsOf(session.user.id);
           endWith({
             phase: "authenticated",
             opening: openingCountRef.current,
             session,
             openedMark,
             saved: null,
+            drafts,
             serverReached: true,
           });
         }
+        drafts.startSaving();
         if (keepsDeviceCopy) {
           keepBuildForLater();
         }
@@ -355,6 +371,12 @@ export function App(): React.JSX.Element {
         }
       }),
     [],
+  );
+
+  const drafts = state.phase === "authenticated" ? state.drafts : null;
+  useEffect(
+    () => (drafts === null ? undefined : deviceCopy.onDraftSavedElsewhere(drafts.take)),
+    [drafts],
   );
 
   // The Member signed out while the server could not be reached. Tell it as soon as it can be.
@@ -547,6 +569,7 @@ export function App(): React.JSX.Element {
               <AppShell
                 session={state.session}
                 saved={state.saved}
+                drafts={state.drafts}
                 pathname={pathname}
                 search={search}
                 onNavigate={navigate}

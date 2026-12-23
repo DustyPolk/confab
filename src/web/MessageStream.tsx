@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type ChangeEvent,
   type ClipboardEvent,
   type DragEvent,
   type KeyboardEvent,
@@ -17,6 +18,7 @@ import { useConnection } from "./connection";
 import { AttachmentDraftList, AttachmentPickerButton } from "./AttachmentComposer";
 import {
   applyMarkdownFormat,
+  continueList,
   insertMentionTrigger,
   type MarkdownFormatAction,
 } from "./composer-formatting";
@@ -35,13 +37,17 @@ import {
   type StreamNewerSnapshot,
   type StreamOlderSnapshot,
 } from "./conversation-sync";
+import type { DraftPlace } from "./drafts";
+import { useDrafts } from "./drafts-context";
 import {
   AtSignIcon,
   BoldIcon,
+  BulletListIcon,
   CodeBlockIcon,
   CodeIcon,
   ItalicIcon,
   LinkIcon,
+  NumberListIcon,
   PaperclipIcon,
   QuoteIcon,
   SendIcon,
@@ -186,6 +192,8 @@ export function useConversationSync({
 
 export interface UseMessageComposerOptions {
   resetKey: string;
+  /** Where unsent text is kept; null for a composer that keeps none. */
+  draftPlace: DraftPlace | null;
   sending: boolean;
   disabled: boolean;
   mentionCandidates: readonly MemberDirectoryEntry[];
@@ -196,6 +204,8 @@ export interface UseMessageComposerOptions {
 
 export interface MessageStreamComposerController {
   draft: string;
+  /** Whether the text is kept when the composer goes away. */
+  keepsDraft: boolean;
   bodyError: string | null;
   sending: boolean;
   composerDisabled: boolean;
@@ -206,6 +216,7 @@ export interface MessageStreamComposerController {
   submit: () => void;
   applyFormat: (action: MarkdownFormatAction) => void;
   insertMention: () => void;
+  handleChange: (event: ChangeEvent<HTMLTextAreaElement>) => void;
   handleKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => void;
   handlePaste: (event: ClipboardEvent<HTMLTextAreaElement>) => void;
 }
@@ -217,6 +228,7 @@ export interface MessageStreamComposerController {
  */
 export function useMessageComposer({
   resetKey,
+  draftPlace,
   sending,
   disabled,
   mentionCandidates,
@@ -224,7 +236,20 @@ export function useMessageComposer({
   onUnauthorized,
   onSend,
 }: UseMessageComposerOptions): MessageStreamComposerController {
-  const [draft, setDraft] = useState("");
+  const drafts = useDrafts();
+  const draftPlaceRef = useRef(draftPlace);
+  draftPlaceRef.current = draftPlace;
+  const savedDraft = (): string => (draftPlace === null ? "" : drafts.get(draftPlace));
+  const [draft, showDraft] = useState(savedDraft);
+  const setDraft = useCallback(
+    (next: string): void => {
+      showDraft(next);
+      if (draftPlaceRef.current !== null) {
+        drafts.set(draftPlaceRef.current, next);
+      }
+    },
+    [drafts],
+  );
   const [bodyError, setBodyError] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
@@ -234,9 +259,26 @@ export function useMessageComposer({
   });
 
   useEffect(() => {
-    setDraft("");
+    showDraft(savedDraft());
     setBodyError(null);
-  }, [resetKey]);
+    // Leaving the composer is a pause in typing too.
+    return () => drafts.save();
+  }, [drafts, resetKey]);
+  // The Draft was sent, or changed, in another tab.
+  useEffect(
+    () =>
+      drafts.subscribe((taken) => {
+        const place = draftPlaceRef.current;
+        if (
+          taken !== null &&
+          taken.conversationId === place?.conversationId &&
+          taken.threadRootId === place.threadRootId
+        ) {
+          showDraft(taken.body);
+        }
+      }),
+    [drafts],
+  );
 
   const composerDisabled = sending || disabled;
   // Without the server, a Message can be written but not sent.
@@ -260,7 +302,7 @@ export function useMessageComposer({
     setDraft("");
     attachmentDrafts.clear();
     await onSend({ body: validation.value, attachments: uploadedAttachments });
-  }, [sendDisabled, attachmentDrafts, draft, onSend]);
+  }, [sendDisabled, attachmentDrafts, draft, setDraft, onSend]);
 
   const mention = useMentionAutocomplete({
     listboxId: mentionListboxId,
@@ -292,7 +334,24 @@ export function useMessageComposer({
         mention.syncCaret();
       });
     },
-    [bodyError, mention],
+    [bodyError, mention, setDraft],
+  );
+
+  const handleChange = useCallback(
+    (event: ChangeEvent<HTMLTextAreaElement>): void => {
+      const textarea = event.target;
+      // After the browser put the new line in, because a phone's keyboard may still correct
+      // the word before it when the key goes down.
+      if ((event.nativeEvent as InputEvent).inputType === "insertLineBreak") {
+        const edit = continueList(textarea.value, textarea.selectionStart);
+        if (edit !== null) {
+          textarea.value = edit.value;
+          textarea.setSelectionRange(edit.selectionStart, edit.selectionEnd);
+        }
+      }
+      mention.handleChange(event);
+    },
+    [mention],
   );
 
   const applyFormat = useCallback(
@@ -386,6 +445,7 @@ export function useMessageComposer({
 
   return {
     draft,
+    keepsDraft: draftPlace !== null,
     bodyError,
     sending,
     composerDisabled,
@@ -396,6 +456,7 @@ export function useMessageComposer({
     submit,
     applyFormat,
     insertMention,
+    handleChange,
     handleKeyDown,
     handlePaste,
   };
@@ -524,6 +585,7 @@ export function MessageStreamComposer({
 }: MessageStreamComposerProps): React.JSX.Element {
   const {
     draft,
+    keepsDraft,
     bodyError,
     sending,
     composerDisabled,
@@ -534,6 +596,7 @@ export function MessageStreamComposer({
     submit,
     applyFormat,
     insertMention,
+    handleChange,
     handleKeyDown,
     handlePaste,
   } = controller;
@@ -722,6 +785,28 @@ export function MessageStreamComposer({
             >
               <QuoteIcon size={15} />
             </button>
+            <button
+              type="button"
+              className="composer-tool-btn"
+              title="Bullet list"
+              aria-label="Bullet list"
+              disabled={composerDisabled}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => applyFormat("bullet-list")}
+            >
+              <BulletListIcon size={15} />
+            </button>
+            <button
+              type="button"
+              className="composer-tool-btn"
+              title="Numbered list"
+              aria-label="Numbered list"
+              disabled={composerDisabled}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => applyFormat("number-list")}
+            >
+              <NumberListIcon size={15} />
+            </button>
             <span className="composer-toolbar-sep" aria-hidden="true" />
             <button
               type="button"
@@ -752,6 +837,7 @@ export function MessageStreamComposer({
             id={inputId}
             name="body"
             className="composer-textarea"
+            data-keeps-draft={keepsDraft ? "" : undefined}
             aria-label={ariaLabel}
             placeholder={placeholder}
             value={draft}
@@ -762,7 +848,7 @@ export function MessageStreamComposer({
             aria-haspopup="listbox"
             aria-controls={mention.open ? mention.listboxId : undefined}
             aria-activedescendant={mention.activeOptionId}
-            onChange={mention.handleChange}
+            onChange={handleChange}
             onKeyDown={handleKeyDown}
             onPaste={handlePaste}
             onBlur={mention.handleBlur}

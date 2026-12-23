@@ -30,11 +30,13 @@ async function hasNewerBuild(): Promise<boolean> {
  * After opening without the server: starts the newest build, unless that would lose
  * something typed. True when the page is about to be replaced.
  */
-export async function replaceOldBuild(): Promise<boolean> {
+export async function replaceOldBuild(hasUnsavedDraft: boolean): Promise<boolean> {
   if (!(await hasNewerBuild())) {
     return false;
   }
-  const hasText = [...document.querySelectorAll<HTMLTextAreaElement>("textarea")].some(
+  // A Draft that was saved is there again after the reload.
+  const selector = hasUnsavedDraft ? "textarea" : "textarea:not([data-keeps-draft])";
+  const hasText = [...document.querySelectorAll<HTMLTextAreaElement>(selector)].some(
     ({ value }) => value !== "",
   );
   if (hasText) {

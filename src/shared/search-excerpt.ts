@@ -8,7 +8,7 @@
  * - a fenced code block becomes one inline code span holding its code with
  *   whitespace collapsed;
  * - a blockquote becomes its flattened content (the `>` marker is dropped);
- * - list-looking lines are plain paragraph text (the parser has no list block).
+ * - a list becomes its items, each behind its bullet or number.
  *
  * A body whose Markdown renders no visible text (only backticks, say, or
  * `~~`) is shown as its source text instead, so a result is never blank.
@@ -38,6 +38,13 @@ function flattenBlocks(blocks: readonly BlockNode[], out: InlineNode[]): void {
         break;
       case "blockquote":
         flattenBlocks(block.children, out);
+        break;
+      case "list":
+        block.items.forEach((item, index) => {
+          const marker = block.ordered ? `${block.start + index}.` : "•";
+          out.push({ type: "text", text: ` ${marker} ` }, ...item.children);
+          flattenBlocks(item.lists, out);
+        });
         break;
     }
   }

@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { Message } from "../../src/shared/api";
 import {
   applyMarkdownFormat,
+  continueList,
   insertMentionTrigger,
 } from "../../src/web/composer-formatting";
 import {
@@ -116,6 +117,44 @@ describe("composer formatting helpers", () => {
     const link = applyMarkdownFormat("docs", 0, 4, "link");
     expect(link.value).toBe("[docs](https://)");
     expect(link.value.slice(link.selectionStart, link.selectionEnd)).toBe("https://");
+  });
+
+  it("turns lines into a list, from one kind to the other, and back", () => {
+    const bullets = applyMarkdownFormat("a\n\nb", 0, 4, "bullet-list");
+    expect(bullets).toEqual({ value: "- a\n\n- b", selectionStart: 0, selectionEnd: 8 });
+    const numbers = applyMarkdownFormat(bullets.value, 0, 8, "number-list");
+    expect(numbers.value).toBe("1. a\n\n2. b");
+    expect(applyMarkdownFormat(numbers.value, 0, 10, "number-list").value).toBe("a\n\nb");
+    expect(applyMarkdownFormat("", 0, 0, "bullet-list")).toEqual({
+      value: "- ",
+      selectionStart: 2,
+      selectionEnd: 2,
+    });
+    expect(applyMarkdownFormat("x\nhello", 4, 4, "bullet-list")).toEqual({
+      value: "x\n- hello",
+      selectionStart: 6,
+      selectionEnd: 6,
+    });
+  });
+
+  // "|" is the caret, right after the new line that was typed.
+  it.each([
+    ["the next bullet", "- a\n|", "- a\n- |"],
+    ["the same bullet and indentation", "* a\n  * b\n|", "* a\n  * b\n  * |"],
+    ["the next number", "1. a\n|", "1. a\n2. |"],
+    ["the numbers below", "1. a\n|\n2. b\n   - x\n3. c\ntext", "1. a\n2. |\n3. b\n   - x\n4. c\ntext"],
+    ["the rest of a split item", "- a\n|b", "- a\n- |b"],
+    ["the end of the list on an empty item", "- a\n- \n|", "- a\n|"],
+    ["the end of a list of one empty item", "- \n|", "|"],
+    ["nothing in text", "a\n|", null],
+    ["nothing below a year", "2026. What a year\n|", null],
+    ["nothing in code", "```\n- a\n|", null],
+  ])("goes on with a list: %s", (_name, before, after) => {
+    const caret = before.indexOf("|");
+    const edit = continueList(before.replace("|", ""), caret);
+    expect(
+      edit && `${edit.value.slice(0, edit.selectionStart)}|${edit.value.slice(edit.selectionEnd)}`,
+    ).toBe(after);
   });
 
   it("inserts an @ mention trigger with spacing only when preceded by non-whitespace", () => {

@@ -20,6 +20,7 @@ import {
   MAX_KEPT_CONVERSATIONS,
   MAX_KEPT_MESSAGES,
   type SavedConversation,
+  type SavedDraft,
   type SavedShell,
 } from "./saved-copy";
 
@@ -31,8 +32,12 @@ const OPEN_TIMEOUT_MS = 1_000;
 
 const DATABASE = "confab-device-copy";
 const CHANNEL = "confab-device-copy";
-const STORES = ["state", "shell", "conversations"] as const;
-/** Another build may expect another shape, so each build starts with its own copy. */
+const DATABASE_VERSION = 2;
+const STORES = ["state", "shell", "conversations", "drafts"] as const;
+/**
+ * Another build may expect another shape, so each build starts with its own copy. Only the
+ * Drafts stay, because the server can't send them again.
+ */
 const FORMAT = import.meta.url;
 
 export interface DeviceStart {
@@ -40,6 +45,8 @@ export interface DeviceStart {
   readonly signOutPending: boolean;
   /** What to show until the server answers; null when nothing may be shown. */
   readonly saved: { readonly shell: SavedShell; readonly conversation: SavedConversation | null } | null;
+  /** The Drafts, and whose they are: nobody else may get to see them. */
+  readonly drafts: { readonly userId: string; readonly list: readonly SavedDraft[] } | null;
 }
 
 interface DeviceState {
@@ -58,6 +65,12 @@ interface Stores {
   readonly state: IDBObjectStore;
   readonly shell: IDBObjectStore;
   readonly conversations: IDBObjectStore;
+  readonly drafts: IDBObjectStore;
+}
+
+/** A Draft as it is stored. */
+interface StoredDraft extends SavedDraft {
+  readonly savedAt: number;
 }
 
 export interface DeviceCopy {
@@ -71,8 +84,14 @@ export interface DeviceCopy {
   readOthers(exceptId: string | null): Promise<SavedConversation[]>;
   saveShell(shell: SavedShell): Promise<void>;
   saveConversation(conversation: SavedConversation): Promise<void>;
+  /** One without text removes what is there. A tab that runs another build may save them too. */
+  saveDraft(draft: SavedDraft): Promise<void>;
+  /** Tells this tab about a Draft that another one saved or removed. */
+  onDraftSavedElsewhere(listener: (draft: SavedDraft) => void): () => void;
   /** The Member lost access to it. */
   forgetConversation(conversationId: string): Promise<void>;
+  /** The Member got access to it, perhaps once more. */
+  allowConversation(conversationId: string): Promise<void>;
   /** The session this tab showed has ended. A copy that began after it stays. */
   wipe(): Promise<void>;
   /**
@@ -123,6 +142,26 @@ function isSavedConversation(value: unknown): value is SavedConversation {
     (value.members === null || (Array.isArray(value.members) && value.members.every(isPerson)))
   );
 }
+
+function isDraft(value: unknown): value is SavedDraft {
+  return (
+    isRecord(value) &&
+    hasStrings(value, "conversationId", "body") &&
+    (value.threadRootId === null || typeof value.threadRootId === "string")
+  );
+}
+
+function isStoredDraft(value: unknown): value is StoredDraft {
+  return isDraft(value) && Number.isFinite((value as StoredDraft).savedAt);
+}
+
+/** Sorts the Drafts of one Conversation together. */
+const draftKey = ({ conversationId, threadRootId }: SavedDraft): string[] =>
+  threadRootId === null ? [conversationId] : [conversationId, threadRootId];
+
+/** The keys of every Draft in a Conversation. An array sorts after any string. */
+const draftKeysIn = (conversationId: string): IDBKeyRange =>
+  IDBKeyRange.bound([conversationId], [conversationId, []]);
 
 function isSavedShell(value: unknown, userId: string): value is SavedShell {
   if (!isRecord(value) || !isRecord(value.session) || !Array.isArray(value.conversations)) {
@@ -252,6 +291,7 @@ export function createDeviceCopy(): DeviceCopy {
   let opening = 0;
   let lastAnswerAt = 0;
   const endedListeners = new Set<() => void>();
+  const draftListeners = new Set<(draft: SavedDraft) => void>();
   let channel: BroadcastChannel | null = null;
 
   function listenToOtherTabs(): void {
@@ -267,6 +307,13 @@ export function createDeviceCopy(): DeviceCopy {
         for (const listener of [...endedListeners]) {
           listener();
         }
+      } else if (key !== null && isRecord(event.data) && event.data.key === key) {
+        const { draft } = event.data;
+        if (isDraft(draft)) {
+          for (const listener of [...draftListeners]) {
+            listener(draft);
+          }
+        }
       }
     };
   }
@@ -274,10 +321,12 @@ export function createDeviceCopy(): DeviceCopy {
   function connect(): Promise<IDBDatabase> {
     if (database === null) {
       const connecting = new Promise<IDBDatabase>((resolve, reject) => {
-        const request = indexedDB.open(DATABASE, 1);
+        const request = indexedDB.open(DATABASE, DATABASE_VERSION);
         request.onupgradeneeded = () => {
           for (const store of STORES) {
-            request.result.createObjectStore(store);
+            if (!request.result.objectStoreNames.contains(store)) {
+              request.result.createObjectStore(store);
+            }
           }
         };
         request.onsuccess = () => {
@@ -337,6 +386,7 @@ export function createDeviceCopy(): DeviceCopy {
         state: transaction.objectStore("state"),
         shell: transaction.objectStore("shell"),
         conversations: transaction.objectStore("conversations"),
+        drafts: transaction.objectStore("drafts"),
       });
       await finished;
       return result;
@@ -362,12 +412,17 @@ export function createDeviceCopy(): DeviceCopy {
   function clear(stores: Stores, next: DeviceState): void {
     stores.shell.clear();
     stores.conversations.clear();
+    stores.drafts.clear();
     writeState(stores, next);
   }
 
-  /** Runs `work` unless the copy this tab knows is gone. False when it could not be saved. */
+  /**
+   * Runs `work` unless the copy this tab knows is gone, or has the shape of another build.
+   * False when it could not be saved.
+   */
   async function change(
     work: (stores: Stores, state: DeviceState, now: number) => Promise<DeviceState>,
+    { inAnyShape = false } = {},
   ): Promise<boolean> {
     if (begun === null) {
       return true;
@@ -380,7 +435,12 @@ export function createDeviceCopy(): DeviceCopy {
     try {
       await transact("readwrite", async (stores) => {
         const state = await readState(stores);
-        if (state === null || state.key !== own || state.userId === null) {
+        if (
+          state === null ||
+          state.key !== own ||
+          state.userId === null ||
+          (state.format !== FORMAT && !inAnyShape)
+        ) {
           return;
         }
         const next = await work(stores, state, Date.now());
@@ -494,24 +554,32 @@ export function createDeviceCopy(): DeviceCopy {
         state === null ||
         state.signOutPending ||
         state.userId === null ||
-        state.format !== FORMAT ||
         !isCurrent(state.lastAnswerAt, now)
       ) {
-        return { state, saved: null };
+        return { state, saved: null, drafts: null };
+      }
+      const list: unknown[] = await answerOf(stores.drafts.getAll());
+      if (!list.every(isStoredDraft)) {
+        return { state, saved: null, drafts: null };
+      }
+      const drafts = { userId: state.userId, list };
+      if (state.format !== FORMAT) {
+        return { state, saved: null, drafts };
       }
       const shell: unknown = await answerOf(stores.shell.get("shell"));
       if (shell === undefined) {
         // Begun just now, perhaps by another tab.
-        return { state, saved: undefined };
+        return { state, saved: undefined, drafts };
       }
       if (!isSavedShell(shell, state.userId)) {
-        return { state, saved: null };
+        return { state, saved: null, drafts: null };
       }
       const id = conversationIdAt(route, shell.conversations);
       const conversation: unknown =
         id === null ? null : await answerOf(stores.conversations.get(id));
       return {
         state,
+        drafts,
         saved: {
           shell,
           conversation:
@@ -527,19 +595,42 @@ export function createDeviceCopy(): DeviceCopy {
       }
       return {
         key: found.state.key,
-        start: { signOutPending: found.state.signOutPending, saved: found.saved ?? null },
+        start: {
+          signOutPending: found.state.signOutPending,
+          saved: found.saved ?? null,
+          drafts: found.drafts,
+        },
       };
     }
     // Nothing yet, too old, damaged, or from another build.
-    const fresh = emptyState({ signOutPending: found.state?.signOutPending ?? false });
     return transact("readwrite", async (stores) => {
-      // Another tab may have started over since.
       const state = await readState(stores);
-      const next = state !== null && state.key !== found.state?.key ? state : fresh;
-      if (next === fresh) {
-        clear(stores, fresh);
+      let next: DeviceState;
+      if (
+        state !== null &&
+        (state.key !== found.state?.key || state.format !== found.state.format)
+      ) {
+        // Another tab started over since.
+        next = state;
+      } else if (state !== null && found.drafts !== null) {
+        // The key stays, so that a tab with the other build can still save Drafts, or wipe it all.
+        stores.shell.clear();
+        stores.conversations.clear();
+        next = { ...state, format: FORMAT, kept: {} };
+        writeState(stores, next);
+      } else {
+        next = emptyState({ signOutPending: found.state?.signOutPending ?? false });
+        clear(stores, next);
       }
-      return { key: next.key, start: { signOutPending: next.signOutPending, saved: null } };
+      const list = ((await answerOf(stores.drafts.getAll())) as unknown[]).filter(isStoredDraft);
+      return {
+        key: next.key,
+        start: {
+          signOutPending: next.signOutPending,
+          saved: null,
+          drafts: next.userId === null ? null : { userId: next.userId, list },
+        },
+      };
     });
   }
 
@@ -562,7 +653,7 @@ export function createDeviceCopy(): DeviceCopy {
         if (current === opening) {
           unread = true;
         }
-        return { signOutPending: false, saved: null };
+        return { signOutPending: false, saved: null, drafts: null };
       }
     },
     begin(session, keeps) {
@@ -639,6 +730,12 @@ export function createDeviceCopy(): DeviceCopy {
         const { adminReset: _, ...shown } = session;
         stores.shell.put({ session: shown, conversations: listed, refreshedAt }, "shell");
         const listedIds = new Set(listed.map(({ id }) => id));
+        const drafts = ((await answerOf(stores.drafts.getAll())) as unknown[]).filter(isStoredDraft);
+        for (const draft of drafts) {
+          if (!listedIds.has(draft.conversationId) && draft.savedAt <= refreshedAt) {
+            stores.drafts.delete(draftKey(draft));
+          }
+        }
         const kept = Object.fromEntries(
           Object.entries(state.kept).filter(([id, entry]) => {
             // One opened after the list was made may be missing from it.
@@ -670,10 +767,49 @@ export function createDeviceCopy(): DeviceCopy {
         return withinLimits(stores, { ...state, kept: { ...state.kept, [id]: entry } }, now);
       });
     },
+    async saveDraft(draft) {
+      const { conversationId } = draft;
+      const own = key;
+      let isSaved = false;
+      const work = async (stores: Stores, state: DeviceState, now: number): Promise<DeviceState> => {
+        if (draft.body === "") {
+          stores.drafts.delete(draftKey(draft));
+          isSaved = true;
+          return state;
+        }
+        if (state.removed[conversationId] !== undefined) {
+          // The Member may have been let in again since. Then the list has it.
+          const saved = (await answerOf(stores.shell.get("shell"))) as SavedShell | undefined;
+          if (saved?.conversations.some(({ id }) => id === conversationId) !== true) {
+            return state;
+          }
+        }
+        const stored: StoredDraft = { ...draft, savedAt: now };
+        stores.drafts.put(stored, draftKey(draft));
+        isSaved = true;
+        return state;
+      };
+      if ((await change(work, { inAnyShape: true })) && isSaved && own !== null && key === own) {
+        channel?.postMessage({ key: own, draft });
+      }
+    },
+    onDraftSavedElsewhere(listener) {
+      draftListeners.add(listener);
+      return () => {
+        draftListeners.delete(listener);
+      };
+    },
+    async allowConversation(conversationId) {
+      await change(async (_stores, state) => {
+        const { [conversationId]: _, ...removed } = state.removed;
+        return { ...state, removed };
+      });
+    },
     async forgetConversation(conversationId) {
       const own = key;
       const forgotten = await change(async (stores, state, now) => {
         stores.conversations.delete(conversationId);
+        stores.drafts.delete(draftKeysIn(conversationId));
         const saved = (await answerOf(stores.shell.get("shell"))) as SavedShell | undefined;
         if (saved !== undefined) {
           const conversations = saved.conversations.filter(({ id }) => id !== conversationId);
@@ -681,7 +817,7 @@ export function createDeviceCopy(): DeviceCopy {
         }
         const { [conversationId]: _, ...kept } = state.kept;
         return { ...state, kept, removed: { ...state.removed, [conversationId]: now } };
-      });
+      }, { inAnyShape: true });
       if (!forgotten && own !== null) {
         await wipeAll({ onlyKey: own, sessionGoesOn: true });
       } else if (unread) {
