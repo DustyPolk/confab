@@ -24,7 +24,7 @@ services:
     build:
       context: .
       dockerfile: docker/production.Dockerfile
-    image: ghcr.io/dustypolk/confab:0.6.0-beta.1
+    image: ghcr.io/dustypolk/confab:0.7.0-beta.1
     restart: unless-stopped
     user: "65532:65532"
     # Read-only root filesystem; only the named /data volume is writable.
