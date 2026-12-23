@@ -37,6 +37,8 @@ const STILL_ALLOWED = [
   "PUT /api/conversations/:conversationId/notifications",
   "POST /api/conversations/:conversationId/read",
   "POST /api/conversations/:conversationId/threads/:rootMessageId/read",
+  "PUT /api/later/:messageId",
+  "DELETE /api/later/:messageId",
   // Taking back what one wrote.
   "DELETE /api/messages/:messageId",
   "POST /api/channels/:channelId/archive",

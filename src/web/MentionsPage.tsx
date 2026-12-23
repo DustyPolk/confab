@@ -1,6 +1,7 @@
 import { useAppMenuActions } from "./context-menu/app-actions";
 import { resolveMessageRegionMenu } from "./context-menu/message-region";
 import { useContextMenuTargets } from "./context-menu/use-context-menu-targets";
+import { useLaterList } from "./later-list";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { AuthSessionResponse, ChannelSummary, MentionItem } from "../shared/api";
@@ -137,6 +138,7 @@ export function MentionsPage({
   const { subscribe, reconnectCount } = useRealtime();
   const userIdentity = useUserIdentity();
   const appActions = useAppMenuActions();
+  const later = useLaterList();
   const [items, setItems] = useState<MentionItem[] | null>(null);
   const mentionMenuTargets = useContextMenuTargets((target) =>
     resolveMessageRegionMenu(target, {
@@ -154,6 +156,7 @@ export function MentionsPage({
       },
       navigate: onNavigate,
       openDirectMessage: appActions?.openDirectMessage,
+      later,
     }),
   );
   const itemsRef = useRef<MentionItem[] | null>(null);

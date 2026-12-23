@@ -2147,6 +2147,37 @@ export const MIGRATIONS: readonly Migration[] = [
       END`,
     ],
   },
+  {
+    version: 40,
+    name: "later_list",
+    statements: [
+      // The Messages a Member put on their private Later list. An entry copies
+      // nothing from the Message, and goes when the Message is deleted.
+      `CREATE TABLE later_entries (
+        user_id TEXT NOT NULL REFERENCES users(id),
+        message_id TEXT NOT NULL REFERENCES messages(id),
+        saved_at TEXT NOT NULL,
+        PRIMARY KEY (user_id, message_id)
+      ) WITHOUT ROWID`,
+      `CREATE INDEX later_entries_newest_idx
+        ON later_entries(user_id, saved_at DESC, message_id DESC)`,
+      `CREATE INDEX later_entries_message_idx ON later_entries(message_id)`,
+      `CREATE TRIGGER later_entries_require_live_message
+      BEFORE INSERT ON later_entries
+      WHEN NOT EXISTS (
+        SELECT 1 FROM messages WHERE id = NEW.message_id AND deleted_at IS NULL
+      )
+      BEGIN
+        SELECT RAISE(ABORT, 'later_entries require a live Message');
+      END`,
+      `CREATE TRIGGER later_entries_limit
+      BEFORE INSERT ON later_entries
+      WHEN (SELECT COUNT(*) FROM later_entries WHERE user_id = NEW.user_id) >= 500
+      BEGIN
+        SELECT RAISE(ABORT, 'a Later list can have at most 500 entries');
+      END`,
+    ],
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

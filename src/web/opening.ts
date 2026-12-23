@@ -35,6 +35,7 @@ export function applyOpening({ pathname, search }: OpeningAddress, opened: Opene
   keepOpeningAnswer("/api/conversations", opened.conversations);
   keepOpeningAnswer("/api/auth/me/admin-reset", { reset: opened.session.adminReset ?? null });
   keepOpeningAnswer(TWO_FACTOR_PATH, opened.twoFactor);
+  keepOpeningAnswer("/api/later/ids", opened.laterIds);
   if (opened.channels !== null) {
     keepOpeningAnswer("/api/channels", opened.channels);
   }

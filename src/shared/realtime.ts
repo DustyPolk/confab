@@ -329,6 +329,17 @@ export type NotificationPreferenceUpdatedEvent = RealtimeEventEnvelope<
   "notification-preference.updated",
   NotificationPreferenceUpdatedPayload
 >;
+
+/**
+ * `later.updated` tells one Member's own open tabs and devices that a Message
+ * went on or off their private Later list. Nobody else gets it. A deleted
+ * Message leaves the list without one, `message.deleted` says enough.
+ */
+export interface LaterUpdatedPayload {
+  messageId: string;
+  saved: boolean;
+}
+export type LaterUpdatedEvent = RealtimeEventEnvelope<"later.updated", LaterUpdatedPayload>;
 export type AdminResetUpdatedEvent = RealtimeEventEnvelope<
   "admin-reset.updated",
   AdminResetUpdatedPayload
@@ -370,6 +381,7 @@ export type RealtimeEvent =
   | ChannelMembersUpdatedEvent
   | ChannelContentEvent
   | NotificationPreferenceUpdatedEvent
+  | LaterUpdatedEvent
   | AdminResetUpdatedEvent
   | OpeningOutdatedEvent
   | TwoFactorUpdatedEvent
@@ -652,6 +664,11 @@ export function buildNotificationPreferenceUpdatedEvent(
     type: "notification-preference.updated",
     payload: { conversationId, level },
   };
+}
+
+/** Builds the `later.updated` envelope for the Member whose list changed. */
+export function buildLaterUpdatedEvent(messageId: string, saved: boolean): LaterUpdatedEvent {
+  return { type: "later.updated", payload: { messageId, saved } };
 }
 
 /** Builds the `admin-reset.updated` envelope for the Member the link is for. */
@@ -1230,6 +1247,15 @@ export function parseRealtimeEvent(raw: unknown): RealtimeEvent | null {
       type: "notification-preference.updated",
       payload: { conversationId: payload.conversationId, level: payload.level },
     };
+  }
+
+  if (raw.type === "later.updated") {
+    return hasExactKeys(payload, ["messageId", "saved"]) &&
+      typeof payload.messageId === "string" &&
+      payload.messageId.length > 0 &&
+      typeof payload.saved === "boolean"
+      ? buildLaterUpdatedEvent(payload.messageId, payload.saved)
+      : null;
   }
 
   if (raw.type === "admin-reset.updated") {

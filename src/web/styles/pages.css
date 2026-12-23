@@ -917,6 +917,32 @@
   text-decoration: underline;
 }
 
+/* Later list */
+
+.later-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+}
+
+.later-done {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  color: var(--text-muted);
+}
+
+.mentions-header h2:focus,
+.mention-item:focus {
+  outline: none;
+}
+
+.mention-item:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
 /* Search view */
 
 .search-view {

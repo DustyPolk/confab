@@ -37,6 +37,32 @@
   pointer-events: none;
 }
 
+/* What became of the last change to the Later list */
+.later-notice-region {
+  position: fixed;
+  top: var(--space-3);
+  left: 50%;
+  z-index: var(--z-overlay);
+  max-width: calc(100vw - 2 * var(--space-4));
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.later-notice {
+  display: block;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--canvas-bg);
+  color: var(--text);
+  font-size: var(--text-sm);
+  box-shadow: var(--shadow-md);
+}
+
+.later-notice--failed {
+  color: var(--danger);
+}
+
 /* Quick Switcher trigger */
 
 .sidebar-tools {

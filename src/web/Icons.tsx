@@ -368,6 +368,14 @@ export function ArchiveIcon({ size = 15, ...props }: IconProps): React.JSX.Eleme
   );
 }
 
+export function BookmarkIcon({ size = 15, ...props }: IconProps): React.JSX.Element {
+  return (
+    <svg {...iconAttrs(size, props)}>
+      <path d="M5.5 3.5h9v13L10 13l-4.5 3.5v-13Z" />
+    </svg>
+  );
+}
+
 export function PinIcon({ size = 15, ...props }: IconProps): React.JSX.Element {
   return (
     <svg {...iconAttrs(size, props)}>

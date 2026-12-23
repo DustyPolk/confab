@@ -129,6 +129,8 @@ const POLICY_BUCKET_PREFIX: Readonly<Record<RateLimitPolicyName, string>> = {
   projectWrite: "project_write:",
   whiteboardWrite: "whiteboard_write:",
   noteWrite: "note_write:",
+  laterWrite: "later_write:",
+  laterRead: "later_read:",
   channelMembership: "channel_membership:",
   readMark: "read_mark:",
   notificationPreference: "notification_preference:",

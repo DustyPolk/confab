@@ -269,6 +269,14 @@ export interface ConfigEnv extends MailEnv {
   NOTE_WRITE_RATE_LIMIT_MAX?: string;
   /** Note mutation throttling: window length in seconds (positive integer). */
   NOTE_WRITE_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** Later list change throttling: maximum attempts per window, per Member (positive integer). */
+  LATER_WRITE_RATE_LIMIT_MAX?: string;
+  /** Later list change throttling: window length in seconds (positive integer). */
+  LATER_WRITE_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** Later list read throttling: maximum attempts per window, per Member (positive integer). */
+  LATER_READ_RATE_LIMIT_MAX?: string;
+  /** Later list read throttling: window length in seconds (positive integer). */
+  LATER_READ_RATE_LIMIT_WINDOW_SECONDS?: string;
   /** Channel join, leave, member add, and member remove throttling: maximum attempts per window, per Member (positive integer). */
   CHANNEL_MEMBERSHIP_RATE_LIMIT_MAX?: string;
   /** Channel join, leave, member add, and member remove throttling: window length in seconds (positive integer). */
@@ -670,6 +678,23 @@ export const RATE_LIMIT_POLICIES = {
     maxEnvVar: "PROJECT_WRITE_RATE_LIMIT_MAX",
     windowEnvVar: "PROJECT_WRITE_RATE_LIMIT_WINDOW_SECONDS",
     defaultMaxAttempts: 120,
+    defaultWindowSeconds: 60,
+    partition: "user",
+    resetOnSuccess: false,
+  },
+  laterWrite: {
+    maxEnvVar: "LATER_WRITE_RATE_LIMIT_MAX",
+    windowEnvVar: "LATER_WRITE_RATE_LIMIT_WINDOW_SECONDS",
+    defaultMaxAttempts: 120,
+    defaultWindowSeconds: 60,
+    partition: "user",
+    resetOnSuccess: false,
+  },
+  // Every open tab reads the IDs by itself, and an open list loads again after changes.
+  laterRead: {
+    maxEnvVar: "LATER_READ_RATE_LIMIT_MAX",
+    windowEnvVar: "LATER_READ_RATE_LIMIT_WINDOW_SECONDS",
+    defaultMaxAttempts: 300,
     defaultWindowSeconds: 60,
     partition: "user",
     resetOnSuccess: false,

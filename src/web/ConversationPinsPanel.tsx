@@ -8,6 +8,7 @@ import { CloseIcon, PaperclipIcon, PinIcon } from "./Icons";
 import { useAppMenuActions } from "./context-menu/app-actions";
 import { resolveMessageRegionMenu } from "./context-menu/message-region";
 import { useContextMenuTargets } from "./context-menu/use-context-menu-targets";
+import { useLaterList } from "./later-list";
 import { MarkdownBody } from "./MarkdownBody";
 import { formatMessageTimestamp } from "./MessageItem";
 import { messageJumpPath } from "./message-links";
@@ -79,6 +80,7 @@ export function ConversationPinsPanel({
   }
 
   const appActions = useAppMenuActions();
+  const later = useLaterList();
   const archived = useIsArchived();
   const menuTargets = useContextMenuTargets((target) =>
     resolveMessageRegionMenu(target, {
@@ -97,6 +99,7 @@ export function ConversationPinsPanel({
         void handleUnpin(message.id);
       },
       openDirectMessage: appActions?.openDirectMessage,
+      later,
     }),
   );
 

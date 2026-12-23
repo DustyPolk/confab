@@ -347,6 +347,13 @@ const CASES: readonly AudienceCase[] = [
     staleCandidates: [],
   },
   {
+    // Alice wrote the Message, and the Admin gets nothing either.
+    name: "publishLaterUpdated",
+    publish: ({ harness, id, secretRoot }) => hub.publishLaterUpdated(harness.state, id.bob, secretRoot.id, true),
+    audience: { "later.updated": ["bob"] },
+    staleCandidates: [],
+  },
+  {
     name: "publishAdminResetUpdated",
     publish: ({ harness, id }) => hub.publishAdminResetUpdated(harness.state, id.bob, null),
     audience: { "admin-reset.updated": ["bob"] },

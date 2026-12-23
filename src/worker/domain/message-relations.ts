@@ -95,6 +95,8 @@ export function removeMessageRelations(
   // is intentionally left at its last value: a Tombstone is terminal and
   // exposes `reactions: []`.
   sql.exec("DELETE FROM message_reactions WHERE message_id = ?", context.messageId);
+  // Members' private Later lists. Nothing here says whose, or that there was one.
+  sql.exec("DELETE FROM later_entries WHERE message_id = ?", context.messageId);
   // Conversation Pin rows are removed atomically in the same transaction so a
   // Tombstone never lingers in the Pins list and callers can broadcast
   // `pin.updated` alongside `message.deleted`.

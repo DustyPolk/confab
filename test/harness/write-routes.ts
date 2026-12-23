@@ -1,6 +1,6 @@
 /**
- * Every API route that changes something or searches, with a request that its rate limit counts, or the reason it
- * has none (rule S9 in docs/security-model.md).
+ * Every API route that changes something, searches, or reads the Later list, with a request that its
+ * rate limit counts, or the reason it has none (rule S9 in docs/security-model.md).
  *
  * Two tests read this list. `test/unit/worker/route-rate-limits.test.ts` fails when a route is missing
  * from it. `test/integration/route-rate-limits.test.ts` sends each request to the real app with every
@@ -196,6 +196,12 @@ export const WRITE_ROUTES: Readonly<Record<string, WriteRoute>> = {
 
   // Search
   "GET /api/search": { query: "?q=hello" },
+
+  // Later list. Its reads count too.
+  "GET /api/later": {},
+  "GET /api/later/ids": {},
+  "PUT /api/later/:messageId": { json: {} },
+  "DELETE /api/later/:messageId": {},
 
   // The host's backup status. A refusal looks like a route that doesn't exist.
   "POST /api/internal/backup-status": {

@@ -236,7 +236,7 @@
 
   .slack-sidebar-header .slack-compose-btn,
   .sidebar-tools > .channel-item,
-  .slack-sidebar nav[aria-label="Mentions"],
+  .slack-sidebar .mention-nav-item,
   .slack-sidebar nav[aria-label="Administration"],
   .slack-sidebar .sidebar-sublink,
   .slack-sidebar-footer {

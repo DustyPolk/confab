@@ -29,6 +29,8 @@ A one-minute walkthrough. Select the preview for the full-quality video, or reco
   drag-and-drop, inline image previews, and a Lightbox.
 - **Search and navigation:** full-text Message search with `in:`, `from:`, and `has:attachment`
   filters, plus jump-to-message from results, Pins, and Mentions.
+- **Later list:** "Save for later" in the menu of any Message or Reply puts it on a private list at `/later`,
+  until you mark it done. Nobody else can see that you saved it.
 - **Pins and notifications:** up to 25 Pins per Conversation, per-Conversation notification
   preferences (`all`, `mentions`, `muted`), tab-title and favicon unread indicators, and optional
   desktop notifications and sound. Confab can be added to a phone's home screen, and with push
@@ -399,6 +401,8 @@ the logs name the setting, because sending nothing silently would be worse.
 | `BOT_WRITE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `30` / `900` | Bots made, stopped, given a new key, or switched in what they read, per Member. |
 | `BOT_POST_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `60` | Messages that one bot posts. |
 | `BOT_READ_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `300` / `60` | How often one bot asks for new Messages or a Thread. |
+| `LATER_WRITE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `120` / `60` | Adding a Message to the Later list or taking it off, per Member. |
+| `LATER_READ_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `300` / `60` | Reading the Later list, per Member, across their devices. The app reads it by itself, so keep this high. |
 | `CHANNEL_MEMBERSHIP_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `60` | Channel joins, leaves, and adding or removing a member, together, per Member. |
 | `READ_MARK_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `1200` / `60` | Conversation and Thread read marks per Member, across their devices. The app marks as read by itself, so keep this high. |
 | `NOTIFICATION_PREFERENCE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `60` | Conversation Notification preference changes per Member. |

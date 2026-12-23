@@ -22,6 +22,7 @@ import { useIsArchived } from "./archived";
 import { useAppMenuActions } from "./context-menu/app-actions";
 import { findSentMessage, resolveMessageRegionMenu } from "./context-menu/message-region";
 import { useContextMenuTargets } from "./context-menu/use-context-menu-targets";
+import { useLaterList } from "./later-list";
 import { LoadingNote, useConnection } from "./connection";
 import type { ConversationSyncTarget } from "./conversation-sync";
 import { useMentionCandidates } from "./MentionAutocomplete";
@@ -501,6 +502,7 @@ export function ConversationTimeline({
   }, [onThreadRouteChange]);
 
   const appActions = useAppMenuActions();
+  const later = useLaterList();
   const archived = useIsArchived();
   const { serverReached } = useConnection();
   const messageMenuTargets = useContextMenuTargets((target) =>
@@ -521,6 +523,7 @@ export function ConversationTimeline({
         conversationPath === undefined ? null : messageJumpPath(conversationPath, message),
       openThread: handleOpenThread,
       openDirectMessage: appActions?.openDirectMessage,
+      later,
       createTask: onCreateTask,
     }),
   );

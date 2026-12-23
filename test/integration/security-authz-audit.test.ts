@@ -215,6 +215,8 @@ function conversationProbes(conversationId: string, rootId: string, attachmentId
     { name: "delete message", run: (h) => h.delete(`/api/messages/${rootId}`), status: 404, code: "message_not_found" },
     { name: "add reaction", run: (h) => h.post(`/api/messages/${rootId}/reactions`, { json: { emoji: "🎉" } }), status: 404, code: "message_not_found" },
     { name: "remove reaction", run: (h) => h.delete(`/api/messages/${rootId}/reactions/${encodeURIComponent("👍")}`), status: 404, code: "message_not_found" },
+    { name: "save for later", run: (h) => h.put(`/api/later/${rootId}`, { json: {} }), status: 404, code: "message_not_found" },
+    { name: "remove from later", run: (h) => h.delete(`/api/later/${rootId}`), status: 404, code: "message_not_found" },
     { name: "download attachment", run: (h) => h.get(`/api/attachments/${attachmentId}`), status: 404, code: "attachment_not_found" },
   ];
 }
@@ -274,6 +276,10 @@ describe("security audit: authorization and data isolation", () => {
       const realAtt = await w.eve.client.get(`/api/attachments/${w.attachmentId}`);
       const fakeAtt = await w.eve.client.get(`/api/attachments/att_doesnotexist`);
       expect(realAtt.bodyText).toBe(fakeAtt.bodyText);
+
+      const realLater = await w.eve.client.put(`/api/later/${w.rootId}`, { json: {} });
+      const fakeLater = await w.eve.client.put(`/api/later/msg_doesnotexist`, { json: {} });
+      expect(realLater.bodyText).toBe(fakeLater.bodyText);
 
       // Cross-Conversation IDOR: a private Message ID routed through a Channel eve owns.
       const own = `/api/conversations/${w.eveChannelId}`;

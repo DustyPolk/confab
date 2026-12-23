@@ -130,6 +130,12 @@ export type RealtimePublishEffect =
       readonly level: NotificationPreferenceLevel;
     }
   | {
+      readonly kind: "later.updated";
+      readonly userId: string;
+      readonly messageId: string;
+      readonly saved: boolean;
+    }
+  | {
       readonly kind: "admin-reset.updated";
       readonly userId: string;
       readonly reset: AdminResetNotice | null;

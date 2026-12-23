@@ -9,7 +9,10 @@ import { HOW_TO_FIX, WRITE_ROUTES } from "../../harness/write-routes";
 
 const changing = [
   ...API_ROUTES.filter(
-    ({ method, path }) => !isSafeHttpMethod(method) || path.split("/").includes("search"),
+    ({ method, path }) =>
+      !isSafeHttpMethod(method) ||
+      path.split("/").includes("search") ||
+      path.startsWith("/api/later"),
   ).map(({ method, path }) => `${method} ${path}`),
   // Handled ahead of the route table (`handleRequest` in src/worker/app.ts).
   `POST ${BACKUP_STATUS_POST_PATH}`,

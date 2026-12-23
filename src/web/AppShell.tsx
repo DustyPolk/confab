@@ -37,6 +37,7 @@ import { ArchiveChannelDialog, RenameChannelDialog } from "./ChannelSettingsDial
 import { DirectMessagePage } from "./DirectMessagePage";
 import {
   AtSignIcon,
+  BookmarkIcon,
   BellIcon,
   BellOffIcon,
   ChevronDownIcon,
@@ -68,11 +69,13 @@ import {
   AdminMembersPage,
   AdminWorkspacePage,
   ChannelDirectoryPage,
+  LaterListPage,
   loadLaterScreens,
   MentionsPage,
   NewDirectMessagePage,
   SearchPage,
 } from "./later-screens";
+import { LaterListProvider, LaterNoticeRegion, useLaterListSource } from "./later-list";
 import { LeaveChannelConfirm } from "./LeaveChannelConfirm";
 import { DraftMark } from "./DraftMark";
 import type { Drafts } from "./drafts";
@@ -104,6 +107,7 @@ import {
   DIRECT_MESSAGE_NEW_PATH,
   DM_RECIPIENT_QUERY_PARAM,
   HOME_PATH,
+  LATER_PATH,
   MENTIONS_PATH,
   SEARCH_PATH,
   buildConversationMessagePath,
@@ -206,7 +210,7 @@ const MENU_ERROR_VISIBLE_MS = 5000;
 
 /**
  * Two-column authenticated shell:
- * - Workspace sidebar: Workspace `<h1>`, Quick Switcher trigger, Message search, Mentions,
+ * - Workspace sidebar: Workspace `<h1>`, Quick Switcher trigger, Message search, Mentions, Later,
  *   Channels, Direct messages, Admin links, and the Account and Theme footer.
  * - Main Conversation / view canvas (`<main className="shell-main">`).
  *
@@ -235,7 +239,10 @@ export function AppShell({
       return undefined;
     }
     const controller = new AbortController();
-    void loadLaterScreens({ manageInvites, manageMembers, manageWorkspace }, controller.signal);
+    void loadLaterScreens(
+      { manageInvites, manageMembers, manageWorkspace },
+      controller.signal,
+    );
     return () => controller.abort();
   }, [opened, manageInvites, manageMembers, manageWorkspace]);
   const transport = useWebTransport();
@@ -248,6 +255,7 @@ export function AppShell({
   const phoneLayout = usePhoneLayout();
   const isListView = route.kind === "conversation_list";
   const isMentionsView = route.kind === "mentions";
+  const isLaterView = route.kind === "later";
   const isSearchView = route.kind === "search";
   const searchQuery = route.kind === "search" ? route.query : "";
   const isDirectoryView = route.kind === "channel_directory";
@@ -258,6 +266,7 @@ export function AppShell({
     isWorkspaceView ||
     isDirectoryView ||
     isMentionsView ||
+    isLaterView ||
     isSearchView ||
     isNewDmView;
   const dmConversationId = route.kind === "dm" ? route.conversationId : null;
@@ -366,6 +375,12 @@ export function AppShell({
     sidebarStore.subscribe,
     sidebarStore.getSnapshot,
     sidebarStore.getSnapshot,
+  );
+
+  const { list: laterList, notice: laterNotice } = useLaterListSource(
+    opened,
+    conversationsRefreshedAt === null ? null : conversations,
+    onSignedOut,
   );
 
   const refreshConversations = useCallback(
@@ -855,6 +870,8 @@ export function AppShell({
       title = `Channels · ${workspace.name} · Confab`;
     } else if (isMentionsView) {
       title = `Mentions · ${workspace.name} · Confab`;
+    } else if (isLaterView) {
+      title = `Later · ${workspace.name} · Confab`;
     } else if (isSearchView) {
       title = `Search · ${workspace.name} · Confab`;
     } else if (isNewDmView) {
@@ -878,6 +895,7 @@ export function AppShell({
     isWorkspaceView,
     isDirectoryView,
     isMentionsView,
+    isLaterView,
     isSearchView,
     isNewDmView,
     dmConversationId,
@@ -1050,6 +1068,7 @@ export function AppShell({
 
       <AdminResetWarning emailEnabled={session.emailEnabled} onSignedOut={onSignedOut} />
       <TwoFactorNotices onSignedOut={onSignedOut} />
+      <LaterNoticeRegion notice={laterNotice} />
 
       <div className="slack-frame">
         {isTabScreen ? null : (
@@ -1133,7 +1152,7 @@ export function AppShell({
                 </div>
               </div>
 
-              <nav className="sidebar-section" aria-label="Mentions" inert={!serverReached}>
+              <nav className="sidebar-section" aria-label="Mentions and Later" inert={!serverReached}>
                 <ul className="channel-list">
                   <li
                     className={`channel-item mention-nav-item${isMentionsView ? " channel-item--active" : ""}`}
@@ -1160,6 +1179,19 @@ export function AppShell({
                         @ {formatUnreadBadgeCount(totalUnreadMentions)}
                       </span>
                     ) : null}
+                  </li>
+                  <li className={`channel-item${isLaterView ? " channel-item--active" : ""}`}>
+                    <a
+                      className="channel-link"
+                      href={LATER_PATH}
+                      aria-current={isLaterView ? "page" : undefined}
+                      onClick={(event) => handleNavClick(event, LATER_PATH)}
+                    >
+                      <span className="channel-link-icon">
+                        <BookmarkIcon size={15} />
+                      </span>
+                      <span className="channel-link-label">Later</span>
+                    </a>
                   </li>
                 </ul>
               </nav>
@@ -1558,6 +1590,14 @@ export function AppShell({
                   onNavigate={onNavigate}
                   onSignedOut={onSignedOut}
                 />
+              ) : isLaterView ? (
+                <LaterListPage
+                  session={session}
+                  conversations={conversationsRefreshedAt === null ? null : conversations}
+                  joinedChannels={joinedChannels}
+                  onNavigate={onNavigate}
+                  onSignedOut={onSignedOut}
+                />
               ) : isSearchView ? (
                 <SearchPage
                   session={session}
@@ -1805,7 +1845,9 @@ export function AppShell({
   return (
     <OpenedConversationsProvider value={openedConversations}>
       <DraftsProvider value={drafts}>
-        <AppMenuActionsProvider value={menuActions}>{shell}</AppMenuActionsProvider>
+        <AppMenuActionsProvider value={menuActions}>
+          <LaterListProvider value={laterList}>{shell}</LaterListProvider>
+        </AppMenuActionsProvider>
       </DraftsProvider>
     </OpenedConversationsProvider>
   );
