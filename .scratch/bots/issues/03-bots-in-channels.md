@@ -4,8 +4,8 @@
 
 **Blocked by:** 01
 
-**Status:** in progress
+**Status:** done
 
-- [ ] A bot can be added to a Channel its maker is in, `#general` included, and removed again.
-- [ ] A "Bot" label in the Channel, Threads, Pins, search, notifications, and lists of members.
-- [ ] Nothing offers a DM with a bot.
+- [x] A bot can be added to a Channel its maker is in, `#general` included, and removed again.
+- [x] A "Bot" label in the Channel, Threads, Pins, search, notifications, and lists of members.
+- [x] Nothing offers a DM with a bot.

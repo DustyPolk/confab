@@ -22,9 +22,7 @@ import {
   validateTwoFactorPassword,
 } from "../../shared/validation";
 import type { CreateBotResult, ReplaceBotKeyResult } from "../domain/bots";
-import type { SecondStepProof } from "../domain/two-factor";
 import {
-  MAX_JSON_BODY_BYTES,
   MAX_MESSAGE_JSON_BODY_BYTES,
   activeMembershipRequiredResponse,
   adminRequiredResponse,
@@ -46,13 +44,11 @@ import {
   type ApiBotContext,
 } from "../http";
 import { pushNewMessage } from "../push";
-import { verifyPassword } from "../security/password";
 import { generateBotKey, generateId, hashBotKey } from "../security/tokens";
+import { messageDeletedResponse, reactionFailureResponse } from "./messages";
 import {
   TOO_MANY_CODES_MESSAGE,
-  proveSecondStep,
-  sessionOf,
-  tooManyPasswordsResponse,
+  proveIdentity,
   wrongCodeResponse,
   wrongPasswordResponse,
 } from "./two-factor";
@@ -81,46 +77,6 @@ function readProofFields(
   return {
     ok: false,
     fields: { ...(password.ok ? {} : password.fields), ...(code.ok ? {} : code.fields) },
-  };
-}
-
-/**
- * The first half of the gate that turning two-factor sign-in off has: counts one password guess,
- * and checks the password and the code as far as the Worker can.
- */
-async function proveIdentity(
-  { auth, workspace }: ApiAuthContext,
-  { password, code }: { password: string; code: SecondStepCode | null },
-): Promise<
-  | {
-      ok: true;
-      verified: {
-        userId: string;
-        sessionId: string;
-        expectedPasswordHash: string;
-        proof: SecondStepProof | null;
-      };
-    }
-  | { ok: false; response: Response }
-> {
-  const session = sessionOf({ auth });
-  const begun = await workspace.beginTwoFactorChange(session);
-  if (begun.status === "unauthenticated") {
-    return { ok: false, response: unauthenticatedResponse() };
-  }
-  if (begun.status === "rate_limited") {
-    return { ok: false, response: tooManyPasswordsResponse(begun.retryAfterSeconds) };
-  }
-  if (!(await verifyPassword(password, begun.passwordHash))) {
-    return { ok: false, response: wrongPasswordResponse() };
-  }
-  return {
-    ok: true,
-    verified: {
-      ...session,
-      expectedPasswordHash: begun.passwordHash,
-      proof: await proveSecondStep(code, begun.secret),
-    },
   };
 }
 
@@ -377,11 +333,7 @@ export async function handleBotReplySend({
     case "conflict":
       return clientMessageIdConflictResponse();
     case "message_deleted":
-      return errorResponse(
-        409,
-        "message_deleted",
-        "This Message was deleted and cannot receive Replies.",
-      );
+      return messageDeletedResponse("reply");
     case "not_found":
     case "message_not_found":
     case "member_required":
@@ -410,25 +362,8 @@ async function react(
       return botMessageResponse(result.message, 200);
     case "unknown_key":
       return botKeyInvalidResponse();
-    case "rate_limited":
-      return rateLimitedResponse(
-        result.retryAfterSeconds,
-        "Too many Reaction attempts. Try again later.",
-      );
-    case "reaction_limit_reached":
-      return errorResponse(
-        422,
-        "reaction_limit_reached",
-        "A Message can't take another distinct Reaction.",
-      );
-    case "message_deleted":
-      return errorResponse(409, "message_deleted", "Deleted Messages cannot be reacted to.");
-    case "forbidden":
-    case "not_found":
-    case "member_required":
-    case "archived":
-    case "message_not_found":
-      return messageAccessErrorResponse(result.status);
+    default:
+      return reactionFailureResponse(result);
   }
 }
 
@@ -436,7 +371,7 @@ async function react(
 export async function handleBotReactionAdd(
   context: ApiBotContext<{ readonly messageId: string }>,
 ): Promise<Response> {
-  const body = await readJsonObject(context.request, MAX_JSON_BODY_BYTES);
+  const body = await readJsonObject(context.request);
   return body.ok
     ? react(context, "add", context.params.messageId, body.value.emoji)
     : body.response;

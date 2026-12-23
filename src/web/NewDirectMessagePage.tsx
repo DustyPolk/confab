@@ -7,7 +7,7 @@ import type {
 } from "../shared/api";
 import { directMessageName, MAX_DM_RECIPIENTS } from "../shared/dm";
 import { fetchMembers } from "./api";
-import { isBot } from "../shared/bots";
+import { isPerson } from "../shared/bots";
 import { ConversationTimeline } from "./ConversationTimeline";
 import { CloseIcon } from "./Icons";
 import { MemberPicker } from "./MemberPicker";
@@ -23,9 +23,6 @@ interface NewDirectMessagePageProps {
   /** Recipient User ID from `?to=` (the "Message" context-menu action); selected once loaded. */
   preselectedUserId?: string | null;
 }
-
-/** Nobody has a DM with a bot. */
-const isPerson = (userId: string): boolean => !isBot(userId);
 
 /**
  * New DM surface at `/dm/new`: pick one active Member, or up to eight for a group

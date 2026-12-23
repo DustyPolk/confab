@@ -3530,6 +3530,7 @@ it writes anything and points here.
   | 34 | `channel_rename_and_archive` | Lets a Channel's name change, adds `channel_previous_slugs` for its old names, and `channels.archived_at`. No Channel changes. |
   | 35 | `group_direct_messages` | Adds the empty tables `group_dms` and `group_dm_participants`, and the view `dm_participants` over all DMs. Existing DMs stay as they are. |
   | 36 | `incoming_webhooks` | Adds the empty table `webhooks`. Each webhook also gets a row in `users`, without a Membership, as the author of its Messages. |
+  | 37 | `bots` | Adds the empty table `bots`, and triggers that keep each bot with its maker. Each bot also gets a row in `users` and a Membership. |
 
 - Migration 23 (`backup_contract_and_r2_delete_grace`) prepares online backups. It adds two views
   that a backup reads from a copy of the database, `backup_contract` (the contract version, `1`,

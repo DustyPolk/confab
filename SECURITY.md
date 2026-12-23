@@ -58,6 +58,12 @@ operator runbook is in [docs/deployment.md](docs/deployment.md).
   Caddy's logs. It stops when the Member who made it leaves the Channel or is deactivated. Anyone who has
   it can post, so treat it like a password
   ([ADR-0015](docs/adr/0015-webhook-secret-in-the-address.md)).
+- **Bots:** any Member can make a bot, whose key lets a program post, reply, and react in the bot's Channels.
+  Making one or a new key takes the password, and a code when two-factor sign-in is on. The key is shown
+  once and stored only as a hash. A bot is in a Channel only while its maker is. Its key ends when its
+  maker's password changes, and the bot stops for good when its maker is deactivated or an Admin stops it.
+  Admins see which bots there are, and not which Channels they are in
+  ([ADR-0016](docs/adr/0016-bots-and-their-keys.md)).
 - **On the device:** the web app keeps the sidebar and recent Messages in the browser's storage, so that
   it opens at once. Signing out wipes them, also without a connection, and so do 7 days without an
   answer from the server. Someone who can use a Member's unlocked browser can read them. On a shared
@@ -66,7 +72,8 @@ operator runbook is in [docs/deployment.md](docs/deployment.md).
 - **Rate limiting:** every request that changes something except signing out, search, and WebSocket
   upgrades are rate limited. Limits are configurable through environment bindings.
 - **Origin and headers:** every non-safe HTTP method and the `/ws` upgrade must come from the
-  configured `APP_URL` origin, except posts to a webhook's address, which use no cookie. The Worker and Caddy set `Strict-Transport-Security` (on HTTPS),
+  configured `APP_URL` origin, except posts to a webhook's address and requests with a bot's key, which use
+  no cookie. The Worker and Caddy set `Strict-Transport-Security` (on HTTPS),
   `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and a
   strict `Content-Security-Policy`. Attachment and Avatar downloads are served with
   `Content-Security-Policy: default-src 'none'; sandbox`, and an Attachment is never served to a

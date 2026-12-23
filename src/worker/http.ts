@@ -95,12 +95,12 @@ export type ApiAuthContext<
   TParams extends Readonly<Record<string, string>> = Readonly<Record<never, never>>,
 > = AuthenticatedRouteContext<Env, ExecutionContext, AuthContext, TParams>;
 
-/** What a bot's program sends requests with. */
+/** What the handler of a bot route gets. */
 export type ApiBotContext<
   TParams extends Readonly<Record<string, string>> = Readonly<Record<never, never>>,
 > = AuthenticatedRouteContext<Env, ExecutionContext, BotAuth, TParams>;
 
-/** The same for a key that is missing, malformed, unknown, or ended. */
+/** The answer to a key that is missing, malformed, unknown, or ended. */
 export function botKeyInvalidResponse(): Response {
   return errorResponse(401, "bot_key_invalid", "That bot key is not valid.");
 }

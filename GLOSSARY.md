@@ -115,6 +115,10 @@ _Avoid_: Subscriber, follower
 A secret address that lets a tool outside Confab post Messages into one Channel, under a name of its own.
 _Avoid_: Bot, integration, app
 
+**Bot**:
+A User that a program acts as, with a key, instead of a person. It takes part in Channels under its own name and Handle, and is in a Channel only while its maker is. Stopping one is final.
+_Avoid_: App, integration, assistant
+
 **DM**:
 A direct, unnamed Conversation between a fixed set of two to nine Users, created when its first Message
 is sent.

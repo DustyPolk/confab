@@ -12,6 +12,9 @@ export function isBot(userId: string): boolean {
   return userId.startsWith(`${BOT_ID_PREFIX}_`);
 }
 
+/** For what only people have, such as a password or a DM. */
+export const isPerson = (userId: string): boolean => !isBot(userId);
+
 /** A bot that was not stopped. A stopped one is in no list, and never comes back. */
 export interface Bot extends MessageAuthor {
   /** Its maker. It can only be where they are. */

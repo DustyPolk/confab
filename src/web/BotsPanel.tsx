@@ -24,6 +24,9 @@ interface Question {
 
 type FieldErrors = Partial<Record<"displayName" | "handle" | "password" | "code", string>>;
 
+/** No answer, a bot that was stopped, a Handle in use, and no room for another bot. */
+const STALE_LIST_STATUSES: ReadonlySet<number> = new Set([0, 404, 409, 422]);
+
 const EMPTY_FORM = { displayName: "", handle: "", password: "", code: "" };
 
 export function BotsPanel({ onSignedOut, onHoldOpen }: BotsPanelProps): React.JSX.Element {
@@ -39,8 +42,9 @@ export function BotsPanel({ onSignedOut, onHoldOpen }: BotsPanelProps): React.JS
   const [copied, setCopied] = useState<boolean | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const keyInput = useRef<HTMLInputElement>(null);
-  // The server asks for a code by naming the field, also before this device knows it is on.
-  const needsCode = twoFactor?.on === true || fieldErrors.code !== undefined;
+  // The server asks for a code by naming the field, also when this device couldn't learn that it is on.
+  const [codeAsked, setCodeAsked] = useState(false);
+  const needsCode = twoFactor?.on === true || codeAsked;
 
   // Closing while a key is on its way would lose it too.
   const holds = busy || created !== null;
@@ -59,6 +63,9 @@ export function BotsPanel({ onSignedOut, onHoldOpen }: BotsPanelProps): React.JS
         setError(fallback);
       } else if (cause.fields !== undefined && Object.keys(cause.fields).length > 0) {
         setFieldErrors(cause.fields);
+        if (cause.fields.code !== undefined) {
+          setCodeAsked(true);
+        }
       } else {
         setError(cause.message);
       }
@@ -116,10 +123,15 @@ export function BotsPanel({ onSignedOut, onHoldOpen }: BotsPanelProps): React.JS
       await request();
     } catch (cause) {
       reportError(cause, fallback);
-      // It was stopped meanwhile, or another device made the last bot there is room for.
-      if (cause instanceof ApiRequestError && (cause.status === 404 || cause.status === 422)) {
-        setQuestion(null);
-        await load();
+      // The list here may be old, and a request whose answer was lost may have made a bot.
+      if (cause instanceof ApiRequestError && STALE_LIST_STATUSES.has(cause.status)) {
+        if (cause.status === 404) {
+          setQuestion(null);
+        }
+        await fetchBots().then(
+          (loaded) => setBots(loaded.bots),
+          () => undefined,
+        );
       }
     } finally {
       setBusy(false);

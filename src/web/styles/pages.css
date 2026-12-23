@@ -223,6 +223,7 @@
   flex: none;
   overflow-x: auto;
   scrollbar-width: none;
+  scroll-padding-inline: var(--space-3);
   gap: 20px;
   padding: 14px var(--space-6) 0;
   border-bottom: 1px solid var(--border-subtle);
@@ -243,7 +244,11 @@
   transition: color var(--motion-fast);
 }
 
-.profile-tab:hover {
+.profile-tab:disabled {
+  cursor: default;
+}
+
+.profile-tab:hover:not(:disabled) {
   color: var(--text-strong);
 }
 

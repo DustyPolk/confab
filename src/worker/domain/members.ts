@@ -267,7 +267,7 @@ export type UpdateMemberResult =
   | { status: "last_admin" }
   | { status: "rate_limited"; retryAfterSeconds: number };
 
-function joinedChannelIds(sql: DomainSqlStorage, userId: string): string[] {
+export function joinedChannelIds(sql: DomainSqlStorage, userId: string): string[] {
   return listJoinedChannels(sql, userId).map((channel) => channel.id);
 }
 

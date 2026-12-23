@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { isBot } from "../shared/bots";
+import { isPerson } from "../shared/bots";
 import type {
   AuthSessionResponse,
   EmailDelivery,
@@ -39,9 +39,6 @@ const loadMembers = async (signal: AbortSignal): Promise<readonly MemberSummary[
   (await fetchAdminMembers(signal)).members;
 /** `useUserIdentity` already keeps the names and Avatars shown here current. */
 const ignoreEvent = (members: readonly MemberSummary[]) => members;
-
-/** A bot has no password, so no reset link. */
-const isPerson = (userId: string): boolean => !isBot(userId);
 
 interface AdminMembersPageProps {
   session: AuthSessionResponse;

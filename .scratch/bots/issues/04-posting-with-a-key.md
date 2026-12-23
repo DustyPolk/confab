@@ -4,10 +4,10 @@
 
 **Blocked by:** 01
 
-**Status:** in progress
+**Status:** done
 
-- [ ] It can list its Channels, post, reply in a Thread, and add or take back a reaction.
-- [ ] The key goes in the `Authorization` header. No cookie is read, and no other route takes a key.
-- [ ] Sending the same Message twice posts it once.
-- [ ] `@channel` and `@here` alert nobody.
-- [ ] A script is refused the moment the bot's maker is removed from a private Channel.
+- [x] It can list its Channels, post, reply in a Thread, and add or take back a reaction.
+- [x] The key goes in the `Authorization` header. No cookie is read, and no other route takes a key.
+- [x] Sending the same Message twice posts it once.
+- [x] `@channel` and `@here` alert nobody.
+- [x] A script is refused the moment the bot's maker is removed from a private Channel.

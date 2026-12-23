@@ -4,9 +4,9 @@
 
 **Blocked by:** 01
 
-**Status:** in progress
+**Status:** done
 
-- [ ] A Member can make a bot, give it a new key, and stop it.
-- [ ] A bot whose key ended says so.
-- [ ] An Admin sees every bot with its maker, and can stop it.
-- [ ] It works in WebKit on a phone.
+- [x] A Member can make a bot, give it a new key, and stop it.
+- [x] A bot whose key ended says so.
+- [x] An Admin sees every bot with its maker, and can stop it.
+- [x] It works in WebKit on a phone.

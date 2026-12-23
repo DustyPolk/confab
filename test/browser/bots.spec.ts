@@ -87,7 +87,8 @@ test("a Member makes a bot, adds it to Channels, its script posts, and the Membe
     const key = await field.inputValue();
     expect(key).toMatch(/^bot_/);
     await expect(dialog).toContainText("Authorization: Bearer <key>");
-    // Neither a stray click nor Escape loses the key.
+    // Neither another tab, a stray click, nor Escape loses the key.
+    await expect(dialog.getByRole("tab", { name: "Devices" })).toBeDisabled();
     await page.keyboard.press("Escape");
     await page.mouse.click(5, 5);
     await expect(field).toBeVisible();
@@ -185,6 +186,45 @@ test("a new key asks for the password and ends the old one", async ({ page, requ
     const path = `/api/bot/channels/${channel.id}/messages`;
     expect((await asBot(request, app, key)(path, { text: "Old" })).status()).toBe(401);
     expect((await asBot(request, app, next)(path, { text: "New" })).status()).toBe(201);
+  });
+});
+
+test("a bot whose key never arrived is listed, and the code field stays while typing", async ({
+  page,
+}) => {
+  await withApp(async (app) => {
+    await openPlans(page, app);
+    const dialog = await openBots(page);
+    await dialog.getByLabel("Name", { exact: true }).fill("Deploys");
+    await dialog.getByLabel("Handle").fill("deploys");
+    await dialog.getByLabel("Your password").fill(DANA.password);
+    // The server makes the bot, and its answer is lost.
+    await page.route("**/api/bots", async (route) => {
+      if (route.request().method() === "POST") {
+        await route.fetch();
+        await route.abort();
+      } else {
+        await route.continue();
+      }
+    });
+    await dialog.getByRole("button", { name: "Make bot" }).click();
+    await expect(dialog.getByRole("list", { name: "Your bots" })).toContainText("@deploys");
+    await expect(dialog.getByRole("alert")).toBeVisible();
+
+    // The server asks for a code that this device didn't know is needed.
+    await page.route("**/api/bots/*/key", (route) =>
+      route.fulfill({
+        status: 403,
+        json: { error: { code: "two_factor_wrong_code", message: "No", fields: { code: "No" } } },
+      }),
+    );
+    await dialog.getByRole("button", { name: "New key for Deploys" }).click();
+    const form = dialog.getByRole("form", { name: "New key for Deploys" });
+    await form.getByLabel("Your password").fill(DANA.password);
+    await form.getByRole("button", { name: "Make new key" }).click();
+    const code = form.getByLabel(/^Code from the app/);
+    await code.pressSequentially("123456");
+    await expect(code).toHaveValue("123456");
   });
 });
 

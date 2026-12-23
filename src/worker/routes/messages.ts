@@ -55,7 +55,7 @@ function messageNotAuthorResponse(action: "edit" | "delete"): Response {
   );
 }
 
-function messageDeletedResponse(action: "edit" | "delete" | "reply" | "reaction"): Response {
+export function messageDeletedResponse(action: "edit" | "delete" | "reply" | "reaction"): Response {
   switch (action) {
     case "edit":
       return errorResponse(409, "message_deleted", "Deleted Messages cannot be edited.");
@@ -80,7 +80,7 @@ function reactionLimitReachedResponse(): Response {
   );
 }
 
-function reactionFailureResponse(
+export function reactionFailureResponse(
   result:
     | {
         status:

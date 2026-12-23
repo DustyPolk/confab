@@ -121,10 +121,8 @@ export function ProfileDialog({
   const [passwordSuccess, setPasswordSuccess] = useState(false);
   const [changingPassword, setChangingPassword] = useState(false);
 
-  const holdOpenRef = useRef(false);
-  const handleHoldOpen = useCallback((hold: boolean): void => {
-    holdOpenRef.current = hold;
-  }, []);
+  /** The open tab shows something that would be lost with it, such as a new key. */
+  const [holdsOpen, setHoldsOpen] = useState(false);
 
   const nameInputRef = useRef<HTMLInputElement>(null);
   const avatarFileInputRef = useRef<HTMLInputElement>(null);
@@ -149,7 +147,7 @@ export function ProfileDialog({
           }
           return;
         }
-        if (!holdOpenRef.current) {
+        if (!holdsOpen) {
           onClose();
         }
       }
@@ -158,7 +156,7 @@ export function ProfileDialog({
     return () => {
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [avatarBusy, onClose, pendingCropFile]);
+  }, [avatarBusy, holdsOpen, onClose, pendingCropFile]);
 
   useEffect(() => {
     if (initialTab === "notifications") {
@@ -175,7 +173,7 @@ export function ProfileDialog({
 
   const handleTabKeyDown = useCallback(
     (event: React.KeyboardEvent<HTMLDivElement>): void => {
-      if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+      if (!holdsOpen && (event.key === "ArrowRight" || event.key === "ArrowLeft")) {
         event.preventDefault();
         const currentIndex = PROFILE_TABS.findIndex(({ id }) => id === activeTab);
         const delta = event.key === "ArrowRight" ? 1 : -1;
@@ -185,7 +183,7 @@ export function ProfileDialog({
         tabRefs.current[nextTab]?.focus();
       }
     },
-    [activeTab, handleSwitchTab],
+    [activeTab, handleSwitchTab, holdsOpen],
   );
 
   const handleRequestPermission = useCallback(async (): Promise<void> => {
@@ -475,7 +473,7 @@ export function ProfileDialog({
     <div
       className="modal-backdrop"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !avatarBusy && !holdOpenRef.current) {
+        if (event.target === event.currentTarget && !avatarBusy && !holdsOpen) {
           onClose();
         }
       }}
@@ -518,6 +516,7 @@ export function ProfileDialog({
               aria-selected={activeTab === id}
               aria-controls={`profile-panel-${id}`}
               tabIndex={activeTab === id ? 0 : -1}
+              disabled={holdsOpen && activeTab !== id}
               onClick={() => handleSwitchTab(id)}
             >
               {label}
@@ -769,7 +768,7 @@ export function ProfileDialog({
               <TwoFactorSettings
                 session={session}
                 onSignedOut={onSignedOut}
-                onHoldOpen={handleHoldOpen}
+                onHoldOpen={setHoldsOpen}
               />
             </div>
           ) : activeTab === "devices" ? (
@@ -788,7 +787,7 @@ export function ProfileDialog({
               aria-labelledby="profile-tab-bots"
               className="profile-bots-panel"
             >
-              <BotsPanel onSignedOut={onSignedOut} onHoldOpen={handleHoldOpen} />
+              <BotsPanel onSignedOut={onSignedOut} onHoldOpen={setHoldsOpen} />
             </div>
           ) : (
             <div

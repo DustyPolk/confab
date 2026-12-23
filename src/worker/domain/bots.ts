@@ -17,6 +17,7 @@ import { toPerson, type RateLimited } from "./channel-content";
 import { listJoinedChannels } from "./channels";
 import { checkConversationPostAccess } from "./conversation-access";
 import { userHandleExists } from "./invites";
+import { joinedChannelIds } from "./members";
 import { findMessageAccessRow, insertMessageInConversation, readThreadSummary } from "./messages";
 import {
   addReaction,
@@ -124,7 +125,7 @@ export interface BotKeyInput extends VerifiedPasswordInput {
   readonly keyHash: string;
 }
 
-export interface BotKeyLimits {
+interface BotKeyLimits {
   readonly write: RateLimitConfig;
   readonly twoFactorCode: RateLimitConfig;
 }
@@ -335,7 +336,7 @@ export function stopBot(
   if (bot === null || (!input.asAdmin && bot.createdBy.id !== input.actingUserId)) {
     return { status: "not_found" };
   }
-  const changedChannelIds = listJoinedChannels(sql, bot.id).map((channel) => channel.id);
+  const changedChannelIds = joinedChannelIds(sql, bot.id);
   sql.exec(
     "UPDATE memberships SET status = 'deactivated', updated_at = ? WHERE user_id = ?",
     new Date(nowMs).toISOString(),

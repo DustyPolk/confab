@@ -721,6 +721,9 @@ Coverage in these tickets:
 - `test/browser/webhooks.spec.ts` — adding a webhook and copying its address, how its Messages look in the
   Channel, Pins, and search, replacing an address, and one that stopped. The same by touch is in
   `phone.spec.ts`.
+- `test/browser/bots.spec.ts` — making a bot and copying its key, adding it to a Channel and `#general`, how
+  its Messages look, a new key, a bot whose key never arrived, stopping one, and the Admin's list. Making and
+  stopping one by touch is in `phone.spec.ts`.
 - `test/browser/channel-settings.spec.ts` — renaming a Channel that someone else is typing in, links with
   old names, and an archived Channel being read-only everywhere until a member restores it. The same by
   touch is in `phone.spec.ts`.
