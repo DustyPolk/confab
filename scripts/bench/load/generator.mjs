@@ -132,6 +132,21 @@ function request(name, user, method, path, body) {
 // Realtime frames
 // ---------------------------------------------------------------------------
 
+/** What this Member's Presence dots would show, folded the way the web client does. */
+function foldPresence(user, { type, payload }) {
+  if (type === "presence.snapshot") {
+    user.online = new Set(payload.onlineUserIds);
+    return;
+  }
+  const changes = type === "presence.changed" ? payload : { online: [], offline: [], [payload.status]: [payload.userId] };
+  for (const userId of changes.online) {
+    user.online.add(userId);
+  }
+  for (const userId of changes.offline) {
+    user.online.delete(userId);
+  }
+}
+
 const MARKER_PREFIX = '"clientMessageId":"lt.';
 
 function onFrame(user, text) {
@@ -140,6 +155,10 @@ function onFrame(user, text) {
   const typeEnd = text.indexOf('"', 9);
   const type = text.slice(9, typeEnd);
   stats.frames[type] = (stats.frames[type] ?? 0) + 1;
+  if (config.trackPresence && type.startsWith("presence.")) {
+    foldPresence(user, JSON.parse(text));
+    return;
+  }
   if (type !== "message.created") {
     return;
   }
@@ -187,7 +206,7 @@ function onFrame(user, text) {
 function connect(user) {
   return new Promise((resolve) => {
     const started = performance.now();
-    const socket = new WebSocket(`${config.baseUrl.replace("http", "ws")}/ws`, {
+    const socket = new WebSocket(`${config.baseUrl.replace("http", "ws")}/ws?presence=changes`, {
       headers: {
         cookie: `__Host-confab_session=${user.token}`,
         origin: config.baseUrl,
@@ -536,6 +555,7 @@ process.on("message", async (message) => {
           dms,
           conversations: [...channels, ...dms],
           socket: null,
+          online: new Set(),
           churning: false,
           closing: false,
         };
@@ -550,6 +570,12 @@ process.on("message", async (message) => {
       const indexes = users.map((_, index) => index).filter((index) => users[index].socket === null);
       const failures = await connectAll(indexes, message.concurrency ?? 50);
       process.send({ cmd: "connected", failures, ms: performance.now() - started });
+      break;
+    }
+    case "presence-check": {
+      // Everyone is connected, so every Member must see exactly everyone online.
+      const wrong = users.filter((user) => user.online.size !== message.expected).length;
+      process.send({ cmd: "presence-checked", wrong });
       break;
     }
     case "connect-prefix": {

@@ -41,16 +41,17 @@ import {
   buildOpeningOutdatedEvent,
   buildTwoFactorUpdatedEvent,
   buildPinUpdatedEvent,
-  buildPresenceSnapshotEvent,
-  buildPresenceUpdatedEvent,
   buildReactionUpdatedEvent,
   buildReadStateUpdatedEvent,
   buildSessionRevokedEvent,
   buildThreadReadStateUpdatedEvent,
   buildUserUpdatedEvent,
   OPENED_QUERY_PARAM,
+  PRESENCE_CHANGES,
+  PRESENCE_QUERY_PARAM,
   type ChannelContentEvent,
   type PinUpdatedPayload,
+  type PresenceStatus,
   type RealtimeRevocationReason,
 } from "../../shared/realtime";
 import { readSessionDevice } from "../auth/device";
@@ -71,17 +72,18 @@ import type { Env } from "../env";
 import { errorResponse, rateLimitedResponse, unauthenticatedResponse } from "../http";
 import { hashSessionToken } from "../security/tokens";
 import {
-  appendOfflinePresenceDeliveries,
   audienceUserIds,
   memoizeJson,
   partitionAuthorizedSockets,
   planDeliveries,
+  planPresence,
   socketRevocationReason,
   type Audience,
   type ConversationAccessCache,
   type DeliveryContext,
   type DeliveryPlan,
   type PayloadBuilder,
+  type PendingPresence,
   type SocketCandidate,
   type SocketIdentity,
 } from "./delivery";
@@ -90,6 +92,8 @@ import { validateRealtimeUpgradeRequest } from "./upgrade";
 
 const SOCKET_USER_TAG_PREFIX = "user:";
 const SOCKET_SESSION_TAG_PREFIX = "session:";
+/** On the sockets of clients that take `presence.changed` (see `PRESENCE_QUERY_PARAM`). */
+const PRESENCE_CHANGES_SOCKET_TAG = "presence:changes";
 const SESSION_ROTATED_CLOSE_CODE = 1000;
 const SESSION_ROTATED_CLOSE_REASON = "session_rotated";
 
@@ -255,98 +259,122 @@ export function readOnlineUserIds(
 }
 
 /**
- * Pushes an immediate `presence.snapshot` frame to a newly accepted socket and
- * broadcasts `presence.updated` (`"online"`) to all other authorized active
- * sockets when the Member transitions from 0 to 1 active sockets.
+ * The least time between two Presence announcements. A change after a quiet
+ * moment is announced at once. Changes that follow it closely wait for the
+ * next announcement and share it, so N Members reconnecting together cost a
+ * few passes over the open sockets instead of N.
  */
+export const PRESENCE_ANNOUNCEMENT_GAP_MS = 250;
+
+interface PresenceAnnouncer extends PendingPresence<WebSocket> {
+  lastAnnouncedAt: number;
+  timer: ReturnType<typeof setTimeout> | null;
+}
+
+/**
+ * In memory only. The timer keeps the Workspace DO from hibernating while an
+ * announcement waits, and a restart closes every socket, so nothing is lost.
+ */
+const presenceAnnouncers = new WeakMap<DurableObjectState, PresenceAnnouncer>();
+
+function presenceAnnouncerOf(state: DurableObjectState): PresenceAnnouncer {
+  let announcer = presenceAnnouncers.get(state);
+  if (announcer === undefined) {
+    announcer = { newSockets: new Set(), announced: new Map(), lastAnnouncedAt: 0, timer: null };
+    presenceAnnouncers.set(state, announcer);
+  }
+  return announcer;
+}
+
+/** Announces the pending Presence news now, or once the gap since the last announcement is over. */
+function announcePresenceSoon(state: DurableObjectState): void {
+  const announcer = presenceAnnouncerOf(state);
+  if (announcer.timer !== null) {
+    return;
+  }
+  const waitMs = announcer.lastAnnouncedAt + PRESENCE_ANNOUNCEMENT_GAP_MS - Date.now();
+  if (waitMs <= 0) {
+    announcePresence(state);
+    return;
+  }
+  // A clock set back must not hold Presence for longer than the gap.
+  announcer.timer = setTimeout(
+    () => announcePresence(state),
+    Math.min(waitMs, PRESENCE_ANNOUNCEMENT_GAP_MS),
+  );
+}
+
+/** Checks every open socket, closes the ones that fail, and announces the pending Presence news. */
+function announcePresence(state: DurableObjectState): void {
+  const announcer = presenceAnnouncerOf(state);
+  if (announcer.timer !== null) {
+    clearTimeout(announcer.timer);
+    announcer.timer = null;
+  }
+  announcer.lastAnnouncedAt = Date.now();
+  const sockets = listSockets(state, state.getWebSockets());
+  const plan = state.storage.transactionSync(() =>
+    planPresence(
+      state.storage.sql,
+      sockets,
+      announcer,
+      (webSocket) => state.getTags(webSocket).includes(PRESENCE_CHANGES_SOCKET_TAG),
+      Date.now(),
+    ),
+  );
+  announcer.newSockets.clear();
+  announcer.announced.clear();
+  sendDeliveries(plan);
+}
+
+/** Whether the User has an open socket with a usable session, other than `except`. */
+function hasUsableSocket(state: DurableObjectState, userId: string, except?: WebSocket): boolean {
+  const sockets = listSockets(
+    state,
+    state.getWebSockets(userSocketTag(userId)),
+    except === undefined ? undefined : new Set([except]),
+  );
+  return (
+    sockets.length > 0 &&
+    state.storage.transactionSync(
+      () => partitionAuthorizedSockets(state.storage.sql, sockets, Date.now()).authorized.length > 0,
+    )
+  );
+}
+
+/** Remembers what the open tabs believe about a Member, unless a change to them is already waiting. */
+function notePresenceChange(state: DurableObjectState, userId: string, before: PresenceStatus): void {
+  const { announced } = presenceAnnouncerOf(state);
+  if (!announced.has(userId)) {
+    announced.set(userId, before);
+  }
+}
+
+/** Gives a new socket its `presence.snapshot`, and tells the others when it is the Member's first. */
 function publishPresenceOnConnect(
   state: DurableObjectState,
   acceptedSocket: WebSocket,
   userId: string,
 ): void {
-  const otherSockets = listSockets(state, state.getWebSockets(), new Set([acceptedSocket]));
-  if (otherSockets.length === 0) {
-    try {
-      acceptedSocket.send(JSON.stringify(buildPresenceSnapshotEvent([userId])));
-    } catch {
-      // The socket closed before the initial snapshot could be written.
-    }
-    return;
+  presenceAnnouncerOf(state).newSockets.add(acceptedSocket);
+  if (!hasUsableSocket(state, userId, acceptedSocket)) {
+    notePresenceChange(state, userId, "offline");
   }
-
-  const plan = state.storage.transactionSync((): DeliveryPlan<WebSocket> => {
-    const { authorized, revocations, onlineUserIds, revokedUserIds } = partitionAuthorizedSockets(
-      state.storage.sql,
-      otherSockets,
-      Date.now(),
-    );
-    const deliveries: DeliveryPlan<WebSocket>["deliveries"] = [];
-    const hadOtherActiveSocketForUser = onlineUserIds.has(userId);
-    onlineUserIds.add(userId);
-    const authorizedOtherSockets = authorized.map((entry) => entry.webSocket);
-
-    const snapshotPayload = JSON.stringify(buildPresenceSnapshotEvent([...onlineUserIds]));
-    deliveries.push({ webSocket: acceptedSocket, payload: snapshotPayload });
-
-    if (!hadOtherActiveSocketForUser && authorizedOtherSockets.length > 0) {
-      const onlinePayload = JSON.stringify(buildPresenceUpdatedEvent(userId, "online"));
-      for (const webSocket of authorizedOtherSockets) {
-        deliveries.push({ webSocket, payload: onlinePayload });
-      }
-    }
-
-    if (revokedUserIds.size > 0) {
-      appendOfflinePresenceDeliveries(
-        deliveries,
-        authorizedOtherSockets,
-        revokedUserIds,
-        onlineUserIds,
-      );
-    }
-
-    return { deliveries, revocations };
-  });
-
-  sendDeliveries(plan);
+  announcePresenceSoon(state);
 }
 
-/**
- * Re-authorizes every remaining socket, revokes and closes the ones that fail,
- * and synchronously broadcasts `presence.updated` (`"offline"`) to all
- * remaining authorized sockets for each candidate or revoked User with 0
- * active sockets left.
- */
-function broadcastPresenceOfflineIfLastSocket(
-  state: DurableObjectState,
-  candidateUserIds: Iterable<string>,
-  excludedSockets?: ReadonlySet<WebSocket>,
-): void {
-  const candidates = new Set(candidateUserIds);
-  const remainingSockets = listSockets(state, state.getWebSockets(), excludedSockets);
-  if (remainingSockets.length === 0) {
-    return;
-  }
-
-  const plan = state.storage.transactionSync((): DeliveryPlan<WebSocket> => {
-    const { authorized, revocations, onlineUserIds, revokedUserIds } = partitionAuthorizedSockets(
-      state.storage.sql,
-      remainingSockets,
-      Date.now(),
-    );
-    const deliveries: DeliveryPlan<WebSocket>["deliveries"] = [];
-    for (const revokedUserId of revokedUserIds) {
-      candidates.add(revokedUserId);
+/** Announces each of these Users offline, unless another of their sockets is still open. */
+function publishPresenceOnDisconnect(state: DurableObjectState, userIds: Iterable<string>): void {
+  let changed = false;
+  for (const userId of userIds) {
+    if (!hasUsableSocket(state, userId)) {
+      notePresenceChange(state, userId, "online");
+      changed = true;
     }
-    appendOfflinePresenceDeliveries(
-      deliveries,
-      authorized.map((entry) => entry.webSocket),
-      candidates,
-      onlineUserIds,
-    );
-    return { deliveries, revocations };
-  });
-
-  sendDeliveries(plan);
+  }
+  if (changed) {
+    announcePresenceSoon(state);
+  }
 }
 
 /**
@@ -356,13 +384,13 @@ function broadcastPresenceOfflineIfLastSocket(
  * audience is still closed soon after its session ends.
  */
 export function closeUnauthorizedSockets(state: DurableObjectState): void {
-  broadcastPresenceOfflineIfLastSocket(state, []);
+  announcePresence(state);
 }
 
 /**
  * Handles a WebSocket close, error, or 1008 policy close: marks the socket
- * disconnected and synchronously broadcasts `presence.updated` (`"offline"`) if
- * it was the Member's last active socket.
+ * disconnected and announces the Member offline if it was their last active
+ * socket.
  */
 export function handleSocketDisconnected(state: DurableObjectState, webSocket: WebSocket): void {
   if (notifiedDisconnectedSockets.has(webSocket)) {
@@ -373,7 +401,7 @@ export function handleSocketDisconnected(state: DurableObjectState, webSocket: W
   if (identity === null) {
     return;
   }
-  broadcastPresenceOfflineIfLastSocket(state, [identity.userId], new Set([webSocket]));
+  publishPresenceOnDisconnect(state, [identity.userId]);
 }
 
 function sendDeliveries(plan: DeliveryPlan<WebSocket>): void {
@@ -460,7 +488,7 @@ function deliverToAudience(
   }
   sendDeliveries(plan);
   if (plan.revokedUserIds.size > 0) {
-    broadcastPresenceOfflineIfLastSocket(state, plan.revokedUserIds);
+    publishPresenceOnDisconnect(state, plan.revokedUserIds);
   }
 }
 
@@ -602,10 +630,15 @@ export async function acceptRealtimeUpgrade(
   const pair = new WebSocketPair();
   state.acceptWebSocket(
     pair[1],
-    buildSocketTags({
-      userId: session.identity.user.id,
-      sessionId: session.sessionId,
-    }),
+    [
+      ...buildSocketTags({
+        userId: session.identity.user.id,
+        sessionId: session.sessionId,
+      }),
+      ...(searchParams.get(PRESENCE_QUERY_PARAM) === PRESENCE_CHANGES
+        ? [PRESENCE_CHANGES_SOCKET_TAG]
+        : []),
+    ],
   );
   // Checked with the socket already accepted and nothing awaited in between, so
   // each change is either found here or announced on the socket.
@@ -649,18 +682,16 @@ export function closeSocketsForSession(
   reason: RealtimeRevocationReason = REALTIME_CLOSE_REASONS.sessionRevoked,
 ): void {
   const affectedUserIds = new Set<string>();
-  const closedSockets = new Set<WebSocket>();
   const sessionSockets = listSockets(state, state.getWebSockets(sessionSocketTag(sessionId)));
   for (const { webSocket, identity } of sessionSockets) {
     if (identity?.sessionId === sessionId) {
       notifiedDisconnectedSockets.add(webSocket);
-      closedSockets.add(webSocket);
       affectedUserIds.add(identity.userId);
       revokeSocket(webSocket, reason);
     }
   }
   if (affectedUserIds.size > 0) {
-    broadcastPresenceOfflineIfLastSocket(state, affectedUserIds, closedSockets);
+    publishPresenceOnDisconnect(state, affectedUserIds);
   }
 }
 
@@ -680,7 +711,7 @@ export function closeSocketsForUser(
   } = {},
 ): void {
   const reason = options.reason ?? REALTIME_CLOSE_REASONS.sessionRevoked;
-  const closedSockets = new Set<WebSocket>();
+  let closedAny = false;
   const userSockets = listSockets(state, state.getWebSockets(userSocketTag(userId)));
   for (const { webSocket, identity } of userSockets) {
     if (identity?.userId !== userId) {
@@ -690,7 +721,7 @@ export function closeSocketsForUser(
       continue;
     }
     notifiedDisconnectedSockets.add(webSocket);
-    closedSockets.add(webSocket);
+    closedAny = true;
     if (
       options.rotatedSessionId !== undefined &&
       identity.sessionId === options.rotatedSessionId
@@ -700,8 +731,8 @@ export function closeSocketsForUser(
     }
     revokeSocket(webSocket, reason);
   }
-  if (closedSockets.size > 0) {
-    broadcastPresenceOfflineIfLastSocket(state, [userId], closedSockets);
+  if (closedAny) {
+    publishPresenceOnDisconnect(state, [userId]);
   }
 }
 

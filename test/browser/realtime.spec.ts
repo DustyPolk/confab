@@ -75,12 +75,12 @@ test("delivers live Channel Messages between two browser contexts without reload
 
     const adminMonitor = monitorPage(page, app, [401]);
     const adminWebSockets: string[] = [];
-    page.on("websocket", (socket) => adminWebSockets.push(socket.url().replace(/\?opened=.+$/, "")));
+    page.on("websocket", (socket) => adminWebSockets.push(socket.url().replace(/\?.*$/, "")));
     const bobContext = await browser.newContext();
     const bobPage = await bobContext.newPage();
     const bobMonitor = monitorPage(bobPage, app, [401]);
     const bobWebSockets: string[] = [];
-    bobPage.on("websocket", (socket) => bobWebSockets.push(socket.url().replace(/\?opened=.+$/, "")));
+    bobPage.on("websocket", (socket) => bobWebSockets.push(socket.url().replace(/\?.*$/, "")));
     try {
       await signInThroughUi(page, app, adminEmail, adminPassword);
       await signInThroughUi(bobPage, app, bob.email, bob.password);

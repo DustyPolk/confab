@@ -9,6 +9,12 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 
 ## [Unreleased]
 
+### Changed
+
+- **Everyone is back sooner after a restart.** In a test with 2,000 people connected, reconnecting them all took
+  2 seconds in place of 35. When many people come and go at once, the green dots may change up to a quarter of a
+  second later.
+
 ## [0.7.0-beta.1] - 2026-12-23
 
 ### Upgrade notes

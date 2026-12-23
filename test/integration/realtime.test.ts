@@ -1833,6 +1833,7 @@ describe("message.updated and message.deleted fanout", () => {
               event.type !== "user.updated" &&
               event.type !== "presence.snapshot" &&
               event.type !== "presence.updated" &&
+              event.type !== "presence.changed" &&
               event.type !== "admin-reset.updated" &&
               event.payload.conversationId !== admin.session.generalChannel.id,
           ),
@@ -1926,6 +1927,7 @@ describe("message.updated and message.deleted fanout", () => {
               event.type !== "user.updated" &&
               event.type !== "presence.snapshot" &&
               event.type !== "presence.updated" &&
+              event.type !== "presence.changed" &&
               event.type !== "admin-reset.updated" &&
               event.payload.conversationId !== admin.session.generalChannel.id,
           ),
@@ -3274,6 +3276,62 @@ describe("ephemeral online Presence", () => {
               (event) => event.payload.userId === bobId && event.payload.status === "offline",
             ).length === 2,
         );
+      } finally {
+        await closeAll(sockets);
+      }
+    });
+  });
+
+  it("shares one announcement between changes that follow each other closely, and ends with the right Members online", async () => {
+    await withApp(async (app) => {
+      const admin = await setupAdmin(app);
+      const members = [];
+      for (const name of ["burst-a", "burst-b", "burst-c", "burst-d", "burst-e", "burst-f"]) {
+        members.push(
+          await joinViaInvite(app, admin.client, {
+            email: `${name}@example.test`,
+            handle: name,
+            displayName: name,
+          }),
+        );
+      }
+      const memberIds = members.map((member) => member.response.json<AuthSessionResponse>().user.id);
+      const everyone = [admin.session.user.id, ...memberIds].sort();
+
+      const current = await connectWebSocket(app.baseUrl, "/ws?presence=changes", {
+        jar: admin.client.jar,
+      });
+      const older = await connectRealtime(app, admin.client);
+      const sockets: AppWebSocket[] = [current, older];
+      const onlineOn = (socket: AppWebSocket): string[] => {
+        const online = new Set<string>();
+        for (const event of realtimeEvents(socket)) {
+          if (event.type === "presence.snapshot") {
+            online.clear();
+            event.payload.onlineUserIds.forEach((id) => online.add(id));
+          } else if (event.type === "presence.updated") {
+            online[event.payload.status === "online" ? "add" : "delete"](event.payload.userId);
+          } else if (event.type === "presence.changed") {
+            event.payload.online.forEach((id) => online.add(id));
+            event.payload.offline.forEach((id) => online.delete(id));
+          }
+        }
+        return [...online].sort();
+      };
+      try {
+        const opened = await Promise.all(members.map((member) => connectRealtime(app, member.client)));
+        sockets.push(...opened);
+        for (const socket of sockets) {
+          await expect.poll(() => onlineOn(socket), { timeout: 5_000 }).toEqual(everyone);
+        }
+        expect(realtimeEventsOfType(current, "presence.changed").length).toBeGreaterThan(0);
+        // A tab that did not ask for the shared frame never gets one it can't read.
+        expect(realtimeEventsOfType(older, "presence.changed")).toEqual([]);
+
+        await Promise.all(opened.map((socket) => socket.close()));
+        for (const socket of [current, older]) {
+          await expect.poll(() => onlineOn(socket), { timeout: 5_000 }).toEqual([admin.session.user.id]);
+        }
       } finally {
         await closeAll(sockets);
       }

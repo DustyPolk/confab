@@ -14,7 +14,7 @@ The limiter is still the Workspace Durable Object's single JavaScript thread. It
 
 Memory is the second constraint. `workerd` holds 437 to 508 KiB of resident memory per open WebSocket with permessage-deflate negotiated, which every browser offers. At 1,750 Members the process used about 955 MiB. `compose.yaml` limits `workerd` to 2 GiB, which leaves room for the 1,134 MiB used at 2,000 Members; `CONFAB_WORKERD_MEMORY` changes it.
 
-A restart is the worst moment. All clients reconnect at once, and reconnecting 1,750 sockets took about 25 seconds, and 2,250 sockets about 43 seconds. Audience-scoped fanout did not change this. The [reconnect storm section](#reconnect-storm) has the numbers and the reason.
+A restart makes all clients reconnect at once. Since [Presence changes are announced together](#reconnect-storm), 2,000 sockets reconnect in about 2 seconds. Before, they took about 35 seconds. The "Connect all" columns below are from before that change.
 
 These numbers are for one machine with no network between client and server. Treat them as an upper bound for a similar CPU, and expect lower numbers on a slower core.
 
@@ -246,7 +246,24 @@ This burst test ran before audience-scoped fanout. A #general message's audience
 
 ## Reconnect storm
 
-When the server restarts, every client reconnects at once. Each connect sends a presence update to every socket already connected and checks every connected session, so connecting N sockets costs work proportional to N squared. Doubling from 1,000 to 2,000 sockets took 4.3 times as long:
+When the server restarts, every client reconnects at once. The first Presence change is announced immediately. Changes that follow within 250 ms of an announcement wait for the next one, and share one session check and one frame per socket (`PRESENCE_ANNOUNCEMENT_GAP_MS` in `src/worker/realtime/hub.ts`).
+
+Measured on 2026-12-23 with `pnpm bench:load --scenario connect`, old and new builds taking turns. Cells show the median and, in parentheses, the range. The time runs until every socket is open and every Member's list of who is online is right. No connection failed and no list was wrong.
+
+| Sockets | Build | Runs | Time | Handshake p95 | Server CPU | Frames | Sent before compression |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1,000 | before | 5 | 8.6 s (8.4 to 19.3) | 1.6 s | 8.1 s | 500,483 | 56 MB |
+| 1,000 | after | 5 | 0.86 s (0.83 to 0.88) | 0.26 s | 0.62 s | 1,860 | 21 MB |
+| 2,000 | before | 3 | 34.8 s (34.0 to 35.2) | 3.4 s | 32.7 s | 2,000,987 | 224 MB |
+| 2,000 | after | 3 | 2.06 s (2.02 to 2.29) | 0.40 s | 2.0 s | 8,638 | 92 MB |
+
+The 19.3 s run started while the machine was busy (load 19.5). The limiter before was compressing and writing one `presence.updated` frame per socket per connect. Most of the bytes that are left are the `presence.snapshot` each new socket gets, which lists everyone online.
+
+The test counts sockets only. A real client also asks for its Conversations and Messages again after it reconnects. Tabs that still run a build from before this change get one frame for each Member, so the first restart after the upgrade is slower than the table.
+
+### Before Presence changes were announced together
+
+When the server restarted, every client reconnected at once. Each connect sent a presence update to every socket already connected and checks every connected session, so connecting N sockets costs work proportional to N squared. Doubling from 1,000 to 2,000 sockets took 4.3 times as long:
 
 | Sockets connecting at once | Time until all were connected | Handshake p50 / p95 |
 | --- | --- | --- |
@@ -260,7 +277,7 @@ The load generator opened about 100 sockets at a time. While a storm runs, every
 
 Audience-scoped fanout did not change the storm. In the mixed runs above, connecting every socket took the same time on both builds: about 34 s for 2,000 sockets, 53 to 55 s for 2,500, and 80 s for 3,000. Presence is a Workspace-wide event ([ADR 0007](adr/0007-ephemeral-websocket-presence.md)), so each connect still checks and sends to every connected socket.
 
-Most of a storm's time is not JavaScript. A CPU profile of the isolate during a 2,000-socket storm (`--scenario profile-connect`) recorded only 10 to 11 s of samples for a storm of 34 to 39 s. Of those samples, `publishPresenceOnConnect` took 81%, the session check 49%, and `WebSocket.send` 17%. Turning off permessage-deflate in the load generator cut the 2,000-socket storm from 34 s to 21 to 22 s on both builds, in one run each. So the native work of compressing and writing about N²/2 `presence.updated` frames is the largest part of a storm. Making storms faster needs fewer presence frames, for example one batched frame per socket for many connects. That changes the realtime protocol and ADR 0007, and this change does not attempt it.
+Most of a storm's time is not JavaScript. A CPU profile of the isolate during a 2,000-socket storm (`--scenario profile-connect`) recorded only 10 to 11 s of samples for a storm of 34 to 39 s. Of those samples, `publishPresenceOnConnect` took 81%, the session check 49%, and `WebSocket.send` 17%. Turning off permessage-deflate in the load generator cut the 2,000-socket storm from 34 s to 21 to 22 s on both builds, in one run each. So the native work of compressing and writing about N²/2 `presence.updated` frames is the largest part of a storm. Making storms faster needs fewer presence frames, for example one batched frame per socket for many connects. The change above does that.
 
 ## Idle cost and hibernation
 
@@ -336,6 +353,7 @@ At 1,750 Members, about 6 searches a second added 20 points of thread CPU, which
 
    ```sh
    pnpm bench:load --scenario burst --burst-members 1000
+   pnpm bench:load --scenario connect --steps 1000,2000 --messages 5000 --runs 3
    pnpm bench:load --scenario idle
    pnpm bench:load --scenario search --steps 1000,1750
    pnpm bench:load --scenario profile --steps 2000 --hold 20
