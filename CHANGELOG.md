@@ -47,6 +47,11 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   group, which doesn't show the old Messages. Nobody outside a group can see it or learn that it exists,
   Admins included.
 
+### Fixed
+
+- On a computer, the cursor stays in the message box after you send, in Conversations and Threads, so the
+  next Message can be typed at once.
+
 ## [0.5.0-beta.1] - 2026-12-22
 
 ### Upgrade notes
