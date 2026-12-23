@@ -12,17 +12,18 @@ import Anthropic from "@anthropic-ai/sdk";
 
 const MODEL = "claude-opus-5-6";
 const INSTRUCTIONS = `You are an assistant in a team chat. People mention you when they want your help.
-You get the whole thread, and the message in it to answer. Your answer is posted in that thread.
-Keep it short, and use Markdown only where it helps. Say so when you don't know something. You see only
-this thread, not the rest of the chat, and you can't do anything besides answer.`;
+You get the thread, with its newest 200 replies, and the message in it to answer. Your answer is posted
+in that thread. Keep it short, and use Markdown only where it helps. Say so when you don't know
+something. You see only this thread, not the rest of the chat, and you can't do anything besides answer.`;
 const MAX_ANSWER_LENGTH = 10_000;
 
 const { CONFAB_URL, CONFAB_BOT_KEY } = process.env;
-if (!CONFAB_URL || !CONFAB_BOT_KEY) {
-  console.error("Set CONFAB_URL and CONFAB_BOT_KEY first. docs/bots.md says how.");
+if (!URL.canParse(CONFAB_URL) || !CONFAB_BOT_KEY) {
+  console.error("Set CONFAB_URL (with https://) and CONFAB_BOT_KEY first. docs/bots.md says how.");
   process.exit(1);
 }
-const claude = new Anthropic();
+// A question that hangs holds up the next ones, so give up sooner than the library's ten minutes.
+const claude = new Anthropic({ timeout: 180_000 });
 const sleep = (seconds) => new Promise((resolve) => setTimeout(resolve, seconds * 1000));
 
 class Refused extends Error {
@@ -39,7 +40,10 @@ async function confab(method, path, body) {
     try {
       response = await fetch(new URL(`/api/bot${path}`, CONFAB_URL), {
         method,
-        headers: { authorization: `Bearer ${CONFAB_BOT_KEY}`, "content-type": "application/json" },
+        headers: {
+          authorization: `Bearer ${CONFAB_BOT_KEY}`,
+          "content-type": "application/json",
+        },
         body: body && JSON.stringify(body),
         signal: AbortSignal.timeout(30_000),
       });
@@ -57,6 +61,14 @@ async function confab(method, path, body) {
     }
     await sleep(Number(response.headers.get("retry-after")) || 5);
   }
+}
+
+/** Goes on after a refusal, such as a Message deleted meanwhile, unless the key itself is refused. */
+function logRefusal(error) {
+  if (!(error instanceof Refused) || error.status === 401) {
+    throw error;
+  }
+  console.error(error.message);
 }
 
 /** The Thread as Claude reads it, with who wrote what. */
@@ -89,12 +101,13 @@ async function askClaude(thread, question) {
     if (answer.stop_reason === "refusal") {
       return "I can't help with that.";
     }
-    const text = answer.content.flatMap((part) => (part.type === "text" ? part.text : [])).join("");
-    return text.trim().slice(0, MAX_ANSWER_LENGTH) || "I have no answer to that.";
-  } catch (error) {
-    if (!(error instanceof Anthropic.APIError)) {
-      throw error;
+    const parts = answer.content.flatMap((part) => (part.type === "text" ? part.text : []));
+    const text = parts.join("").trim();
+    if (answer.stop_reason !== "end_turn" || text.length > MAX_ANSWER_LENGTH) {
+      return `${text.slice(0, MAX_ANSWER_LENGTH - 100)}\n\n(This answer was cut off.)`.trim();
     }
+    return text || "I have no answer to that.";
+  } catch (error) {
     console.error(`Claude gave no answer: ${error.message}`);
     return "Sorry, I couldn't get an answer. Please ask me again later.";
   }
@@ -102,35 +115,50 @@ async function askClaude(thread, question) {
 
 async function answer(message) {
   const path = `/messages/${message.id}`;
+  await confab("POST", `${path}/reactions`, { emoji: "👀" }).catch(logRefusal);
   try {
-    await confab("POST", `${path}/reactions`, { emoji: "👀" });
     const { messages: thread } = await confab("GET", `${path}/thread`);
     const text = await askClaude(thread, message);
-    // The same ID for the same question, so that Confab never posts a second answer to it.
+    // The same ID for the same question. If this ran before a crash, Confab keeps the first answer and
+    // refuses this one.
     await confab("POST", `${path}/replies`, { text, id: `answer-${message.id}` });
-    await confab("DELETE", `${path}/reactions/${encodeURIComponent("👀")}`);
   } catch (error) {
-    // Deleted meanwhile, answered before a restart, or in a Channel the bot has left.
-    if (!(error instanceof Refused) || error.status === 401) {
+    logRefusal(error);
+  }
+  await confab("DELETE", `${path}/reactions/${encodeURIComponent("👀")}`).catch(logRefusal);
+}
+
+/** Costs nothing, and shows a wrong key now instead of at the first question. */
+async function checkClaude() {
+  try {
+    await claude.models.retrieve(MODEL);
+  } catch (error) {
+    if (!(error instanceof Anthropic.APIError) || [401, 403, 404].includes(error.status)) {
       throw error;
     }
-    console.error(`No answer to ${message.id}. ${error.message}`);
+    console.error(`Can't reach Claude yet: ${error.message}`);
   }
 }
 
 try {
-  // Costs nothing, and shows a wrong key now instead of at the first question.
-  await claude.models.retrieve(MODEL);
+  await checkClaude();
   await confab("GET", "/channels");
   let after = null;
   console.log("Ready. Mention the bot in a Channel it was added to.");
   for (;;) {
-    const { messages, cursor } = await confab("POST", "/updates", { after, wait: 10 });
+    const { messages, cursor } = await confab("POST", "/updates", {
+      after,
+      wait: 10,
+    });
     for (const message of messages) {
       // Only people, so that two bots can't answer each other forever.
       if (message.mentionsBot && message.author.kind === "person") {
         await answer(message);
       }
+    }
+    if (messages.length === 0) {
+      // Another program with the same key ends this one's wait, and they would do so without a pause.
+      await sleep(1);
     }
     // Sent with the next request, this says that these are done. After a crash they come again.
     after = cursor;

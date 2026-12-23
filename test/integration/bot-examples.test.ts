@@ -2,7 +2,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { createServer, type Server } from "node:http";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -46,6 +46,7 @@ describe("the bots in the guide", () => {
   let asked: ClaudeRequest[];
   let answerWith: { status: number; body: object };
   const running: ChildProcess[] = [];
+  const proxies: Server[] = [];
 
   const says = (text: string, stopReason = "end_turn") => ({
     status: 200,
@@ -72,14 +73,23 @@ describe("the bots in the guide", () => {
       request.on("end", () => {
         const isRightKey = request.headers.authorization === "Bearer right";
         const { status, body } = !isRightKey
-          ? { status: 401, body: { type: "error", error: { type: "authentication_error", message: "wrong key" } } }
+          ? {
+              status: 401,
+              body: {
+                type: "error",
+                error: { type: "authentication_error", message: "wrong key" },
+              },
+            }
           : request.method === "GET"
             ? { status: 200, body: { id: "claude-opus-5-6", type: "model" } }
             : answerWith;
         if (isRightKey && request.method === "POST") {
           asked.push(JSON.parse(text) as ClaudeRequest);
         }
-        response.writeHead(status, { "content-type": "application/json", "x-should-retry": "false" });
+        response.writeHead(status, {
+          "content-type": "application/json",
+          "x-should-retry": "false",
+        });
         response.end(JSON.stringify(body));
       });
     }).listen(0, "127.0.0.1");
@@ -93,6 +103,10 @@ describe("the bots in the guide", () => {
 
   afterEach(async () => {
     await Promise.all(running.splice(0).map(stop));
+    for (const proxy of proxies.splice(0)) {
+      proxy.closeAllConnections();
+      proxy.close();
+    }
   });
 
   afterAll(async () => {
@@ -108,14 +122,51 @@ describe("the bots in the guide", () => {
     }
   }
 
-  function start(file: string, key: string, claudeKey = "right") {
+  const addressOf = (server: Server) => `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  /** Stands between a bot and Confab, and decides about each request. */
+  async function startProxy(decide: (url: string) => "forward" | "hang" | "drop"): Promise<string> {
+    const forward = async (request: IncomingMessage, response: ServerResponse) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) {
+        chunks.push(chunk as Buffer);
+      }
+      const answer = await fetch(`${app.baseUrl}${request.url}`, {
+        method: request.method,
+        headers: {
+          authorization: request.headers.authorization!,
+          "content-type": "application/json",
+        },
+        body: chunks.length > 0 ? Buffer.concat(chunks) : undefined,
+      });
+      response.writeHead(answer.status, { "content-type": "application/json" });
+      response.end(await answer.text());
+    };
+    const proxy = createServer((request, response) => {
+      const decision = decide(request.url!);
+      if (decision === "drop") {
+        request.socket.destroy();
+      } else if (decision === "forward") {
+        forward(request, response).catch(() => response.destroy());
+      }
+    }).listen(0, "127.0.0.1");
+    proxies.push(proxy);
+    await once(proxy, "listening");
+    return addressOf(proxy);
+  }
+
+  function start(
+    file: string,
+    key: string,
+    { claudeKey = "right", confabUrl = app.baseUrl, claudeUrl = addressOf(claude) } = {},
+  ) {
     const program = spawn(process.execPath, [file], {
       env: {
         PATH: process.env.PATH,
-        CONFAB_URL: app.baseUrl,
+        CONFAB_URL: confabUrl,
         CONFAB_BOT_KEY: key,
         ANTHROPIC_API_KEY: claudeKey,
-        ANTHROPIC_BASE_URL: `http://127.0.0.1:${(claude.address() as AddressInfo).port}`,
+        ANTHROPIC_BASE_URL: claudeUrl,
       },
     });
     running.push(program);
@@ -125,19 +176,27 @@ describe("the bots in the guide", () => {
     return { program, output };
   }
 
-  /** A bot in a Channel of its own. */
-  async function setUp() {
+  async function makeBot(): Promise<BotKeyResponse> {
     const handle = uniqueHandle("helper");
     const made = await dana.post("/api/bots", {
       json: { displayName: "Helper", handle, password },
     });
     expect(made.status, made.bodyText).toBe(201);
-    const { bot, key } = made.json<BotKeyResponse>();
+    return made.json<BotKeyResponse>();
+  }
+
+  /** A bot in a Channel of its own. */
+  async function setUp() {
+    const { bot, key } = await makeBot();
     const { channel } = await createChannel(dana);
-    await dana.post(`/api/channels/${channel.id}/members`, { json: { userId: bot.id } });
+    await dana.post(`/api/channels/${channel.id}/members`, {
+      json: { userId: bot.id },
+    });
     const messages = `/api/conversations/${channel.id}/messages`;
     const send = async (url: string, body: string): Promise<Message> => {
-      const sent = await dana.post(url, { json: { body, clientMessageId: uniqueHandle("c") } });
+      const sent = await dana.post(url, {
+        json: { body, clientMessageId: uniqueHandle("c") },
+      });
       expect(sent.status, sent.bodyText).toBe(201);
       return sent.json<SendMessageResponse>().message;
     };
@@ -145,6 +204,7 @@ describe("the bots in the guide", () => {
     return {
       bot,
       key,
+      channelId: channel.id,
       post: (body: string) => send(messages, body),
       reply: (root: Message, body: string) => send(`${thread(root)}/replies`, body),
       list: async () => (await dana.get(messages)).json<MessageListResponse>().messages,
@@ -156,7 +216,7 @@ describe("the bots in the guide", () => {
     };
   }
 
-  it("answers with the ten-line bot, copied from the guide", async () => {
+  it("answers with the twelve-line bot, copied from the guide", async () => {
     const guide = await readFile(path.join(ROOT, "docs/bots.md"), "utf8");
     const code = /```js\n([\s\S]*?)```/.exec(guide)![1]!;
     const file = path.join(folder, "bot.mjs");
@@ -169,7 +229,10 @@ describe("the bots in the guide", () => {
     await vi.waitFor(async () => expect(await answers(next)).toEqual(["Hello, Dana Admin!"]), WAIT);
     // It ends when its key does, instead of asking again and again.
     await dana.delete(`/api/bots/${bot.id}`);
-    await vi.waitFor(() => expect(program.exitCode).toBe(1), { ...WAIT, timeout: 15_000 });
+    await vi.waitFor(() => expect(program.exitCode).toBe(1), {
+      ...WAIT,
+      timeout: 15_000,
+    });
   }, 40_000);
 
   it("answers a mention with Claude, from the whole Thread and nothing else", async () => {
@@ -199,17 +262,67 @@ describe("the bots in the guide", () => {
     }, WAIT);
   }, 40_000);
 
-  it("answers once, although it was killed before it could confirm", async () => {
-    const { bot, key, post, answers } = await setUp();
+  it("answers once and clears its eyes, although it was killed before it could confirm", async () => {
+    const { bot, key, post, answers, list } = await setUp();
     const question = await post(`@${bot.handle} when?`);
-    const first = start(ASSISTANT, key);
+    let hasAnswered = false;
+    const between = await startProxy((url) => {
+      hasAnswered ||= url.endsWith("/replies");
+      return hasAnswered && url.endsWith("/updates") ? "hang" : "forward";
+    });
+    const first = start(ASSISTANT, key, { confabUrl: between });
     await vi.waitFor(async () => expect(await answers(question)).toHaveLength(1), WAIT);
     await stop(first.program);
+
     answerWith = says("On Wednesday.");
     const next = await post(`@${bot.handle} and now?`);
     start(ASSISTANT, key);
     await vi.waitFor(async () => expect(await answers(next)).toEqual(["On Wednesday."]), WAIT);
+    expect(asked).toHaveLength(3);
     expect(await answers(question)).toEqual(["On Tuesday."]);
+    const again = (await list()).find(({ id }) => id === question.id);
+    expect(again!.reactions).toEqual([]);
+  }, 40_000);
+
+  it("starts while Confab and Claude can't be reached, and answers later", async () => {
+    const { bot, key, post, answers } = await setUp();
+    let isDown = true;
+    const between = await startProxy(() => (isDown ? "drop" : "forward"));
+    const { output } = start(ASSISTANT, key, {
+      confabUrl: between,
+      claudeUrl: "http://127.0.0.1:9",
+    });
+    await vi.waitFor(() => {
+      expect(output.text).toContain("Can't reach Claude yet");
+      expect(output.text).toContain("Can't reach Confab, trying again");
+    }, WAIT);
+    isDown = false;
+    const question = await post(`@${bot.handle} there?`);
+    await vi.waitFor(
+      async () => expect(await answers(question)).toEqual([expect.stringMatching(/^Sorry, /)]),
+      { ...WAIT, timeout: 20_000 },
+    );
+  }, 40_000);
+
+  it("never answers another bot", async () => {
+    const { bot, key, channelId, post, answers } = await setUp();
+    const other = await makeBot();
+    await dana.post(`/api/channels/${channelId}/members`, {
+      json: { userId: other.bot.id },
+    });
+    const sent = await fetch(`${app.baseUrl}/api/bot/channels/${channelId}/messages`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${other.key}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ text: `@${bot.handle} let's talk` }),
+    });
+    expect(sent.status).toBe(201);
+    const question = await post(`@${bot.handle} when?`);
+    start(ASSISTANT, key);
+    await vi.waitFor(async () => expect(await answers(question)).toHaveLength(1), WAIT);
+    expect(asked).toHaveLength(1);
   }, 40_000);
 
   it("says so when Claude fails or declines, and goes on", async () => {
@@ -217,11 +330,20 @@ describe("the bots in the guide", () => {
     start(ASSISTANT, key);
     answerWith = {
       status: 529,
-      body: { type: "error", error: { type: "overloaded_error", message: "Overloaded" } },
+      body: {
+        type: "error",
+        error: { type: "overloaded_error", message: "Overloaded" },
+      },
     };
     const failed = await post(`@${bot.handle} one`);
     await vi.waitFor(
       async () => expect(await answers(failed)).toEqual([expect.stringMatching(/^Sorry, /)]),
+      WAIT,
+    );
+    answerWith = says("On Tues", "max_tokens");
+    const cut = await post(`@${bot.handle} and?`);
+    await vi.waitFor(
+      async () => expect(await answers(cut)).toEqual(["On Tues\n\n(This answer was cut off.)"]),
       WAIT,
     );
     answerWith = says("", "refusal");
@@ -235,7 +357,7 @@ describe("the bots in the guide", () => {
   it("stops at the start, and says why, when a key is wrong", async () => {
     const { key } = await setUp();
     const wrongBotKey = start(ASSISTANT, `bot_${"x".repeat(43)}`);
-    const wrongClaudeKey = start(ASSISTANT, key, "wrong");
+    const wrongClaudeKey = start(ASSISTANT, key, { claudeKey: "wrong" });
     await vi.waitFor(() => {
       expect(wrongBotKey.program.exitCode).toBe(1);
       expect(wrongClaudeKey.program.exitCode).toBe(1);

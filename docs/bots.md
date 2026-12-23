@@ -6,13 +6,14 @@ else that can reach your Confab. It needs no public address.
 ## Make a bot
 
 1. In Confab, open your profile and choose **Bots**.
-2. Enter a name and a Handle, such as `helper`, and your password. Then choose **Make bot**.
+2. Enter a name and a Handle, such as `helper`, and your password. Add your code if you use
+   two-factor sign-in. Then choose **Make bot**.
 3. Copy the key. Confab shows it only once. Anyone who has it can read and post as the bot.
 4. Open a Channel, open its Members list, and add the bot like a person.
 
 A bot can be in a Channel only while you are in it too.
 
-## Run a ten-line bot
+## Run a twelve-line bot
 
 You need [Node.js](https://nodejs.org) 22 or newer.
 
@@ -28,7 +29,7 @@ You need [Node.js](https://nodejs.org) 22 or newer.
    ```js
    async function confab(path, body) {
      const headers = { authorization: `Bearer ${process.env.CONFAB_BOT_KEY}`, "content-type": "application/json" };
-     const response = await fetch(`${process.env.CONFAB_URL}/api/bot${path}`, { method: "POST", headers, body: JSON.stringify(body) });
+     const response = await fetch(new URL(`/api/bot${path}`, process.env.CONFAB_URL), { method: "POST", headers, body: JSON.stringify(body) });
      if (!response.ok) throw new Error(await response.text());
      return response.json();
    }
@@ -57,32 +58,40 @@ reached. The assistant below does that.
 It needs your own key for the Claude API, from the [Claude Console](https://platform.claude.com). Anthropic
 bills you for each answer.
 
-1. Make a new folder with a `.env` file as above, and add a line with your key:
+1. Stop the first bot, or make another one in Confab. Two programs can't share a key.
+
+2. Make a new folder with a `.env` file as above, and add a line with your key for the Claude API:
 
    ```sh
    ANTHROPIC_API_KEY=sk-ant-...
    ```
 
-2. In that folder, get the assistant and the library it uses:
+   If you have the [`ant` command](https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart),
+   you can run `ant auth login` instead.
+
+3. In that folder, get the assistant and the library it uses:
 
    ```sh
    curl -O https://raw.githubusercontent.com/DustyPolk/confab/main/examples/ai-assistant.mjs
    npm install @anthropic-ai/sdk@1
    ```
 
-3. Start it:
+4. Start it:
 
    ```sh
    node --env-file=.env ai-assistant.mjs
    ```
 
-4. When it says `Ready`, mention it in a Channel. It reacts with 👀 while it works, and then answers in a
+5. When it says `Ready`, mention it in a Channel. It reacts with 👀 while it works, and then answers in a
    Thread. Mention it again for each new question.
 
-**What leaves your Confab:** each Thread in which somebody mentions the assistant goes to Anthropic, with the
-names and Handles of the people who wrote in it. Tell the people in the Channel. Nothing else is sent, even
-if you let the bot read every Message. The model it uses, Claude Opus 5.6, requires Anthropic to keep the
-data for 30 days.
+**What leaves your Confab:** each Thread in which somebody mentions the assistant goes to Anthropic. That is its
+first Message and its newest 200 Replies, with names, Handles, and times. Nothing else in Confab is sent,
+even if you let the bot read every Message. Tell the people in the Channel.
+
+The model it uses, Claude Opus 5.6, requires Anthropic to keep the data for 30 days. If your Anthropic
+organization has zero data retention, set `MODEL` to `claude-opus-5-5`. If a model declines a question,
+another Claude model may answer it.
 
 To change the model or what the assistant is told to do, edit `MODEL` and `INSTRUCTIONS` at the top of the
 file.
@@ -92,7 +101,9 @@ file.
 - **Confirm after the work.** `cursor` tells Confab that you handled the Messages of that answer. Until you
   send it back as `after`, you get them again. So a crash loses nothing.
 - **Give each answer an `id`** made from the Message's ID. If your bot answers the same Message again, Confab
-  doesn't post a second answer. It returns the first one, or `409` if the text is different.
+  doesn't post a second answer, though the AI service may bill you twice. Confab returns the first
+  one, or `409` if the text is different.
+- **Run one program for each key.** A second one ends the first one's wait, again and again.
 - **Answer only people**, not other bots, or two bots can answer each other forever.
 - **Choose what it reads.** A new bot gets Messages that mention it, and the Threads it takes part in. You
   can let it read everything in its Channels, under **Bots** in your profile. The Members list tells everyone.

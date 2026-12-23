@@ -414,7 +414,7 @@ Coverage in these tickets:
 - `test/integration/bots.test.ts` — making a bot and what that takes, posting, replying, and reacting with
   its key, when it is refused, who can re-key, stop, add, and remove it, and everything that refuses it. Also what it
   reads with each choice, waiting for a Message, getting unconfirmed ones again, and a restart.
-- `test/integration/bot-examples.test.ts` — the ten-line bot from `docs/bots.md` and
+- `test/integration/bot-examples.test.ts` — the twelve-line bot from `docs/bots.md` and
   `examples/ai-assistant.mjs`, run as people run them, with a stand-in for the Claude API.
 - `test/integration/channels.test.ts` — public directory (only public Channels, `#general` first,
   per-Member joined state, 401 for unauthenticated/deactivated callers, 405/allow); Channel

@@ -6,6 +6,6 @@
 
 **Status:** done
 
-- [x] Making a bot, running a ten-line one, and running the assistant.
-- [x] The tests run the ten lines as the guide has them.
+- [x] Making a bot, running a twelve-line one, and running the assistant.
+- [x] The tests run the twelve lines as the guide has them.
 - [x] It says what the assistant sends to Anthropic.
