@@ -349,7 +349,6 @@ import {
   type GetBackupReportResult,
   type ThrottleBackupStatusInput,
 } from "./domain/backup-status";
-import type { RateLimited } from "./domain/channel-content";
 import type { BackupStatusPost } from "../shared/backup-status";
 import type { AdminResetNotice } from "../shared/api";
 import type { TwoFactorState } from "../shared/two-factor";
@@ -469,6 +468,24 @@ import {
   readOnlineUserIds,
   recentChangesOf,
 } from "./realtime/hub";
+import {
+  admitWebhookPost as admitWebhookPostInTransaction,
+  createWebhook as createWebhookInTransaction,
+  deleteWebhook as deleteWebhookInTransaction,
+  listWebhooks as listWebhooksInTransaction,
+  postWebhookMessage as postWebhookMessageInTransaction,
+  replaceWebhookAddress as replaceWebhookAddressInTransaction,
+  type AdmitWebhookPostInput,
+  type AdmitWebhookPostResult,
+  type CreateWebhookInput,
+  type CreateWebhookResult,
+  type ListWebhooksResult,
+  type PostWebhookMessageInput,
+  type PostWebhookMessageResult,
+  type ReplaceWebhookAddressInput,
+  type WriteWebhookResult,
+} from "./domain/webhooks";
+import type { ChannelRefInput, ContentRefInput, RateLimited } from "./domain/channel-content";
 import { generateVapidKeys, type VapidKeys } from "./push/crypto";
 import type { PushTarget } from "./push/send";
 import { generateSetupToken, hashSetupToken } from "./security/tokens";
@@ -2206,6 +2223,65 @@ export class Workspace extends DurableObject<Env> {
 
   private noteWriteLimit(): RateLimitConfig {
     return resolveRateLimit(this.env, "noteWrite");
+  }
+
+  /** Lists a Channel's webhooks, without their addresses. */
+  async listWebhooks(input: ChannelRefInput): Promise<ListWebhooksResult> {
+    return this.runner.run((sql) => listWebhooksInTransaction(sql, input));
+  }
+
+  async createWebhook(input: CreateWebhookInput): Promise<CreateWebhookResult> {
+    return this.runner.run(
+      (sql, nowMs) => createWebhookInTransaction(sql, input, this.webhookWriteLimit(), nowMs),
+      () => PRUNE_RATE_LIMIT_BUCKETS,
+    );
+  }
+
+  async replaceWebhookAddress(input: ReplaceWebhookAddressInput): Promise<WriteWebhookResult> {
+    return this.runner.run(
+      (sql, nowMs) =>
+        replaceWebhookAddressInTransaction(sql, input, this.webhookWriteLimit(), nowMs),
+      () => PRUNE_RATE_LIMIT_BUCKETS,
+    );
+  }
+
+  async deleteWebhook(input: ContentRefInput): Promise<WriteWebhookResult> {
+    return this.runner.run(
+      (sql, nowMs) => deleteWebhookInTransaction(sql, input, this.webhookWriteLimit(), nowMs),
+      () => PRUNE_RATE_LIMIT_BUCKETS,
+    );
+  }
+
+  private webhookWriteLimit(): RateLimitConfig {
+    return resolveRateLimit(this.env, "webhookWrite");
+  }
+
+  /** Whether a post to a webhook's address may go on, asked before its body is read. */
+  async admitWebhookPost(input: AdmitWebhookPostInput): Promise<AdmitWebhookPostResult> {
+    return this.runner.run(
+      (sql, nowMs) =>
+        admitWebhookPostInTransaction(
+          sql,
+          input,
+          {
+            post: resolveRateLimit(this.env, "webhookPost"),
+            unknown: resolveRateLimit(this.env, "webhookUnknown"),
+          },
+          nowMs,
+        ),
+      () => PRUNE_RATE_LIMIT_BUCKETS,
+    );
+  }
+
+  /** Posts what a tool sent to a webhook's address, and shows it to the Channel. */
+  async postWebhookMessage(input: PostWebhookMessageInput): Promise<PostWebhookMessageResult> {
+    return this.runner.run(
+      (sql, nowMs) => postWebhookMessageInTransaction(sql, input, nowMs),
+      (result) =>
+        result.status === "created"
+          ? { publishRealtime: [{ kind: "message.created", input: { message: result.message } }] }
+          : undefined,
+    );
   }
 
   /** Lists main-timeline root Messages newest-first for a Conversation member. */

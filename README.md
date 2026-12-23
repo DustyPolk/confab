@@ -36,6 +36,8 @@ A one-minute walkthrough. Select the preview for the full-quality video, or reco
 - **Projects:** each Channel has a Projects tab with Projects made of Tasks, shown as a table, a
   drag-and-drop board, or charts. Tasks have a status, priority, assignee, due date, and description, and
   changes appear live for everyone in the Channel.
+- **Webhooks:** any member of a Channel can make a secret address that lets a script or another tool post
+  there: `curl -d '{"text":"Backup finished"}' <address>`. See "Webhooks" in the Channel's "…" menu.
 - **Notes:** each Channel has a Notes tab with shared pages of headings, lists, to-dos, quotes, and
   code. Members can write in the same paragraph at the same time.
 - **Whiteboards:** each Channel has a Whiteboards tab with shared drawings in the
@@ -383,6 +385,9 @@ the logs name the setting, because sending nothing silently would be worse.
 | `PROJECT_WRITE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `120` / `60` | Project and Task create, change, and delete attempts per Member. |
 | `WHITEBOARD_WRITE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `300` / `60` | Whiteboard changes per Member. An open Whiteboard saves about twice a second while someone draws. |
 | `NOTE_WRITE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `300` / `60` | Note changes per Member. An open Note saves about twice a second while someone types. |
+| `WEBHOOK_WRITE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `30` / `900` | Webhooks added, deleted, or given a new address, per Member. |
+| `WEBHOOK_POST_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `60` | Messages that one webhook posts. |
+| `WEBHOOK_UNKNOWN_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `60` | Posts to webhook addresses that lead nowhere, per client IP. |
 | `CHANNEL_MEMBERSHIP_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `60` | Channel joins, leaves, and adding or removing a member, together, per Member. |
 | `READ_MARK_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `1200` / `60` | Conversation and Thread read marks per Member, across their devices. The app marks as read by itself, so keep this high. |
 | `NOTIFICATION_PREFERENCE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `60` | Conversation Notification preference changes per Member. |

@@ -342,7 +342,8 @@ function safeRequestMethod(method: string): string {
  * Logs only the URL pathname: query strings and fragments are dropped, the
  * path is bounded in length, and control characters are removed. Request URLs
  * must keep tokens out of the path (invite/reset tokens live in fragments and
- * are submitted in request bodies).
+ * are submitted in request bodies). The one exception is a webhook's address,
+ * whose secret is masked here, also in a mistyped path.
  */
 function safeRequestPath(url: string | URL): string {
   let pathname: string;
@@ -352,7 +353,9 @@ function safeRequestPath(url: string | URL): string {
   } catch {
     return "/";
   }
-  pathname = pathname.replace(/[\u0000-\u001f\u007f]/g, "");
+  pathname = pathname
+    .replace(/[\u0000-\u001f\u007f]/g, "")
+    .replace(/(\/hooks\/|hook_).+/i, "$1***");
   if (!pathname.startsWith("/")) {
     pathname = `/${pathname}`;
   }

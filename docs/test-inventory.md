@@ -403,6 +403,8 @@ Coverage in these tickets:
 - `test/integration/channel-archive.test.ts` — goes through every route that writes: each one that
   changes something in a Channel is refused in an archived Channel, or is on a short list of what still
   works. Also restoring, searching, and what outsiders see.
+- `test/integration/webhooks.test.ts` — posting through a webhook's address, its limits, who can manage it,
+  when it stops, that its address stays out of lists and logs, and that it is never treated as a person.
 - `test/integration/channels.test.ts` — public directory (only public Channels, `#general` first,
   per-Member joined state, 401 for unauthenticated/deactivated callers, 405/allow); Channel
   creation (normalization, 1–50 boundaries, reserved `general`, duplicate/global conflicts,
@@ -708,6 +710,9 @@ Coverage in these tickets:
   unavailable reset states for forged/revoked/used/missing links; and mobile-width rendering of
   Members, picker, Workspace settings, and reset pages without horizontal overflow (the signed-in
   Member landing assertion is scoped to the header banner because `#general` lists Members).
+- `test/browser/webhooks.spec.ts` — adding a webhook and copying its address, how its Messages look in the
+  Channel, Pins, and search, replacing an address, and one that stopped. The same by touch is in
+  `phone.spec.ts`.
 - `test/browser/channel-settings.spec.ts` — renaming a Channel that someone else is typing in, links with
   old names, and an archived Channel being read-only everywhere until a member restores it. The same by
   touch is in `phone.spec.ts`.

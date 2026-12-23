@@ -135,6 +135,9 @@ const POLICY_BUCKET_PREFIX: Readonly<Record<RateLimitPolicyName, string>> = {
   messageDelete: "message_delete:",
   pushSubscription: "push_subscription:",
   backupStatus: "backup_status:",
+  webhookWrite: "webhook_write:",
+  webhookPost: "webhook_post:",
+  webhookUnknown: "webhook_unknown:",
 };
 
 /** Policies whose budget belongs to one signed-in Member. */
@@ -305,6 +308,21 @@ export function whiteboardWriteRateLimitBucket(userId: string): string {
 /** Note mutations, saves of the text included, are throttled per Member. */
 export function noteWriteRateLimitBucket(userId: string): string {
   return `${POLICY_BUCKET_PREFIX.noteWrite}${userId}`;
+}
+
+/** Making, changing, and deleting webhooks is throttled per Member. */
+export function webhookWriteRateLimitBucket(userId: string): string {
+  return `${POLICY_BUCKET_PREFIX.webhookWrite}${userId}`;
+}
+
+/** What tools post is throttled per webhook. */
+export function webhookPostRateLimitBucket(webhookId: string): string {
+  return `${POLICY_BUCKET_PREFIX.webhookPost}${webhookId}`;
+}
+
+/** Posts to an address that leads nowhere are throttled per client IP. */
+export function webhookUnknownRateLimitBucket(clientIp: string): string {
+  return `${POLICY_BUCKET_PREFIX.webhookUnknown}${clientIp}`;
 }
 
 /** Backup status posts share one window: there is one reporter, the host's backup script. */

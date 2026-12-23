@@ -21,7 +21,11 @@ export interface JsonResponseOptions {
 
 export type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
-export type AuthLevel = "public" | "member" | "admin";
+/**
+ * Who may call a route. `webhook` is for tools, which send no Origin: the secret in the path is the
+ * permission, and the handler must read no cookie.
+ */
+export type AuthLevel = "public" | "webhook" | "member" | "admin";
 
 /** Extracts `:param` names from a route path pattern into a readonly string record. */
 export type PathParams<TPath extends string> =
@@ -84,7 +88,7 @@ export type RouteDefinition<TEnv extends ConfigEnv, TCtx, TAuth extends object> 
   | {
       readonly method: HttpMethod;
       readonly path: string;
-      readonly auth: "public";
+      readonly auth: "public" | "webhook";
       readonly handler: PublicRouteHandler<TEnv, TCtx, Readonly<Record<string, string>>>;
     }
   | {
@@ -96,6 +100,11 @@ export type RouteDefinition<TEnv extends ConfigEnv, TCtx, TAuth extends object> 
 
 export interface RouteBuilder<TEnv extends ConfigEnv, TCtx, TAuth extends object> {
   public<TPath extends string>(
+    method: HttpMethod,
+    path: TPath,
+    handler: PublicRouteHandler<TEnv, TCtx, PathParams<TPath>>,
+  ): RouteDefinition<TEnv, TCtx, TAuth>;
+  webhook<TPath extends string>(
     method: HttpMethod,
     path: TPath,
     handler: PublicRouteHandler<TEnv, TCtx, PathParams<TPath>>,
@@ -238,6 +247,14 @@ export function defineRoutes<TEnv extends ConfigEnv, TCtx, TAuth extends object>
         method,
         path,
         auth: "public",
+        handler: handler as PublicRouteHandler<TEnv, TCtx, Readonly<Record<string, string>>>,
+      };
+    },
+    webhook(method, path, handler) {
+      return {
+        method,
+        path,
+        auth: "webhook",
         handler: handler as PublicRouteHandler<TEnv, TCtx, Readonly<Record<string, string>>>,
       };
     },
@@ -427,13 +444,13 @@ export function createRouter<TEnv extends ConfigEnv, TCtx, TAuth extends object>
         if (route === undefined) {
           return methodNotAllowedResponse(Array.from(group.methods.keys()));
         }
-        if (!isSafeHttpMethod(method)) {
+        if (!isSafeHttpMethod(method) && route.auth !== "webhook") {
           const originRejection = rejectDisallowedOrigin(request, env);
           if (originRejection !== null) {
             return originRejection;
           }
         }
-        if (route.auth === "public") {
+        if (route.auth === "public" || route.auth === "webhook") {
           return route.handler({ request, env, ctx, params });
         }
         const outcome =

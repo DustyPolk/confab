@@ -49,6 +49,7 @@ import {
   type MessageWindowCursor,
 } from "../../shared/messages";
 import { buildReactionsByMessage } from "../../shared/reactions";
+import { isWebhookAuthor } from "../../shared/webhooks";
 import type { RateLimitConfig } from "../config";
 import type { AttachmentClaimError } from "./attachments";
 import {
@@ -850,6 +851,8 @@ export interface InsertMessageInConversationInput {
   clientMessageId: string;
   /** Given only for a root Message to an existing Conversation, which may mention a whole Channel. */
   onlineUserIds?: ReadOnlineUserIds;
+  /** The author is a webhook, which mentions nobody and takes part in no Thread. */
+  fromWebhook?: boolean;
 }
 
 export type InsertMessageInConversationResult =
@@ -944,14 +947,16 @@ export function insertMessageInConversation(
     body: input.body,
     hasAttachments: input.attachmentIds.length > 0,
   });
-  const resolvedMentions = insertMentionsForBody(sql, {
-    messageId: input.messageId,
-    conversationId: input.conversationId,
-    body: input.body,
-    at: createdAt,
-    authorId: input.actingUserId,
-    onlineUserIds: input.onlineUserIds ?? null,
-  });
+  const resolvedMentions = input.fromWebhook
+    ? []
+    : insertMentionsForBody(sql, {
+        messageId: input.messageId,
+        conversationId: input.conversationId,
+        body: input.body,
+        at: createdAt,
+        authorId: input.actingUserId,
+        onlineUserIds: input.onlineUserIds ?? null,
+      });
   if (input.rootMessageId !== null) {
     sql.exec(
       "UPDATE messages SET thread_version = thread_version + 1 WHERE id = ?",
@@ -961,14 +966,16 @@ export function insertMessageInConversation(
   const threadRootId = input.rootMessageId ?? input.messageId;
   // A root or Reply author becomes a Thread participant at their own sequence;
   // existing participants keep their current read position and never move back.
-  registerThreadParticipant(sql, {
-    rootMessageId: threadRootId,
-    conversationId: input.conversationId,
-    userId: input.actingUserId,
-    source: input.rootMessageId === null ? "root_author" : "reply_author",
-    readSequence: sequence,
-    nowMs,
-  });
+  if (!input.fromWebhook) {
+    registerThreadParticipant(sql, {
+      rootMessageId: threadRootId,
+      conversationId: input.conversationId,
+      userId: input.actingUserId,
+      source: input.rootMessageId === null ? "root_author" : "reply_author",
+      readSequence: sequence,
+      nowMs,
+    });
+  }
   // Mentioned Members become Thread participants immediately before the
   // mentioning Message (sequence - 1); the author registered above keeps their
   // sequence even on self-mentions.
@@ -1271,7 +1278,8 @@ export type DeleteMessageResult =
  * - an active Admin may delete any Message in a public Channel, whether or not
  *   they have joined it (public-Channel moderation), but Admins have no
  *   override in private Channels or DMs: there, only the author may delete,
- *   even when the Admin is a member or participant.
+ *   even when the Admin is a member or participant;
+ * - any member of the Channel may delete a webhook's Message, which has no author who could.
  *
  * Inaccessible private Channels and DMs return the same `not_found` outcome as
  * an unknown Conversation, and non-member public Channel callers receive
@@ -1305,7 +1313,7 @@ export function deleteMessage(
     audience?.kind === "channel" && audience.visibility === "public";
 
   const allowed =
-    (access.status === "allowed" && isAuthor) ||
+    (access.status === "allowed" && (isAuthor || isWebhookAuthor(row.author_id))) ||
     (isPublicChannelAdmin && access.status !== "forbidden");
   if (!allowed) {
     return access.status === "allowed"

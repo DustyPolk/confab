@@ -116,6 +116,7 @@ import {
 } from "./router";
 import { AppMenuActionsProvider, type AppMenuActions } from "./context-menu/app-actions";
 import { copyToClipboard } from "./context-menu/menu-clipboard";
+import { WebhooksDialog } from "./WebhooksDialog";
 import { buildChannelMenu } from "./context-menu/menus/channel";
 import { buildDirectMessageMenu } from "./context-menu/menus/dm";
 import { useContextMenuTargets } from "./context-menu/use-context-menu-targets";
@@ -519,7 +520,7 @@ export function AppShell({
   const [pendingLeave, setPendingLeave] = useState<{ id: string; slug: string } | null>(null);
   const [leavingFromMenu, setLeavingFromMenu] = useState(false);
   const [channelDialog, setChannelDialog] = useState<{
-    kind: "rename" | "archive";
+    kind: "rename" | "archive" | "webhooks";
     channel: ChannelSummary;
   } | null>(null);
   const closeChannelDialog = useCallback((): void => setChannelDialog(null), []);
@@ -529,6 +530,10 @@ export function AppShell({
   );
   const handleArchiveChannel = useCallback(
     (channel: ChannelSummary): void => setChannelDialog({ kind: "archive", channel }),
+    [],
+  );
+  const handleWebhooks = useCallback(
+    (channel: ChannelSummary): void => setChannelDialog({ kind: "webhooks", channel }),
     [],
   );
 
@@ -663,6 +668,11 @@ export function AppShell({
         rename: () => {
           if (channel !== null) {
             handleRenameChannel(channel);
+          }
+        },
+        webhooks: () => {
+          if (channel !== null) {
+            handleWebhooks(channel);
           }
         },
         archive: () => {
@@ -1597,6 +1607,7 @@ export function AppShell({
                 onRefreshConversations={refreshConversations}
                 onRename={handleRenameChannel}
                 onArchive={handleArchiveChannel}
+                onWebhooks={handleWebhooks}
                 onConversationReadState={handleConversationReadState}
                 onNotificationPreferenceChange={handleNotificationPreferenceChange}
                 initialThreadRootId={initialThreadRootId}
@@ -1767,6 +1778,12 @@ export function AppShell({
           channel={channelDialog.channel}
           onClose={closeChannelDialog}
           onChanged={refreshConversations}
+          onSignedOut={onSignedOut}
+        />
+      ) : channelDialog?.kind === "webhooks" ? (
+        <WebhooksDialog
+          channel={channelDialog.channel}
+          onClose={closeChannelDialog}
           onSignedOut={onSignedOut}
         />
       ) : null}

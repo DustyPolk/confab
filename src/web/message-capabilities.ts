@@ -1,8 +1,11 @@
+import { isWebhookAuthor } from "../shared/webhooks";
+
 /**
  * What the viewing Member may do with one Message row. The hover action bar
  * and the context menu both read this, so a permission is decided in one
  * place. It never adds a rule: the server remains the authority (authors edit
- * and delete their own Messages; an Admin may also delete in public Channels).
+ * and delete their own Messages; an Admin may also delete in public Channels;
+ * anyone in the Channel may delete what a webhook posted).
  */
 export interface MessageCapabilityInput {
   /** Author's User ID, or null for an optimistic local entry that is not sent yet. */
@@ -42,6 +45,9 @@ export function resolveMessageCapabilities(input: MessageCapabilityInput): Messa
     canReplyInThread: live && input.isRoot && input.wired.openThread,
     canPin: live && input.wired.pin,
     canEdit: live && isAuthor && input.wired.edit,
-    canDelete: live && (isAuthor || input.canModeratePublicChannel) && input.wired.delete,
+    canDelete:
+      live &&
+      (isAuthor || input.canModeratePublicChannel || isWebhookAuthor(input.authorId ?? "")) &&
+      input.wired.delete,
   };
 }

@@ -53,6 +53,11 @@ operator runbook is in [docs/deployment.md](docs/deployment.md).
   authenticator key has to be stored readable, so the database and every backup contain it. Someone who
   loses both the app and the recovery codes needs the operator, who turns it off with a server setting
   and a restart ([ADR-0014](docs/adr/0014-two-factor-sign-in.md)).
+- **Incoming webhooks:** any member of a Channel can make a secret address that lets a tool post there.
+  The address can do nothing else. It is shown once, stored only as a hash, and masked in Confab's and
+  Caddy's logs. It stops when the Member who made it leaves the Channel or is deactivated. Anyone who has
+  it can post, so treat it like a password
+  ([ADR-0015](docs/adr/0015-webhook-secret-in-the-address.md)).
 - **On the device:** the web app keeps the sidebar and recent Messages in the browser's storage, so that
   it opens at once. Signing out wipes them, also without a connection, and so do 7 days without an
   answer from the server. Someone who can use a Member's unlocked browser can read them. On a shared
@@ -61,7 +66,7 @@ operator runbook is in [docs/deployment.md](docs/deployment.md).
 - **Rate limiting:** every request that changes something except signing out, search, and WebSocket
   upgrades are rate limited. Limits are configurable through environment bindings.
 - **Origin and headers:** every non-safe HTTP method and the `/ws` upgrade must come from the
-  configured `APP_URL` origin. The Worker and Caddy set `Strict-Transport-Security` (on HTTPS),
+  configured `APP_URL` origin, except posts to a webhook's address, which use no cookie. The Worker and Caddy set `Strict-Transport-Security` (on HTTPS),
   `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and a
   strict `Content-Security-Policy`. Attachment and Avatar downloads are served with
   `Content-Security-Policy: default-src 'none'; sandbox`, and an Attachment is never served to a

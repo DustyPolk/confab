@@ -328,9 +328,27 @@ export interface ConfigEnv extends MailEnv {
    * integer; default 16).
    */
   MAX_WEBSOCKETS_PER_USER?: string;
+  /** Making, changing, and deleting webhooks: maximum per Member and window (positive integer). */
+  WEBHOOK_WRITE_RATE_LIMIT_MAX?: string;
+  /** Webhook changes: window length in seconds (positive integer). */
+  WEBHOOK_WRITE_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** Messages posted by one webhook: maximum per window (positive integer). */
+  WEBHOOK_POST_RATE_LIMIT_MAX?: string;
+  /** Messages posted by one webhook: window length in seconds (positive integer). */
+  WEBHOOK_POST_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** Posts to a webhook address that leads nowhere: maximum per client IP and window (positive integer). */
+  WEBHOOK_UNKNOWN_RATE_LIMIT_MAX?: string;
+  /** Posts to an unknown webhook address: window length in seconds (positive integer). */
+  WEBHOOK_UNKNOWN_RATE_LIMIT_WINDOW_SECONDS?: string;
 }
 
-export type RateLimitPartitionKind = "ip" | "ip_and_email" | "email" | "user" | "global";
+export type RateLimitPartitionKind =
+  | "ip"
+  | "ip_and_email"
+  | "email"
+  | "user"
+  | "webhook"
+  | "global";
 
 export interface RateLimitPolicyDefinition {
   readonly maxEnvVar: keyof ConfigEnv;
@@ -697,6 +715,31 @@ export const RATE_LIMIT_POLICIES = {
     partition: "global",
     resetOnSuccess: false,
   },
+  webhookWrite: {
+    maxEnvVar: "WEBHOOK_WRITE_RATE_LIMIT_MAX",
+    windowEnvVar: "WEBHOOK_WRITE_RATE_LIMIT_WINDOW_SECONDS",
+    defaultMaxAttempts: 30,
+    defaultWindowSeconds: 900,
+    partition: "user",
+    resetOnSuccess: false,
+  },
+  webhookPost: {
+    maxEnvVar: "WEBHOOK_POST_RATE_LIMIT_MAX",
+    windowEnvVar: "WEBHOOK_POST_RATE_LIMIT_WINDOW_SECONDS",
+    defaultMaxAttempts: 60,
+    defaultWindowSeconds: 60,
+    partition: "webhook",
+    resetOnSuccess: false,
+  },
+  // Only posts to an address that leads nowhere count, so a tool with an old one can't stop the others.
+  webhookUnknown: {
+    maxEnvVar: "WEBHOOK_UNKNOWN_RATE_LIMIT_MAX",
+    windowEnvVar: "WEBHOOK_UNKNOWN_RATE_LIMIT_WINDOW_SECONDS",
+    defaultMaxAttempts: 60,
+    defaultWindowSeconds: 60,
+    partition: "ip",
+    resetOnSuccess: false,
+  },
 } as const satisfies Record<string, RateLimitPolicyDefinition>;
 
 export type RateLimitPolicyName = keyof typeof RATE_LIMIT_POLICIES;
@@ -754,6 +797,12 @@ export function resolveInviteUrl(env: ConfigEnv, rawToken: string): string | nul
 export function resolveResetUrl(env: ConfigEnv, rawToken: string): string | null {
   const origin = resolveAppOrigin(env);
   return origin === null ? null : buildOneTimeTokenLink(origin, RESET_PATH, rawToken);
+}
+
+/** Builds the address that a webhook's tool posts to, or null when APP_URL is unusable. */
+export function resolveWebhookAddress(env: ConfigEnv, rawToken: string): string | null {
+  const origin = resolveAppOrigin(env);
+  return origin === null ? null : `${origin}/api/hooks/${rawToken}`;
 }
 
 /**

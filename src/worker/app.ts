@@ -103,6 +103,13 @@ import {
   handleWhiteboardSave,
   handleWhiteboardsList,
 } from "./routes/whiteboards";
+import {
+  handleWebhookAddressReplace,
+  handleWebhookCreate,
+  handleWebhookDelete,
+  handleWebhookPost,
+  handleWebhooksList,
+} from "./routes/webhooks";
 import { handleSessionEnd, handleSessionsList } from "./routes/sessions";
 import { handleHealth, handleRealtime } from "./routes/system";
 import {
@@ -267,6 +274,13 @@ export const API_ROUTES = defineRoutes<Env, ExecutionContext, AuthContext>((r) =
   r.member("PATCH", "/api/notes/:noteId", handleNoteRename),
   r.member("DELETE", "/api/notes/:noteId", handleNoteDelete),
   r.member("POST", "/api/notes/:noteId/updates", handleNoteSave),
+
+  // Incoming webhooks
+  r.member("GET", "/api/channels/:channelId/webhooks", handleWebhooksList),
+  r.member("POST", "/api/channels/:channelId/webhooks", handleWebhookCreate),
+  r.member("POST", "/api/webhooks/:webhookId/address", handleWebhookAddressReplace),
+  r.member("DELETE", "/api/webhooks/:webhookId", handleWebhookDelete),
+  r.webhook("POST", "/api/hooks/:token", handleWebhookPost),
 
   // Attachments
   r.member("POST", "/api/attachments", handleAttachmentUpload),

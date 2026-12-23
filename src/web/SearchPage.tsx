@@ -20,12 +20,14 @@ import {
   type SearchTerm,
   updateSearchQueryFilter,
 } from "../shared/search";
+import { isWebhookAuthor } from "../shared/webhooks";
 import { ApiRequestError, fetchMembers, fetchSearch } from "./api";
 import { CloseIcon, PaperclipIcon, SearchIcon } from "./Icons";
 import { MarkdownExcerpt } from "./MarkdownBody";
 import { formatMessageTimestamp } from "./MessageItem";
 import { isTouchPrimary } from "./touch";
 import { UserAvatar } from "./UserAvatar";
+import { WebhookBadge } from "./WebhookBadge";
 import { useUserIdentity } from "./user-identity";
 import type { UserIdentityProjection } from "./user-identity-store";
 import {
@@ -618,12 +620,19 @@ export function SearchPage({
                       data-message-id={item.messageId}
                       data-conversation-id={item.conversation.id}
                     >
-                      <div className="mention-head" data-context-user-id={author.id}>
+                      <div
+                        className="mention-head"
+                        data-context-user-id={isWebhookAuthor(author.id) ? undefined : author.id}
+                      >
                         <UserAvatar avatar={author.avatar} className="mention-avatar" />
                         <div className="mention-head-copy">
                           <div className="mention-head-line">
                             <span className="mention-author">{author.displayName}</span>
-                            <span className="mention-handle">@{author.handle}</span>
+                            {isWebhookAuthor(author.id) ? (
+                              <WebhookBadge authorId={author.id} />
+                            ) : (
+                              <span className="mention-handle">@{author.handle}</span>
+                            )}
                             <span className="mention-in">in</span>
                             <a
                               className="mention-conversation-link"

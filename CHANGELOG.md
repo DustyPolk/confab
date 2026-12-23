@@ -9,6 +9,22 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- **Take and check a backup first. You can't go back by starting the older version.** The database
+  migrates from schema 35 to 36 (Migration 36: a table for webhooks). An earlier image refuses the
+  migrated data. A rollback restores the snapshot from before the upgrade, without anything written since.
+- **If you use a Caddyfile of your own, or a CDN**, keep paths under `/api/hooks/` out of its logs. They hold
+  the secrets of webhooks. The Caddyfile that comes with Confab masks them.
+
+### Added
+
+- **Incoming webhooks.** Any member of a Channel can make a secret address that lets a script or another
+  tool post there, under "Webhooks" in the Channel's "…" menu, or on the Members screen on a phone. What it
+  posts is labeled "Webhook", and any member can delete it. A webhook can't read anything or alert people
+  with `@`, and stops when the Member who made its address leaves the Channel. The address is shown once
+  and works like a password: anyone who has it can post.
+
 ## [0.6.0-beta.1] - 2026-12-23
 
 ### Upgrade notes

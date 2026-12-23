@@ -109,6 +109,19 @@ function rendered(yaml: string): Json {
   return config;
 }
 
+describe("Caddy's logs", () => {
+  it("leave out headers and mask the secret in a webhook's address", () => {
+    const filters = [...read("docker/Caddyfile").matchAll(/format filter \{[^}]*\{([^}]*)\}/g)];
+    expect(filters.map(([, fields = ""]) => fields.trim().split(/\n\s*/))).toEqual(
+      Array(2).fill([
+        "request>headers delete",
+        "request>uri regexp (?i)(/hooks/|hook_).+ $1***",
+        "resp_headers delete",
+      ]),
+    );
+  });
+});
+
 describe("what a restore accepts", () => {
   const checkRendered = (config: Json) => validateComposeConfig(config, { mode: "rendered" });
 

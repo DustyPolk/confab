@@ -60,6 +60,7 @@ interface ChannelPageProps {
   onRefreshConversations: () => Promise<ConversationSummary[] | null>;
   onRename: (channel: ChannelSummary) => void;
   onArchive: (channel: ChannelSummary) => void;
+  onWebhooks: (channel: ChannelSummary) => void;
   onConversationReadState?: (state: ConversationReadState) => void;
   onNotificationPreferenceChange?: (
     conversationId: string,
@@ -100,6 +101,7 @@ export function ChannelPage({
   onRefreshConversations,
   onRename,
   onArchive,
+  onWebhooks,
   onConversationReadState,
   onNotificationPreferenceChange,
   initialThreadRootId = null,
@@ -344,6 +346,7 @@ export function ChannelPage({
       archived === null && (!joinedChannel.isGeneral || session.membership.role === "admin");
     const settingsActions = {
       rename: () => onRename(joinedChannel),
+      webhooks: () => onWebhooks(joinedChannel),
       archive: () => onArchive(joinedChannel),
       restore: () => {
         setRestoreError(null);
@@ -427,32 +430,31 @@ export function ChannelPage({
                   <span>{hasTopic ? "Edit topic" : "Set topic"}</span>
                 </button>
               ) : null}
-              {joinedChannel.isGeneral ? null : (
-                <button
-                  type="button"
-                  className="button--icon channel-options-btn"
-                  inert={!serverReached}
-                  aria-label="Channel options"
-                  aria-haspopup="menu"
-                  title="Channel options"
-                  onClick={(event) => {
-                    const button = event.currentTarget;
-                    const { left, bottom } = button.getBoundingClientRect();
-                    optionsMenu.open({
-                      x: left,
-                      y: bottom,
-                      origin: "pointer",
-                      restoreFocusTo: button,
-                      items: channelSettingsItems({
-                        isArchived: archived !== null,
-                        actions: settingsActions,
-                      }),
-                    });
-                  }}
-                >
-                  <MoreIcon size={16} />
-                </button>
-              )}
+              <button
+                type="button"
+                className="button--icon channel-options-btn"
+                inert={!serverReached}
+                aria-label="Channel options"
+                aria-haspopup="menu"
+                title="Channel options"
+                onClick={(event) => {
+                  const button = event.currentTarget;
+                  const { left, bottom } = button.getBoundingClientRect();
+                  optionsMenu.open({
+                    x: left,
+                    y: bottom,
+                    origin: "pointer",
+                    restoreFocusTo: button,
+                    items: channelSettingsItems({
+                      isGeneral: joinedChannel.isGeneral,
+                      isArchived: archived !== null,
+                      actions: settingsActions,
+                    }),
+                  });
+                }}
+              >
+                <MoreIcon size={16} />
+              </button>
             </div>
           </div>
 
@@ -643,23 +645,22 @@ export function ChannelPage({
                             {hasTopic ? "Edit topic" : "Set topic"}
                           </button>
                         ) : null}
-                        {joinedChannel.isGeneral
-                          ? null
-                          : channelSettingsItems({
-                              isArchived: archived !== null,
-                              actions: settingsActions,
-                            }).map((item) =>
-                              item.kind === "action" ? (
-                                <button
-                                  key={item.id}
-                                  type="button"
-                                  className="button button--ghost"
-                                  onClick={item.onSelect}
-                                >
-                                  {item.label}
-                                </button>
-                              ) : null,
-                            )}
+                        {channelSettingsItems({
+                          isGeneral: joinedChannel.isGeneral,
+                          isArchived: archived !== null,
+                          actions: settingsActions,
+                        }).map((item) =>
+                          item.kind === "action" ? (
+                            <button
+                              key={item.id}
+                              type="button"
+                              className="button button--ghost"
+                              onClick={item.onSelect}
+                            >
+                              {item.label}
+                            </button>
+                          ) : null,
+                        )}
                         {leaveButton(true)}
                       </div>
                     </>

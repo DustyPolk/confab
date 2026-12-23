@@ -166,6 +166,12 @@ export const WRITE_ROUTES: Readonly<Record<string, WriteRoute>> = {
     json: { format: NOTE_FORMAT, update: typedText() },
   },
 
+  // Incoming webhooks
+  "POST /api/channels/:channelId/webhooks": { json: { name: "Backups" } },
+  "POST /api/webhooks/:webhookId/address": {},
+  "DELETE /api/webhooks/:webhookId": {},
+  "POST /api/hooks/:token": { json: { text: "Backup finished" } },
+
   // Attachments
   "POST /api/attachments": {
     file: {

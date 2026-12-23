@@ -42,7 +42,7 @@ function useChange({ onClose, onChanged, onSignedOut }: DialogProps, fallback: s
   return { busy, error, setError, run };
 }
 
-function Dialog({
+export function Dialog({
   title,
   testId,
   busy,
