@@ -340,6 +340,14 @@ export interface ConfigEnv extends MailEnv {
   WEBHOOK_UNKNOWN_RATE_LIMIT_MAX?: string;
   /** Posts to an unknown webhook address: window length in seconds (positive integer). */
   WEBHOOK_UNKNOWN_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** Making and stopping bots and giving them new keys: maximum per Member and window (positive integer). */
+  BOT_WRITE_RATE_LIMIT_MAX?: string;
+  /** Bot changes: window length in seconds (positive integer). */
+  BOT_WRITE_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** Messages and Replies posted by one bot: maximum per window (positive integer). */
+  BOT_POST_RATE_LIMIT_MAX?: string;
+  /** Messages posted by one bot: window length in seconds (positive integer). */
+  BOT_POST_RATE_LIMIT_WINDOW_SECONDS?: string;
 }
 
 export type RateLimitPartitionKind =
@@ -348,6 +356,7 @@ export type RateLimitPartitionKind =
   | "email"
   | "user"
   | "webhook"
+  | "bot"
   | "global";
 
 export interface RateLimitPolicyDefinition {
@@ -738,6 +747,22 @@ export const RATE_LIMIT_POLICIES = {
     defaultMaxAttempts: 60,
     defaultWindowSeconds: 60,
     partition: "ip",
+    resetOnSuccess: false,
+  },
+  botWrite: {
+    maxEnvVar: "BOT_WRITE_RATE_LIMIT_MAX",
+    windowEnvVar: "BOT_WRITE_RATE_LIMIT_WINDOW_SECONDS",
+    defaultMaxAttempts: 30,
+    defaultWindowSeconds: 900,
+    partition: "user",
+    resetOnSuccess: false,
+  },
+  botPost: {
+    maxEnvVar: "BOT_POST_RATE_LIMIT_MAX",
+    windowEnvVar: "BOT_POST_RATE_LIMIT_WINDOW_SECONDS",
+    defaultMaxAttempts: 60,
+    defaultWindowSeconds: 60,
+    partition: "bot",
     resetOnSuccess: false,
   },
 } as const satisfies Record<string, RateLimitPolicyDefinition>;

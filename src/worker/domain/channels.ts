@@ -9,6 +9,7 @@
  * treated the same here, and callers must run these functions inside a DO
  * transaction.
  */
+import { isBot } from "../../shared/bots";
 import { deriveAvatar } from "../../shared/avatar";
 import type {
   ChannelSummary,
@@ -470,13 +471,22 @@ export type AddChannelMemberResult =
   | { status: "member_required" }
   | { status: "general_fixed" }
   | { status: "member_not_found" }
-  | { status: "member_not_active" };
+  | { status: "member_not_active" }
+  | { status: "bot_maker_not_in_channel" };
+
+function isMakerInChannel(sql: DomainSqlStorage, channelId: string, botId: string): boolean {
+  const bot = sql
+    .exec<{ created_by: string }>("SELECT created_by FROM bots WHERE id = ?", botId)
+    .toArray()[0];
+  return bot !== undefined && isChannelMember(sql, channelId, bot.created_by);
+}
 
 /**
  * Adds an active Member to a Channel. Any Channel member may add any active
  * Member (including an Admin, who receives no special authority). Adding is
  * idempotent, `#general` membership changes are refused, and non-members of a
- * private Channel receive `not_found` rather than any membership detail.
+ * private Channel receive `not_found` rather than any membership detail. A bot is
+ * added only where its maker is, and may be added to and removed from `#general`.
  */
 export function addChannelMember(
   sql: DomainSqlStorage,
@@ -490,7 +500,8 @@ export function addChannelMember(
   if (channel === null) {
     return { status: "not_found" };
   }
-  if (channel.isGeneral) {
+  // Everyone is in #general for good, except bots.
+  if (channel.isGeneral && !isBot(input.targetUserId)) {
     return { status: "general_fixed" };
   }
   if (!isChannelMember(sql, input.channelId, input.actingUserId)) {
@@ -511,6 +522,9 @@ export function addChannelMember(
   }
   if (target.status !== "active") {
     return { status: "member_not_active" };
+  }
+  if (isBot(input.targetUserId) && !isMakerInChannel(sql, input.channelId, input.targetUserId)) {
+    return { status: "bot_maker_not_in_channel" };
   }
 
   const alreadyMember = isChannelMember(sql, input.channelId, input.targetUserId);
@@ -562,7 +576,8 @@ export function removeChannelMember(
   if (channel === null) {
     return { status: "not_found" };
   }
-  if (channel.isGeneral) {
+  // Everyone is in #general for good, except bots.
+  if (channel.isGeneral && !isBot(input.targetUserId)) {
     return { status: "general_fixed" };
   }
   if (!isChannelMember(sql, input.channelId, input.actingUserId)) {

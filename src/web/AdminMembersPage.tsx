@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { isPerson } from "../shared/bots";
 import type {
   AuthSessionResponse,
   EmailDelivery,
@@ -28,6 +29,7 @@ import { isLastActiveAdmin, memberAdminCapabilities } from "./member-capabilitie
 import { describeEmailFailure } from "./email-delivery";
 import { DeactivateMemberDialog } from "./DeactivateMemberDialog";
 import { UserAvatar } from "./UserAvatar";
+import { AdminBotsSection } from "./AdminBotsSection";
 import { MemberPicker } from "./MemberPicker";
 import { ADMIN_INVITES_PATH, handleSpaLinkClick } from "./router";
 import { useLiveResource } from "./use-live-resource";
@@ -445,6 +447,7 @@ export function AdminMembersPage({
     }
     const resolved = resolveUser(member);
     return buildMemberMenu({
+      memberId: member.id,
       isSelf: member.id === session.user.id,
       canMessage: appActions !== null && member.status === "active",
       admin: {
@@ -507,6 +510,7 @@ export function AdminMembersPage({
             selected={selectedMember}
             onSelect={setSelectedMember}
             disabled={generatingReset}
+            offers={isPerson}
             onUnauthorized={onSignedOut}
           />
           <div className="form-actions">
@@ -710,6 +714,11 @@ export function AdminMembersPage({
           </ul>
         )}
       </section>
+
+      <AdminBotsSection
+        deactivatedCount={(members ?? []).filter((member) => member.status === "deactivated").length}
+        onSignedOut={onSignedOut}
+      />
 
       <section className="admin-section" aria-labelledby="pending-invites-heading">
         <h3 id="pending-invites-heading">Pending invitations</h3>

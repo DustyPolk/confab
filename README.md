@@ -40,6 +40,8 @@ A one-minute walkthrough. Select the preview for the full-quality video, or reco
   there: `curl -d '{"text":"Backup finished"}' <address>`. See "Webhooks" in the Channel's "…" menu.
   GitHub's webhooks, and tools that can post to Slack, such as Grafana, Alertmanager, and Uptime Kuma, take
   the address as it is.
+- **Bots:** any Member can make a bot in their profile, add it to a Channel, and let a script post, reply, and
+  react there with the bot's key. A bot is in a Channel only while its maker is. Bots can't read Messages yet.
 - **Notes:** each Channel has a Notes tab with shared pages of headings, lists, to-dos, quotes, and
   code. Members can write in the same paragraph at the same time.
 - **Whiteboards:** each Channel has a Whiteboards tab with shared drawings in the
@@ -390,6 +392,8 @@ the logs name the setting, because sending nothing silently would be worse.
 | `WEBHOOK_WRITE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `30` / `900` | Webhooks added, deleted, or given a new address, per Member. |
 | `WEBHOOK_POST_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `60` | Messages that one webhook posts. |
 | `WEBHOOK_UNKNOWN_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `60` | Posts to webhook addresses that lead nowhere, per client IP. |
+| `BOT_WRITE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `30` / `900` | Bots made, stopped, or given a new key, per Member. |
+| `BOT_POST_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `60` | Messages that one bot posts. |
 | `CHANNEL_MEMBERSHIP_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `60` | Channel joins, leaves, and adding or removing a member, together, per Member. |
 | `READ_MARK_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `1200` / `60` | Conversation and Thread read marks per Member, across their devices. The app marks as read by itself, so keep this high. |
 | `NOTIFICATION_PREFERENCE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `60` | Conversation Notification preference changes per Member. |

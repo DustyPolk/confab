@@ -14,7 +14,7 @@ import { messageJumpPath } from "./message-links";
 import { handleSpaLinkClick } from "./router";
 import { useUserIdentity } from "./user-identity";
 import { UserAvatar } from "./UserAvatar";
-import { WebhookBadge } from "./WebhookBadge";
+import { AuthorBadge } from "./AuthorBadge";
 
 export interface ConversationPinsPanelProps {
   /** Base Conversation SPA path (`/` for `#general`, `/channels/:slug`, or `/dm/:id`). */
@@ -179,7 +179,7 @@ export function ConversationPinsPanel({
                       <UserAvatar avatar={author.avatar} size="sm" />
                       <div className="pin-card-author">
                         <span className="pin-card-author-name">{author.displayName}</span>
-                        <WebhookBadge authorId={author.id} />
+                        <AuthorBadge authorId={author.id} />
                         <time className="pin-card-time" dateTime={pin.message.createdAt}>
                           {formatMessageTimestamp(pin.message.createdAt)}
                         </time>

@@ -13,6 +13,7 @@ import { UserAvatar } from "./UserAvatar";
 import { applyReadStateToMentionItems } from "./mention-list-state";
 import { useRealtime } from "./realtime";
 import { useUserIdentity } from "./user-identity";
+import { AuthorBadge } from "./AuthorBadge";
 import type { UserIdentityProjection } from "./user-identity-store";
 import {
   HOME_PATH,
@@ -428,6 +429,7 @@ export function MentionsPage({
                         <div className="mention-head-line">
                           <span className="mention-author">{author.displayName}</span>
                           <span className="mention-handle">@{author.handle}</span>
+                          <AuthorBadge authorId={author.id} />
                           <span className="mention-in">in</span>
                           <a
                             className="mention-conversation-link"

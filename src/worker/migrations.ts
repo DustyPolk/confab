@@ -2006,6 +2006,114 @@ export const MIGRATIONS: readonly Migration[] = [
       `CREATE INDEX webhooks_conversation_idx ON webhooks(conversation_id)`,
     ],
   },
+  {
+    version: 37,
+    name: "bots",
+    statements: [
+      // `id` is also a row in `users` and in `memberships`, so that access checks, Mentions, and
+      // Threads work for a bot. The triggers below hold what must never happen, whichever code
+      // writes (ADR-0016). A bot is stopped when its Membership is deactivated.
+      `CREATE TABLE bots (
+        id TEXT PRIMARY KEY REFERENCES users(id),
+        created_by TEXT NOT NULL REFERENCES users(id),
+        token_hash TEXT UNIQUE CHECK (length(token_hash) = 64),
+        created_at TEXT NOT NULL
+      ) WITHOUT ROWID`,
+      `CREATE INDEX bots_created_by_idx ON bots(created_by)`,
+
+      // A bot is in a Channel only while its maker is.
+      `CREATE TRIGGER channel_members_bot_needs_maker
+      BEFORE INSERT ON channel_members
+      WHEN EXISTS (
+        SELECT 1 FROM bots b
+         WHERE b.id = NEW.user_id
+           AND NOT EXISTS (
+             SELECT 1 FROM channel_members m
+              WHERE m.conversation_id = NEW.conversation_id AND m.user_id = b.created_by
+           )
+      )
+      BEGIN
+        SELECT RAISE(ABORT, 'a bot can only join a Channel its maker is in');
+      END`,
+      `CREATE TRIGGER channel_members_bots_leave_with_maker
+      AFTER DELETE ON channel_members
+      BEGIN
+        DELETE FROM channel_members
+         WHERE conversation_id = OLD.conversation_id
+           AND user_id IN (SELECT id FROM bots WHERE created_by = OLD.user_id);
+      END`,
+      `DROP TRIGGER channel_members_general_no_delete`,
+      `CREATE TRIGGER channel_members_general_no_delete
+      BEFORE DELETE ON channel_members
+      WHEN (SELECT is_general FROM channels WHERE conversation_id = OLD.conversation_id) = 1
+        AND NOT EXISTS (SELECT 1 FROM bots WHERE id = OLD.user_id)
+      BEGIN
+        SELECT RAISE(ABORT, '#general membership cannot be removed');
+      END`,
+
+      // A maker's bots stop with them, and a stopped bot is nowhere and never starts again.
+      `CREATE TRIGGER memberships_bots_stop_with_maker
+      AFTER UPDATE OF status ON memberships
+      WHEN NEW.status = 'deactivated' AND OLD.status = 'active'
+      BEGIN
+        UPDATE memberships SET status = 'deactivated', updated_at = NEW.updated_at
+         WHERE status = 'active' AND user_id IN (SELECT id FROM bots WHERE created_by = NEW.user_id);
+      END`,
+      `CREATE TRIGGER memberships_bot_stopped
+      AFTER UPDATE OF status ON memberships
+      WHEN NEW.status = 'deactivated' AND EXISTS (SELECT 1 FROM bots WHERE id = NEW.user_id)
+      BEGIN
+        UPDATE bots SET token_hash = NULL WHERE id = NEW.user_id;
+        DELETE FROM channel_members WHERE user_id = NEW.user_id;
+      END`,
+      `CREATE TRIGGER memberships_bot_fixed
+      BEFORE UPDATE ON memberships
+      WHEN (NEW.role != 'member' OR (OLD.status = 'deactivated' AND NEW.status = 'active'))
+        AND EXISTS (SELECT 1 FROM bots WHERE id = NEW.user_id)
+      BEGIN
+        SELECT RAISE(ABORT, 'a bot cannot be an Admin or start again');
+      END`,
+
+      // Whoever had the old password may have a key.
+      `CREATE TRIGGER users_password_ends_bot_keys
+      AFTER UPDATE OF password_hash ON users
+      BEGIN
+        UPDATE bots SET token_hash = NULL WHERE created_by = NEW.id;
+      END`,
+
+      // What is only for people.
+      `CREATE TRIGGER sessions_not_for_bots
+      BEFORE INSERT ON sessions
+      WHEN EXISTS (SELECT 1 FROM bots WHERE id = NEW.user_id)
+      BEGIN
+        SELECT RAISE(ABORT, 'a bot cannot sign in');
+      END`,
+      `CREATE TRIGGER password_resets_not_for_bots
+      BEFORE INSERT ON password_resets
+      WHEN EXISTS (SELECT 1 FROM bots WHERE id = NEW.user_id)
+      BEGIN
+        SELECT RAISE(ABORT, 'a bot has no password');
+      END`,
+      `CREATE TRIGGER bots_not_made_by_bots
+      BEFORE INSERT ON bots
+      WHEN EXISTS (SELECT 1 FROM bots WHERE id = NEW.created_by)
+      BEGIN
+        SELECT RAISE(ABORT, 'a bot cannot make bots');
+      END`,
+      `CREATE TRIGGER dm_conversations_not_for_bots
+      BEFORE INSERT ON dm_conversations
+      WHEN EXISTS (SELECT 1 FROM bots WHERE id IN (NEW.user_low_id, NEW.user_high_id))
+      BEGIN
+        SELECT RAISE(ABORT, 'a bot cannot be in a DM');
+      END`,
+      `CREATE TRIGGER group_dm_participants_not_for_bots
+      BEFORE INSERT ON group_dm_participants
+      WHEN EXISTS (SELECT 1 FROM bots WHERE id = NEW.user_id)
+      BEGIN
+        SELECT RAISE(ABORT, 'a bot cannot be in a DM');
+      END`,
+    ],
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

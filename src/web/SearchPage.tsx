@@ -27,7 +27,7 @@ import { MarkdownExcerpt } from "./MarkdownBody";
 import { formatMessageTimestamp } from "./MessageItem";
 import { isTouchPrimary } from "./touch";
 import { UserAvatar } from "./UserAvatar";
-import { WebhookBadge } from "./WebhookBadge";
+import { AuthorBadge } from "./AuthorBadge";
 import { useUserIdentity } from "./user-identity";
 import type { UserIdentityProjection } from "./user-identity-store";
 import {
@@ -628,11 +628,10 @@ export function SearchPage({
                         <div className="mention-head-copy">
                           <div className="mention-head-line">
                             <span className="mention-author">{author.displayName}</span>
-                            {isWebhookAuthor(author.id) ? (
-                              <WebhookBadge authorId={author.id} />
-                            ) : (
+                            {isWebhookAuthor(author.id) ? null : (
                               <span className="mention-handle">@{author.handle}</span>
                             )}
+                            <AuthorBadge authorId={author.id} />
                             <span className="mention-in">in</span>
                             <a
                               className="mention-conversation-link"

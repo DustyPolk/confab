@@ -2357,6 +2357,43 @@ says why its secret is in the address. Migration 36 adds the table `webhooks`.
 - `test/unit/webhook-formats.test.ts`, `test/integration/webhooks.test.ts`, and
   `test/browser/webhooks.spec.ts` cover them.
 
+## Bots
+
+A bot is a program outside Confab that takes part in Channels under its own name.
+[ADR-0016](adr/0016-bots-and-their-keys.md) says how it is tied to its maker. Migration 37 adds the table
+`bots`.
+
+| Method and path | Access | Behavior |
+| --- | --- | --- |
+| `GET /api/bots` | Member | Returns `{ bots }`, the Member's own, oldest first, without keys. Stopped bots are left out. |
+| `POST /api/bots` | Member | Body `{ displayName, handle, password, code? }`. Returns `201 { bot, key }`. At most 10 for each Member (`422 bot_limit_reached`). |
+| `POST /api/bots/:botId/key` | Its maker | Body `{ password, code? }`. Ends the old key and returns `{ bot, key }`. |
+| `DELETE /api/bots/:botId` | Its maker | Stops the bot for good. Its Messages stay, and its Handle stays used. |
+| `GET /api/admin/bots` | Admin | Returns `{ bots }`, everyone's. It doesn't say which Channels they are in. |
+| `DELETE /api/admin/bots/:botId` | Admin | Stops anyone's bot. |
+| `GET /api/bot/channels` | A bot's key | Returns `{ channels }`, each `{ id, name }`, without archived ones. |
+| `POST /api/bot/channels/:channelId/messages` | A bot's key | Body `{ text, id? }`. Posts and returns `201 { message }`. |
+| `POST /api/bot/messages/:messageId/replies` | A bot's key | Body `{ text, id? }`. Replies in the Thread of that Message. The ID of a Reply leads to the Thread it is in. |
+| `POST /api/bot/messages/:messageId/reactions` | A bot's key | Body `{ emoji }`. |
+| `DELETE /api/bot/messages/:messageId/reactions/:emoji` | A bot's key | Takes the bot's own reaction back. |
+
+- A bot is `{ "id", "handle", "displayName", "avatar", "createdBy", "createdAt", "needsKey" }`. `needsKey` is
+  true after its maker's password changed.
+- The key goes in `Authorization: Bearer bot_…`. One that is missing, wrong, or ended answers
+  `401 bot_key_invalid`. No other route takes a key, and these take no session.
+- `code` is needed when the maker has two-factor sign-in on. It is a code from the app or a recovery code.
+- `message` is `{ "id", "channelId", "threadId", "createdAt" }`. `threadId` is null outside a Thread.
+- `id` is the program's own name for a Message, so that it can safely send again. The same `id` and text
+  answers `200` with the first Message and posts nothing. The same `id` with another text, or after the
+  Message was deleted, answers `409 client_message_id_conflict`.
+- The text is Markdown, up to 10,000 characters. `@` with a Handle mentions people in the Channel. `@channel`
+  and `@here` alert nobody.
+- Limit: 60 Messages a minute for each bot (`429` with `Retry-After`).
+- Members add and remove a bot with the routes for people, also in `#general`. When its maker isn't in the
+  Channel, adding answers `409 bot_maker_not_in_channel`.
+- Any member of the Channel can delete a bot's Messages, and nobody can edit them.
+- `test/unit/bots-migration.test.ts`, `test/integration/bots.test.ts`, and `test/browser/bots.spec.ts` cover them.
+
 ## Channel topics and Conversation Pins (v0.2)
 
 - **Channel topics (`PATCH /api/channels/:channelId/topic`):**

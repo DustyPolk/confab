@@ -3,6 +3,7 @@
  * database. Callers must run these inside a DO transaction so session updates,
  * credential checks, and identity reads are consistent.
  */
+import { isBot } from "../../shared/bots";
 import type { ChannelSummary, MembershipStatus, Role } from "../../shared/api";
 import {
   isSessionActive,
@@ -545,7 +546,7 @@ export function beginSignIn(
     )
     .toArray();
   const row = rows[0];
-  if (row === undefined) {
+  if (row === undefined || isBot(row.user_id)) {
     return { allowed: true, retryAfterSeconds: 0, candidate: null };
   }
   return {

@@ -134,7 +134,7 @@ test("a Member turns two-factor sign-in on, signs in with codes, and turns it of
       await page.keyboard.press("Enter");
       await expect(page.locator(".shell")).toBeVisible();
       await expect(other.getByTestId("two-factor-notices")).toContainText(
-        "Someone signed in to your account with a recovery code",
+        "A recovery code was used for your account",
       );
     });
 

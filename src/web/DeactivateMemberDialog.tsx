@@ -72,6 +72,7 @@ export function DeactivateMemberDialog({
               They are removed from every private Channel. Reactivating them does not bring them
               back: a member of each private Channel must add them again.
             </p>
+            <p>Their bots stop for good.</p>
             <p>A private Channel with no other members can never be opened again.</p>
             <p>Public Channels and direct message history are kept.</p>
           </div>

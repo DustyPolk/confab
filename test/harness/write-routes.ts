@@ -172,6 +172,18 @@ export const WRITE_ROUTES: Readonly<Record<string, WriteRoute>> = {
   "DELETE /api/webhooks/:webhookId": {},
   "POST /api/hooks/:token": { json: { text: "Backup finished" } },
 
+  // Bots
+  "POST /api/bots": {
+    json: { displayName: "Helper", handle: "limits-helper", password: "not-the-password" },
+  },
+  "POST /api/bots/:botId/key": { json: { password } },
+  "DELETE /api/bots/:botId": {},
+  "DELETE /api/admin/bots/:botId": {},
+  "POST /api/bot/channels/:channelId/messages": { json: { text: "Backup finished" } },
+  "POST /api/bot/messages/:messageId/replies": { json: { text: "Details" } },
+  "POST /api/bot/messages/:messageId/reactions": { json: { emoji: "👍" } },
+  "DELETE /api/bot/messages/:messageId/reactions/:emoji": {},
+
   // Attachments
   "POST /api/attachments": {
     file: {

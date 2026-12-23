@@ -22,6 +22,7 @@ import {
 } from "../shared/mentions";
 import { useOpenedConversations } from "./opened-conversations-context";
 import { useUserIdentity } from "./user-identity";
+import { AuthorBadge } from "./AuthorBadge";
 
 /** Where the composer's eligible Mention recipients come from. */
 export type MentionCandidatesKind = "channel" | "dm" | "new_dm" | "none";
@@ -399,7 +400,9 @@ export function MentionSuggestions({
               <>
                 <UserAvatar avatar={option.member.avatar} className="mention-option-avatar" />
                 <span className="mention-option-copy">
-                  <span className="mention-option-name">{option.member.displayName}</span>
+                  <span className="mention-option-name">
+                    {option.member.displayName} <AuthorBadge authorId={option.id} />
+                  </span>
                   <span className="mention-option-handle">@{option.handle}</span>
                 </span>
               </>

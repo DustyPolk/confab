@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import type { ApiErrorBody, AuthSessionResponse } from "../../src/shared/api";
+import type { BotKeyResponse } from "../../src/shared/bots";
 import { RATE_LIMIT_POLICIES } from "../../src/worker/config";
 import {
   completeFirstRunSetup,
@@ -54,6 +55,8 @@ describe("every route that changes something or searches has a rate limit", () =
   let app: RunningApp;
   let admin: HttpClient;
   let bob: HttpClient;
+  /** For the routes of bots' programs, which count for the bot whose key it is. */
+  let botHeaders: Record<string, string>;
 
   beforeAll(async () => {
     app = await startApp({
@@ -79,6 +82,12 @@ describe("every route that changes something or searches has a rate limit", () =
         password,
       })
     ).client;
+    // Bob's bot, so that the Admin's budgets stay unused.
+    const made = await bob.post("/api/bots", {
+      json: { displayName: "Limits", handle: "limits-bot", password },
+    });
+    expect(made.status, made.bodyText).toBe(201);
+    botHeaders = { authorization: `Bearer ${made.json<BotKeyResponse>().key}` };
   }, 60_000);
 
   afterAll(async () => {
@@ -86,7 +95,8 @@ describe("every route that changes something or searches has a rate limit", () =
   });
 
   it.each(limited.filter(({ route }) => route !== "POST /api/setup"))("$route", async ({ route, spec }) => {
-    await expectLimited(admin, route, spec);
+    const forBot = route.includes(" /api/bot/");
+    await expectLimited(admin, route, forBot ? { ...spec, headers: botHeaders } : spec);
   });
 
   it("POST /api/setup, which closes once setup is done", async () => {

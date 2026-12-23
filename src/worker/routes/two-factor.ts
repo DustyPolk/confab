@@ -39,7 +39,7 @@ export function wrongCodeResponse(status: 401 | 403): Response {
   return errorResponse(status, "two_factor_wrong_code", message, undefined, { code: message });
 }
 
-function wrongPasswordResponse(): Response {
+export function wrongPasswordResponse(): Response {
   const message = "Password is incorrect.";
   return errorResponse(403, "invalid_current_password", message, undefined, { password: message });
 }
@@ -68,6 +68,43 @@ const sessionOf = ({ auth }: Pick<ApiAuthContext, "auth">) => ({
   userId: auth.identity.user.id,
   sessionId: auth.sessionId,
 });
+
+/** Counts one password guess, and checks the password and the code as far as the Worker can. */
+export async function proveIdentity(
+  { auth, workspace }: ApiAuthContext,
+  { password, code }: { password: string; code: SecondStepCode | null },
+): Promise<
+  | {
+      ok: true;
+      verified: {
+        userId: string;
+        sessionId: string;
+        expectedPasswordHash: string;
+        proof: SecondStepProof | null;
+      };
+    }
+  | { ok: false; response: Response }
+> {
+  const session = sessionOf({ auth });
+  const begun = await workspace.beginTwoFactorChange(session);
+  if (begun.status === "unauthenticated") {
+    return { ok: false, response: unauthenticatedResponse() };
+  }
+  if (begun.status === "rate_limited") {
+    return { ok: false, response: tooManyPasswordsResponse(begun.retryAfterSeconds) };
+  }
+  if (!(await verifyPassword(password, begun.passwordHash))) {
+    return { ok: false, response: wrongPasswordResponse() };
+  }
+  return {
+    ok: true,
+    verified: {
+      ...session,
+      expectedPasswordHash: begun.passwordHash,
+      proof: await proveSecondStep(code, begun.secret),
+    },
+  };
+}
 
 /** GET /api/auth/me/two-factor — whether it is on, and what this device should show. */
 export async function handleTwoFactorGet({ auth, workspace }: ApiAuthContext): Promise<Response> {
@@ -174,12 +211,8 @@ export async function handleTwoFactorConfirm({
 }
 
 /** POST /api/auth/me/two-factor/off — turns it off, with the password and either kind of code. */
-export async function handleTwoFactorOff({
-  request,
-  auth,
-  workspace,
-}: ApiAuthContext): Promise<Response> {
-  const body = await readJsonObject(request);
+export async function handleTwoFactorOff(context: ApiAuthContext): Promise<Response> {
+  const body = await readJsonObject(context.request);
   if (!body.ok) {
     return body.response;
   }
@@ -191,22 +224,11 @@ export async function handleTwoFactorOff({
       ...(code.ok ? {} : code.fields),
     });
   }
-  const session = sessionOf({ auth });
-  const begun = await workspace.beginTwoFactorChange(session);
-  if (begun.status === "unauthenticated") {
-    return unauthenticatedResponse();
+  const identity = await proveIdentity(context, { password: password.password, code: code.code });
+  if (!identity.ok) {
+    return identity.response;
   }
-  if (begun.status === "rate_limited") {
-    return tooManyPasswordsResponse(begun.retryAfterSeconds);
-  }
-  if (!(await verifyPassword(password.password, begun.passwordHash))) {
-    return wrongPasswordResponse();
-  }
-  const result = await workspace.turnOffTwoFactor({
-    ...session,
-    expectedPasswordHash: begun.passwordHash,
-    proof: await proveSecondStep(code.code, begun.secret),
-  });
+  const result = await context.workspace.turnOffTwoFactor(identity.verified);
   switch (result.status) {
     case "turned_off":
       return jsonResponse({ turnedOff: true } satisfies TurnOffTwoFactorResponse);

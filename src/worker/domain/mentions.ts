@@ -39,6 +39,7 @@
  *   never authored a Message in that Thread.
  */
 import { deriveAvatar } from "../../shared/avatar";
+import { isBot } from "../../shared/bots";
 import type { ChannelMention, MessageMention } from "../../shared/api";
 import { extractMentions, requestedChannelMention } from "../../shared/mentions";
 import { mentionParticipantReadSequence } from "../../shared/read-state";
@@ -160,7 +161,7 @@ function insertMentionRows(
 
 /**
  * The Members that a Channel-wide Mention alerts: everyone with access to the
- * Channel now except the author, and for `here` only those who are online.
+ * Channel now except the author and the bots, and for `here` only those who are online.
  */
 function resolveChannelMention(
   sql: DomainSqlStorage,
@@ -176,7 +177,7 @@ function resolveChannelMention(
     return [];
   }
   const members = [...readConversationMembers(sql, conversationId).withAccess].filter(
-    (userId) => userId !== authorId,
+    (userId) => userId !== authorId && !isBot(userId),
   );
   if (requested === "channel") {
     return members;

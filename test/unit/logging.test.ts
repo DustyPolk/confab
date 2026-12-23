@@ -127,6 +127,19 @@ describe("application logging", () => {
       ]);
     });
 
+    it("logs nothing of a bot's key, which travels in Authorization", async () => {
+      const events: AppLogEvent[] = [];
+      await withRequestLogging(
+        new Request("https://chat.example.com/api/bot/channels", {
+          headers: { authorization: "Bearer bot_SECRET" },
+        }),
+        async () => new Response("ok"),
+        { timestamp: () => FIXED_TIME, write: (event) => events.push(event) },
+      );
+      expect(events).toHaveLength(1);
+      expect(JSON.stringify(events)).not.toContain("SECRET");
+    });
+
     it("turns an unhandled error into a safe 500 response and logs only allowlisted error metadata", async () => {
       const events: AppLogEvent[] = [];
 

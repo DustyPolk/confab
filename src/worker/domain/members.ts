@@ -9,6 +9,7 @@
  * transaction. Callers must run these inside a DO transaction.
  */
 import { deriveAvatar } from "../../shared/avatar";
+import { isBot } from "../../shared/bots";
 import type {
   MemberDirectoryEntry,
   MemberSummary,
@@ -187,7 +188,11 @@ export function listAdminMembers(
     return { status: "forbidden" };
   }
   const rows = sql
-    .exec<MemberSummaryRow>(`${MEMBER_SUMMARY_SELECT} ORDER BY m.created_at ASC, u.rowid ASC`)
+    .exec<MemberSummaryRow>(
+      `${MEMBER_SUMMARY_SELECT}
+        WHERE u.id NOT IN (SELECT id FROM bots)
+        ORDER BY m.created_at ASC, u.rowid ASC`,
+    )
     .toArray();
   return { status: "ok", members: rows.map((row) => toMemberSummary(row, nowMs)) };
 }
@@ -262,7 +267,7 @@ export type UpdateMemberResult =
   | { status: "last_admin" }
   | { status: "rate_limited"; retryAfterSeconds: number };
 
-function joinedChannelIds(sql: DomainSqlStorage, userId: string): string[] {
+export function joinedChannelIds(sql: DomainSqlStorage, userId: string): string[] {
   return listJoinedChannels(sql, userId).map((channel) => channel.id);
 }
 
@@ -314,7 +319,7 @@ export function updateMember(
       input.targetUserId,
     )
     .toArray()[0];
-  if (membership === undefined) {
+  if (membership === undefined || isBot(input.targetUserId)) {
     return { status: "not_found" };
   }
   const currentRole: Role = membership.role === "admin" ? "admin" : "member";

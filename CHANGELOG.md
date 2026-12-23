@@ -12,7 +12,7 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 ### Upgrade notes
 
 - **Take and check a backup first. You can't go back by starting the older version.** The database
-  migrates from schema 35 to 36 (Migration 36: a table for webhooks). An earlier image refuses the
+  migrates from schema 35 to 37 (Migration 36: a table for webhooks; Migration 37: a table for bots). An earlier image refuses the
   migrated data. A rollback restores the snapshot from before the upgrade, without anything written since.
 - **If you use a Caddyfile of your own, or a CDN**, keep paths under `/api/hooks/` out of its logs. They hold
   the secrets of webhooks. The Caddyfile that comes with Confab masks them.
@@ -28,6 +28,11 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   webhook settings to see pushes, pull requests, reviews, issues, comments, releases, and failed Actions
   runs. Tools that can post to Slack, such as Grafana, Alertmanager, and Uptime Kuma, take the address in
   place of Slack's. Colors, buttons, and images are left out.
+- **Bots that post.** Any Member can make a bot in their profile, under "Bots", and give its key to a script.
+  Add it to a Channel like a person, `#general` included, and the script can post, reply in Threads, and
+  react there. Everything it writes is labeled "Bot", and any member can delete it. A bot is in a Channel
+  only while its maker is, stops when its maker is deactivated, and needs a new key when its maker's
+  password changes. Admins see every bot and can stop it. Bots can't read Messages yet.
 
 ## [0.6.0-beta.1] - 2026-12-23
 

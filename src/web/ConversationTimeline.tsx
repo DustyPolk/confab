@@ -25,6 +25,7 @@ import { useContextMenuTargets } from "./context-menu/use-context-menu-targets";
 import { LoadingNote, useConnection } from "./connection";
 import type { ConversationSyncTarget } from "./conversation-sync";
 import { useMentionCandidates } from "./MentionAutocomplete";
+import { isBot } from "../shared/bots";
 import { groupTimelineEntries } from "./message-grouping";
 import { messageJumpPath } from "./message-links";
 import { MessageItem } from "./MessageItem";
@@ -236,7 +237,8 @@ export function ConversationTimeline({
             otherMemberIds:
               channelMembers
                 ?.map((member) => member.id)
-                .filter((userId) => userId !== session.user.id) ?? null,
+                // `@channel` alerts people, not bots.
+                .filter((userId) => userId !== session.user.id && !isBot(userId)) ?? null,
           }
         : null,
     [mentionsChannel, channelMembers, session.user.id],

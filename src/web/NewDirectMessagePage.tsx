@@ -7,6 +7,7 @@ import type {
 } from "../shared/api";
 import { directMessageName, MAX_DM_RECIPIENTS } from "../shared/dm";
 import { fetchMembers } from "./api";
+import { isPerson } from "../shared/bots";
 import { ConversationTimeline } from "./ConversationTimeline";
 import { CloseIcon } from "./Icons";
 import { MemberPicker } from "./MemberPicker";
@@ -61,7 +62,9 @@ export function NewDirectMessagePage({
     const controller = new AbortController();
     void fetchMembers(controller.signal)
       .then((result) => {
-        const match = result.members.find((member) => member.id === preselectedUserId);
+        const match = result.members.find(
+          (member) => member.id === preselectedUserId && isPerson(member.id),
+        );
         if (controller.signal.aborted) {
           return;
         }
@@ -155,6 +158,7 @@ export function NewDirectMessagePage({
                 setSelected((current) => [...current, member]);
               }
             }}
+            offers={isPerson}
             onUnauthorized={onSignedOut}
           />
         ) : (

@@ -10,6 +10,7 @@
  * - A Task can be assigned only to a current Channel member. An assignee who
  *   leaves later stays on the Task until someone changes it.
  */
+import { isBot } from "../../shared/bots";
 import {
   MAX_PROJECTS_PER_CHANNEL,
   MAX_TASKS_PER_PROJECT,
@@ -445,6 +446,11 @@ export type TaskWriteResult =
   | RateLimited
   | Archived;
 
+/** A current member of the Channel who is a person. */
+function canBeAssigned(sql: DomainSqlStorage, conversationId: string, userId: string): boolean {
+  return !isBot(userId) && isChannelMember(sql, conversationId, userId);
+}
+
 export function createTask(
   sql: DomainSqlStorage,
   input: CreateTaskDomainInput,
@@ -462,7 +468,7 @@ export function createTask(
   }
   const { fields } = input;
   const assigneeId = fields.assigneeId ?? null;
-  if (assigneeId !== null && !isChannelMember(sql, project.conversationId, assigneeId)) {
+  if (assigneeId !== null && !canBeAssigned(sql, project.conversationId, assigneeId)) {
     return { status: "assignee_not_member" };
   }
   const status = fields.status ?? "todo";
@@ -577,7 +583,7 @@ export function updateTask(
   if (
     assigneeId !== null &&
     assigneeId !== currentAssigneeId &&
-    !isChannelMember(sql, project.conversationId, assigneeId)
+    !canBeAssigned(sql, project.conversationId, assigneeId)
   ) {
     return { status: "assignee_not_member" };
   }
