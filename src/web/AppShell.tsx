@@ -75,7 +75,12 @@ import {
   NewDirectMessagePage,
   SearchPage,
 } from "./later-screens";
-import { LaterListProvider, LaterNoticeRegion, useLaterListSource } from "./later-list";
+import {
+  LaterDueBadge,
+  LaterListProvider,
+  LaterNoticeRegion,
+  useLaterListSource,
+} from "./later-list";
 import { LeaveChannelConfirm } from "./LeaveChannelConfirm";
 import { DraftMark } from "./DraftMark";
 import type { Drafts } from "./drafts";
@@ -377,10 +382,18 @@ export function AppShell({
     sidebarStore.getSnapshot,
   );
 
-  const { list: laterList, notice: laterNotice } = useLaterListSource(
+  // Asked only when a Reminder is set. The stores it reads are made further down.
+  const notifiesRef = useRef<() => boolean>(() => false);
+  const {
+    list: laterList,
+    notice: laterNotice,
+    closeNotice: closeLaterNotice,
+    dialog: reminderDialog,
+  } = useLaterListSource(
     opened,
     conversationsRefreshedAt === null ? null : conversations,
     onSignedOut,
+    () => notifiesRef.current(),
   );
 
   const refreshConversations = useCallback(
@@ -774,6 +787,10 @@ export function AppShell({
     [sidebarStore, alertAdapter, pushStore],
   );
 
+  notifiesRef.current = () =>
+    pushStore.getSnapshot().status === "on" ||
+    (alertController.getSettings().desktopEnabled && alertController.getPermission() === "granted");
+
   // Connect sidebarStore before subscribing alertController so `conversation.updated`
   // and `notification-preference.updated` are folded synchronously into
   // `sidebarStore.getSnapshot().conversations` before `alertController` evaluates
@@ -1068,7 +1085,8 @@ export function AppShell({
 
       <AdminResetWarning emailEnabled={session.emailEnabled} onSignedOut={onSignedOut} />
       <TwoFactorNotices onSignedOut={onSignedOut} />
-      <LaterNoticeRegion notice={laterNotice} />
+      <LaterNoticeRegion notice={laterNotice} onClose={closeLaterNotice} onNavigate={onNavigate} />
+      {reminderDialog}
 
       <div className="slack-frame">
         {isTabScreen ? null : (
@@ -1192,6 +1210,7 @@ export function AppShell({
                       </span>
                       <span className="channel-link-label">Later</span>
                     </a>
+                    <LaterDueBadge />
                   </li>
                 </ul>
               </nav>

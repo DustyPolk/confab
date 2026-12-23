@@ -21,7 +21,13 @@ import {
 
 function refusal(
   result:
-    | { status: "forbidden" | "message_not_found" | "later_list_full" }
+    | {
+        status:
+          | "forbidden"
+          | "message_not_found"
+          | "later_list_full"
+          | "invalid_reminder_time";
+      }
     | { status: "rate_limited"; retryAfterSeconds: number },
 ): Response {
   switch (result.status) {
@@ -35,6 +41,10 @@ function refusal(
         "later_list_full",
         `A Later list holds at most ${MAX_LATER_ENTRIES} Messages. Messages you can't open right now count too.`,
       );
+    case "invalid_reminder_time":
+      return validationErrorResponse({
+        remindAt: "A Reminder must be in the future, and at most one year ahead.",
+      });
     case "rate_limited":
       return rateLimitedResponse(
         result.retryAfterSeconds,
@@ -43,7 +53,7 @@ function refusal(
   }
 }
 
-/** GET /api/later: one page of the list, newest entry first. */
+/** GET /api/later: one page of the list, due entries first. */
 export async function handleLaterList({
   request,
   auth,
@@ -74,11 +84,14 @@ export async function handleLaterIds({ auth, workspace }: ApiAuthContext): Promi
   if (result.status !== "ok") {
     return refusal(result);
   }
-  const body: LaterIdsResponse = { messageIds: result.messageIds };
+  const body: LaterIdsResponse = {
+    messageIds: result.messageIds,
+    reminders: result.reminders,
+  };
   return jsonResponse(body);
 }
 
-/** PUT /api/later/:messageId: puts a Message on the list. */
+/** PUT /api/later/:messageId: puts a Message on the list, and sets its Reminder. */
 export async function handleLaterSave({
   request,
   auth,
@@ -96,12 +109,16 @@ export async function handleLaterSave({
   const result = await workspace.saveForLater({
     actingUserId: auth.identity.user.id,
     messageId: params.messageId,
-    savedAt: input.values.savedAt,
+    ...input.values,
   });
   if (result.status !== "ok") {
     return refusal(result);
   }
-  const body: SaveForLaterResponse = { messageId: params.messageId, savedAt: result.savedAt };
+  const body: SaveForLaterResponse = {
+    messageId: params.messageId,
+    savedAt: result.savedAt,
+    reminder: result.reminder,
+  };
   return jsonResponse(body);
 }
 

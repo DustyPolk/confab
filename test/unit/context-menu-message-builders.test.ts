@@ -12,6 +12,7 @@ import {
   type MessageCapabilityInput,
 } from "../../src/web/message-capabilities";
 
+const choices = [{ id: "remind-1h", label: "In 1 hour", at: new Date(0) }];
 const wired = { openThread: true, edit: true, delete: true, react: true, pin: true, createTask: true };
 
 function capabilityInput(overrides: Partial<MessageCapabilityInput> = {}): MessageCapabilityInput {
@@ -37,6 +38,7 @@ function messageContext(
     capabilities: resolveMessageCapabilities(capabilityInput(input)),
     isPinned: false,
     savedForLater: false,
+    reminders: { reminder: null, choices, actions: { remind: noop, pickTime: noop, removeReminder: noop } },
     reactedEmoji: new Set(),
     canCopyLink: true,
     actions: {
@@ -65,6 +67,9 @@ const AUTHOR_FULL_MENU = [
   "copy-text",
   "copy-link",
   "later",
+  "remind",
+  "remind>remind-1h",
+  "remind>remind-custom",
   "pin",
   "create-task",
   "edit",
@@ -196,7 +201,18 @@ describe("buildMessageMenu", () => {
         ),
       ),
     );
-    expect(ids).toEqual(["open-message", "copy-text", "copy-link", "later", "unpin"]);
+    expect(ids).toEqual(["open-message", "copy-text", "copy-link", "later", "remind", "remind>remind-1h", "remind>remind-custom", "unpin"]);
+  });
+
+  it("offers to change or remove a Reminder that is set, and none without a Later list", () => {
+    const { reminders } = messageContext();
+    const reminder = { at: "2026-12-24T09:00:00.000Z", due: false };
+    const items = buildMessageMenu(
+      messageContext({}, { savedForLater: true, reminders: { ...reminders!, reminder } }),
+    );
+    expect(items.find((item) => item.kind === "submenu" && item.id === "remind")).toMatchObject({ label: "Change reminder" });
+    expect(itemIds(items)).toContain("remind>remind-never");
+    expect(itemIds(buildMessageMenu(messageContext({}, { savedForLater: null, reminders: null }))).join()).not.toMatch(/later|remind/);
   });
 
   it("starts with no separators and never doubles them", () => {

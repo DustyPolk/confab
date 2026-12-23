@@ -138,7 +138,7 @@ describe("the opening answer", () => {
       twoFactor: await bodyOf(alice.client, "/api/auth/me/two-factor"),
       session: await bodyOf(alice.client, "/api/auth/me"),
       conversations: await bodyOf(alice.client, "/api/conversations"),
-      laterIds: { messageIds: [rootId] },
+      laterIds: { messageIds: [rootId], reminders: [] },
       channels: null,
       conversation: {
         id: secretId,

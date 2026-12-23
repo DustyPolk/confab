@@ -172,6 +172,10 @@ _Avoid_: Bookmark, starred message
 The live Messages that a **Member** saved for themselves to come back to. Only they can see it, and it shows only what they can open now.
 _Avoid_: Bookmarks, saved items, favorites
 
+**Reminder**:
+A time at which Confab alerts a **Member** about one Message on their **Later list**. It is due from that time until the Member finishes the entry, sets a new time, or removes the Reminder.
+_Avoid_: Alarm, snooze, scheduled message
+
 **Tombstone**:
 The placeholder left in a Conversation when a Message is deleted, preserving ordering and any Thread.
 _Avoid_: Deleted message

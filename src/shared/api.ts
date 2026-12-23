@@ -442,12 +442,20 @@ export interface SendMessageResponse {
 /** The most Messages on one Member's Later list, counting the ones they can't open now. */
 export const MAX_LATER_ENTRIES = 500;
 
+/** A time at which Confab alerts the Member about a Message on their Later list. */
+export interface Reminder {
+  at: string;
+  /** Its time came, and the Member has not finished the entry or set a new time. */
+  due: boolean;
+}
+
 /**
  * One Message on the acting Member's private Later list. It has nothing of its
- * own but when it was saved: `message` is the Message as it is now.
+ * own but when it was saved and its Reminder: `message` is the Message as it is now.
  */
 export interface LaterEntry {
   savedAt: string;
+  reminder: Reminder | null;
   conversation: MentionConversationContext;
   thread: SearchThreadContext | null;
   message: Message;
@@ -455,7 +463,8 @@ export interface LaterEntry {
 
 /**
  * Response of GET /api/later: the entries whose Messages the Member can open
- * now, newest first. `nextCursor` goes back as `?before=` for the next page.
+ * now: the due ones first, latest Reminder first, then the others, newest
+ * first. `nextCursor` goes back as `?before=` for the next page.
  */
 export interface LaterListResponse {
   entries: LaterEntry[];
@@ -465,12 +474,15 @@ export interface LaterListResponse {
 /** Response of GET /api/later/ids: the Messages on the list that the Member can open now. */
 export interface LaterIdsResponse {
   messageIds: string[];
+  /** The Reminders among them, each by its Message. */
+  reminders: Array<Reminder & { messageId: string }>;
 }
 
 /** Response of PUT /api/later/:messageId. An entry that was there keeps its `savedAt`. */
 export interface SaveForLaterResponse {
   messageId: string;
   savedAt: string;
+  reminder: Reminder | null;
 }
 
 /** Response of DELETE /api/later/:messageId, whether or not the Message was on the list. */

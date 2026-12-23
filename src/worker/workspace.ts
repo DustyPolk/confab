@@ -363,7 +363,7 @@ import {
   type ThrottleBackupStatusInput,
 } from "./domain/backup-status";
 import type { BackupStatusPost } from "../shared/backup-status";
-import type { AdminResetNotice } from "../shared/api";
+import type { AdminResetNotice, Reminder } from "../shared/api";
 import type { TwoFactorState } from "../shared/two-factor";
 import {
   beginPasswordResetAccept as beginPasswordResetAcceptInTransaction,
@@ -483,6 +483,8 @@ import {
   recentChangesOf,
 } from "./realtime/hub";
 import { BotWaits } from "./bot-waits";
+import { fireReminders, nextReminderAtMs } from "./domain/reminders";
+import { isPushEnabled, pushReminders } from "./push";
 import {
   confirmBotUpdates as confirmBotUpdatesInTransaction,
   listBotReaders,
@@ -610,12 +612,18 @@ function conversationUpdated(conversationId: string): RealtimePublishEffect {
 /** A change to a Member's Later list is told to that Member's own sockets, and nobody else's. */
 function laterEffects(
   { actingUserId, messageId }: { actingUserId: string; messageId: string },
-  result: { status: string; changed?: boolean },
+  result: { status: string; changed?: boolean; reminder?: Reminder | null },
   saved: boolean,
 ): WorkspacePostCommitEffects {
   return result.changed === true
     ? {
-        publishRealtime: [{ kind: "later.updated", userId: actingUserId, messageId, saved }],
+        publishRealtime: [
+          {
+            kind: "later.updated",
+            userId: actingUserId,
+            change: { messageId, saved, reminder: result.reminder ?? null, alert: null },
+          },
+        ],
         ...PRUNE_RATE_LIMIT_BUCKETS,
       }
     : PRUNE_RATE_LIMIT_BUCKETS;
@@ -769,6 +777,13 @@ function taskSavedEffects(result: TaskWriteResult): WorkspacePostCommitEffects {
 }
 
 /**
+ * How the alarm handles Reminders: how many at a time, how early one may count
+ * as due (an alarm can run a moment before its time, and workerd drops one that
+ * is then set again for that time), and how long to wait after a failure.
+ */
+const REMINDERS = { batch: 50, earlyMs: 1_000, retryMs: 30_000 } as const;
+
+/**
  * The single Workspace Durable Object: the transaction boundary and single
  * writer for all Workspace state, including SQLite schema migrations.
  */
@@ -779,6 +794,8 @@ export class Workspace extends DurableObject<Env> {
   private searchIndexRebuildFailures = 0;
   private searchIndexRebuildRetryAt = 0;
   private searchIndexRebuildLoggedAt = 0;
+  /** After a failure to handle Reminders, when to try again. */
+  private remindersRetryAt = 0;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -885,7 +902,7 @@ export class Workspace extends DurableObject<Env> {
         publishTwoFactorUpdated(this.ctx, effect.userId);
         return;
       case "later.updated":
-        publishLaterUpdated(this.ctx, effect.userId, effect.messageId, effect.saved);
+        publishLaterUpdated(this.ctx, effect.userId, effect.change);
         return;
       case "notification-preference.updated":
         publishNotificationPreferenceUpdated(
@@ -973,15 +990,54 @@ export class Workspace extends DurableObject<Env> {
   }
 
   /**
-   * Durable Object maintenance alarm: runs one unit of an unfinished search
+   * Durable Object maintenance alarm: alerts Members whose Reminders came due,
+   * runs one unit of an unfinished search
    * index rebuild, sweeps expired pending Attachments, prunes expired/revoked
    * sessions and expired rate-limit buckets, closes sockets whose session is
    * no longer usable, and retries queued R2 object
    * deletions, then reschedules if work remains.
    */
   override async alarm(): Promise<void> {
+    this.fireReminders();
     this.continueSearchIndexRebuild();
     await this.runMaintenance();
+  }
+
+  /**
+   * Handles one batch of Reminders whose time has come: marks them as due in
+   * one transaction, then tells the Members' open tabs, and then their devices.
+   * Nothing waits for a push service (ADR-0017). What is left of a larger number
+   * runs in the next alarm, which is set at once, so requests get their turn.
+   */
+  private fireReminders(): void {
+    if (Date.now() < this.remindersRetryAt) {
+      return;
+    }
+    try {
+      const { fired, keys } = this.ctx.storage.transactionSync(() => {
+        const sql = this.ctx.storage.sql;
+        return {
+          fired: fireReminders(sql, { limit: REMINDERS.batch }, Date.now() + REMINDERS.earlyMs),
+          keys: isPushEnabled(this.env) ? readVapidKeys(sql) : null,
+        };
+      });
+      const pushes = fired.flatMap(({ alert, targets }) =>
+        targets.length === 0 ? [] : [{ payload: alert, targets }],
+      );
+      if (keys !== null && pushes.length > 0) {
+        this.ctx.waitUntil(
+          pushReminders(this.env, keys, pushes, (endpoints) =>
+            this.forgetPushEndpoints({ endpoints }),
+          ),
+        );
+      }
+      for (const { userId, messageId, reminder, alert } of fired) {
+        publishLaterUpdated(this.ctx, userId, { messageId, saved: true, reminder, alert });
+      }
+    } catch (error) {
+      this.remindersRetryAt = Date.now() + REMINDERS.retryMs;
+      logWorkspaceError({ msg: "reminders failed", error });
+    }
   }
 
   /**
@@ -1040,7 +1096,7 @@ export class Workspace extends DurableObject<Env> {
     return computeNextMaintenanceAlarmAt({
       nowMs,
       sweepSeconds: resolveAttachmentCleanupSweepSeconds(this.env),
-      dueWorkAt: this.searchIndexRebuildDueAt(sql, nowMs),
+      dueWorkAt: this.dueWorkAt(sql, nowMs),
       cleanupDueAt: nextCleanupDueAtMs(sql, resolveR2DeleteGraceSeconds(this.env)),
       hasCadenceWork:
         options.forceCadenceWork === true ||
@@ -1050,6 +1106,20 @@ export class Workspace extends DurableObject<Env> {
         hasRateLimitBucketsInTransaction(sql),
       nextSessionExpiryMs: nextActiveSessionExpiryMsInTransaction(sql),
     });
+  }
+
+  /**
+   * When the alarm has to run for work that can't wait for a sweep: the next
+   * Reminder or the next unit of a search index rebuild. Null for neither.
+   */
+  private dueWorkAt(sql: SqlStorage, nowMs: number): number | null {
+    const reminderAt = nextReminderAtMs(sql);
+    const times = [
+      this.searchIndexRebuildDueAt(sql, nowMs),
+      // Never this very moment, for the reason below.
+      reminderAt === null ? null : Math.max(nowMs + 1, reminderAt, this.remindersRetryAt),
+    ].filter((at): at is number => at !== null);
+    return times.length === 0 ? null : Math.min(...times);
   }
 
   /**
@@ -1065,7 +1135,7 @@ export class Workspace extends DurableObject<Env> {
   }
 
   /**
-   * Ensures a maintenance alarm is scheduled while pending Attachment/Avatar
+   * Ensures a maintenance alarm is scheduled while Reminders, pending Attachment/Avatar
    * expiry, queued R2 cleanup, sessions, or rate-limit buckets exist. Never
    * pushes an earlier existing alarm later.
    */
@@ -1149,12 +1219,12 @@ export class Workspace extends DurableObject<Env> {
     } catch (error) {
       logWorkspaceError({ msg: "attachment maintenance failed", error });
       try {
-        // Retry the sweep at its interval, but keep an unfinished rebuild
-        // moving at its own pace.
+        // Retry the sweep at its interval, but keep Reminders on time and an
+        // unfinished rebuild moving at its own pace.
         const nowMs = Date.now();
         const sweepAt = attachmentMaintenanceAt(nowMs, resolveAttachmentCleanupSweepSeconds(this.env));
-        const rebuildAt = this.searchIndexRebuildDueAt(this.ctx.storage.sql, nowMs);
-        await this.ctx.storage.setAlarm(rebuildAt === null ? sweepAt : Math.min(sweepAt, rebuildAt));
+        const dueAt = this.dueWorkAt(this.ctx.storage.sql, nowMs);
+        await this.ctx.storage.setAlarm(dueAt === null ? sweepAt : Math.min(sweepAt, dueAt));
       } catch {
         // The next mutation or DO restart schedules maintenance again.
       }

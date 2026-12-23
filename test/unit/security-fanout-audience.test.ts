@@ -349,7 +349,12 @@ const CASES: readonly AudienceCase[] = [
   {
     // Alice wrote the Message, and the Admin gets nothing either.
     name: "publishLaterUpdated",
-    publish: ({ harness, id, secretRoot }) => hub.publishLaterUpdated(harness.state, id.bob, secretRoot.id, true),
+    publish: ({ harness, id, secretRoot }) => hub.publishLaterUpdated(harness.state, id.bob, {
+        messageId: secretRoot.id,
+        saved: true,
+        reminder: { at: "2026-12-24T09:00:00.000Z", due: true },
+        alert: { title: "Reminder", body: "Secret", tag: "t", path: "/" },
+      }),
     audience: { "later.updated": ["bob"] },
     staleCandidates: [],
   },

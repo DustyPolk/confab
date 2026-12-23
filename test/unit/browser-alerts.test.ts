@@ -3,10 +3,12 @@ import { describe, expect, it } from "vitest";
 import type { ConversationSummary, Message } from "../../src/shared/api";
 import type {
   ConversationUpdatedEvent,
+  LaterUpdatedEvent,
   MessageCreatedEvent,
   NotificationPreferenceUpdatedEvent,
   ReadStateUpdatedEvent,
 } from "../../src/shared/realtime";
+import type { PushPayload } from "../../src/shared/push";
 import {
   NOTIFICATION_SETTINGS_STORAGE_KEY,
   createBrowserAlertController,
@@ -512,6 +514,43 @@ describe("createBrowserAlertController", () => {
     );
     expect(adapter.notifications).toHaveLength(1);
     expect(adapter.chimeCount).toBe(1);
+  });
+
+  it("alerts for a due Reminder wherever the Member is, as the device's settings say", () => {
+    const adapter = createSpyAdapter();
+    const opened: string[] = [];
+    const controller = createBrowserAlertController({
+      adapter,
+      getCurrentUserId: () => "usr_bob",
+      getActiveConversationId: () => "cnv_quiet",
+      getConversations: () => [channelConversation("cnv_quiet", "quiet", "muted")],
+      onNavigate: (path) => opened.push(path),
+    });
+    const later = (alert: PushPayload | null): LaterUpdatedEvent => ({
+      type: "later.updated",
+      payload: {
+        messageId: "m1",
+        saved: true,
+        reminder: { at: "2026-01-01T09:00:00.000Z", due: alert !== null },
+        alert,
+      },
+    });
+    const alert = { title: "Reminder: #quiet", body: "Ann: Hi", tag: "confab:reminder:m1:1", path: "/c/1" };
+
+    controller.handleRealtimeEvent(later(alert));
+    expect([adapter.notifications.length, adapter.chimeCount]).toEqual([0, 0]);
+
+    controller.setSettings({ desktopEnabled: true, soundEnabled: true });
+    controller.handleRealtimeEvent(later(null));
+    expect([adapter.notifications.length, adapter.chimeCount]).toEqual([0, 0]);
+
+    controller.handleRealtimeEvent(later(alert));
+    expect(adapter.chimeCount).toBe(1);
+    expect(adapter.notifications).toMatchObject([
+      { title: alert.title, body: alert.body, tag: alert.tag, targetPath: alert.path },
+    ]);
+    adapter.notifications[0]!.onClick();
+    expect(opened).toEqual([alert.path]);
   });
 
   it("evaluates back-to-back conversation.updated (brand-new DM) and notification-preference.updated synchronously via sidebarStore.getSnapshot()", async () => {

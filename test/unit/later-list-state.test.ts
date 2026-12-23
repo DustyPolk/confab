@@ -1,18 +1,21 @@
 import { describe, expect, it } from "vitest";
 
-import type { LaterEntry, Message } from "../../src/shared/api";
+import type { LaterEntry, Message, Reminder } from "../../src/shared/api";
 import type { RealtimeEvent } from "../../src/shared/realtime";
 import {
   announcesEntry,
   applyEventToLaterIds,
   applyEventToLaterPage,
+  countDue,
+  toLaterIds,
   mergeEntries,
   type LaterPage,
 } from "../../src/web/later-list-state";
 
-function entry(id: string, second: number, over: { conversationId?: string; rootId?: string } = {}): LaterEntry {
+function entry(id: string, second: number, over: { conversationId?: string; rootId?: string; reminder?: Reminder } = {}): LaterEntry {
   return {
     savedAt: `2026-12-23T12:00:${String(second).padStart(2, "0")}.000Z`,
+    reminder: over.reminder ?? null,
     conversation: { id: over.conversationId ?? "cnv_a", kind: "channel", channel: null, dm: null },
     thread:
       over.rootId === undefined
@@ -55,7 +58,7 @@ describe("the Later list in the app", () => {
   });
 
   it("keeps the same page for events about something else, and asks for an entry that is new", () => {
-    const added = event("later.updated", { messageId: "n", saved: true });
+    const added = event("later.updated", { messageId: "n", saved: true, reminder: null });
     for (const other of [
       added,
       event("message.updated", { message: { id: "x", body: "" } }),
@@ -67,10 +70,28 @@ describe("the Later list in the app", () => {
     expect(announcesEntry(event("later.updated", { messageId: "n", saved: false }))).toBe(false);
   });
 
-  it("follows the IDs, and keeps the same set when nothing changes", () => {
-    const ids: ReadonlySet<string> = new Set(["a"]);
-    expect([...applyEventToLaterIds(ids, event("later.updated", { messageId: "b", saved: true }))]).toEqual(["a", "b"]);
-    expect([...applyEventToLaterIds(ids, event("message.deleted", { message: { id: "a" } }))]).toEqual([]);
-    expect(applyEventToLaterIds(ids, event("later.updated", { messageId: "a", saved: true }))).toBe(ids);
+  it("puts due entries first, by their Reminder, and moves one whose Reminder changes", () => {
+    const due = (at: string): Reminder => ({ at: `2026-12-23T0${at}:00:00.000Z`, due: true });
+    const waiting: Reminder = { at: "2026-12-24T09:00:00.000Z", due: false };
+    const merged = mergeEntries([entry("a", 1, { reminder: due("8") }), entry("b", 9)], [entry("c", 5, { reminder: due("9") }), entry("d", 7, { reminder: waiting })]);
+    expect(merged.map(({ message }) => message.id)).toEqual(["c", "a", "b", "d"]);
+    const change = (reminder: Reminder | null) =>
+      applyEventToLaterPage({ entries: merged, nextCursor: null }, event("later.updated", { messageId: "a", saved: true, reminder }));
+    expect(order(change(waiting))).toEqual(["c", "b", "d", "a"]);
+    expect(order(change(due("9")))).toEqual(["c", "a", "b", "d"]);
+  });
+
+  it("follows the IDs and Reminders, and keeps the same map when nothing changes", () => {
+    const reminder: Reminder = { at: "2026-12-24T09:00:00.000Z", due: false };
+    const ids = toLaterIds({ messageIds: ["a", "b"], reminders: [{ messageId: "b", ...reminder }] });
+    expect([...ids]).toEqual([["a", null], ["b", reminder]]);
+    const updated = (messageId: string, saved: boolean, next: Reminder | null) =>
+      applyEventToLaterIds(ids, event("later.updated", { messageId, saved, reminder: next }));
+    expect([...updated("c", true, null).keys()]).toEqual(["a", "b", "c"]);
+    expect([...applyEventToLaterIds(ids, event("message.deleted", { message: { id: "a" } })).keys()]).toEqual(["b"]);
+    expect(updated("b", true, { ...reminder })).toBe(ids);
+    expect(countDue(ids)).toBe(0);
+    expect(countDue(updated("b", true, { ...reminder, due: true }))).toBe(1);
+    expect(countDue(updated("b", false, null))).toBe(0);
   });
 });

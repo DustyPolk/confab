@@ -1,7 +1,8 @@
 /**
- * Delivers encrypted push messages to the browsers' push services. Runs only
- * in the stateless Worker, after the Workspace Durable Object has committed
- * (ADR 0011). Nothing is retried or queued.
+ * Delivers encrypted push messages to the browsers' push services. Runs in the
+ * stateless Worker, after the Workspace Durable Object has committed (ADR 0011),
+ * and for Reminders in that object's alarm, also after the commit (ADR 0017).
+ * Nothing is retried or queued.
  */
 import type { PushPayload } from "../../shared/push";
 import { resolveAppOrigin, type ConfigEnv } from "../config";
@@ -13,6 +14,12 @@ export interface PushTarget {
   readonly endpoint: string;
   readonly p256dh: string;
   readonly auth: string;
+}
+
+/** One notification for some devices. */
+export interface PushMessage {
+  readonly payload: PushPayload;
+  readonly targets: readonly PushTarget[];
 }
 
 export interface PushDeliveryReport {
@@ -40,11 +47,13 @@ type Outcome = { readonly kind: "sent" } | { readonly kind: "gone" } | { readonl
 export async function deliverPush(
   env: ConfigEnv,
   keys: VapidKeys,
-  payload: PushPayload,
-  targets: readonly PushTarget[],
+  messages: readonly PushMessage[],
 ): Promise<PushDeliveryReport> {
   const subject = vapidSubject(env);
-  const plaintext = JSON.stringify(payload);
+  const pushes = messages.flatMap(({ payload, targets }) => {
+    const plaintext = JSON.stringify(payload);
+    return targets.map((target) => ({ plaintext, target }));
+  });
   const authorizations = new Map<string, Promise<string>>();
   const authorizationFor = (audience: string): Promise<string> => {
     let authorization = authorizations.get(audience);
@@ -55,7 +64,7 @@ export async function deliverPush(
     return authorization;
   };
 
-  const sendOne = async (target: PushTarget): Promise<Outcome> => {
+  const sendOne = async ({ plaintext, target }: (typeof pushes)[number]): Promise<Outcome> => {
     // Checked when the device subscribed; checked again in case the list has shrunk since.
     if (!isAllowedPushEndpoint(target.endpoint, env)) {
       return { kind: "gone" };
@@ -93,22 +102,22 @@ export async function deliverPush(
   const goneEndpoints: string[] = [];
   let next = 0;
   const worker = async (): Promise<void> => {
-    while (next < targets.length) {
-      const target = targets[next]!;
+    while (next < pushes.length) {
+      const push = pushes[next]!;
       next += 1;
-      const outcome = await sendOne(target);
+      const outcome = await sendOne(push);
       if (outcome.kind === "sent") {
         sent += 1;
       } else if (outcome.kind === "failed") {
         failed += 1;
         firstFailureStatus ??= outcome.status;
       } else {
-        goneEndpoints.push(target.endpoint);
+        goneEndpoints.push(push.target.endpoint);
       }
     }
   };
   await Promise.all(
-    Array.from({ length: Math.min(CONCURRENT_REQUESTS, targets.length) }, () => worker()),
+    Array.from({ length: Math.min(CONCURRENT_REQUESTS, pushes.length) }, () => worker()),
   );
   return { sent, failed, goneEndpoints, firstFailureStatus };
 }

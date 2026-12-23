@@ -35,6 +35,7 @@ export type WorkspaceErrorMessage =
   | "attachment cleanup retry scheduled"
   | "avatar cleanup retry scheduled"
   | "attachment maintenance failed"
+  | "reminders failed"
   | "first-run setup URL unavailable";
 
 export type WorkspaceNamedError =

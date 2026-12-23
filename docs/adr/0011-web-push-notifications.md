@@ -6,7 +6,7 @@ A push goes from the server to the browser vendor's push service (Google, Apple,
 
 ## Decisions
 
-- **Sent by the Worker, after commit.** As with email (ADR 0008), the stateless Worker sends after the Workspace Durable Object has committed, from `ctx.waitUntil`, with no retry and no queue. A push pending when workerd stops is lost; the Message is stored and shows as unread.
+- **Sent by the Worker, after commit.** (Reminders are the exception: ADR-0017.) As with email (ADR 0008), the stateless Worker sends after the Workspace Durable Object has committed, from `ctx.waitUntil`, with no retry and no queue. A push pending when workerd stops is lost; the Message is stored and shows as unread.
 - **A three-second wait, then current state decides.** The Worker asks the Durable Object which devices to notify three seconds after the send. A Member who has read the Message by then is skipped, so a phone stays quiet while its owner reads on a computer. A deleted Message, a lost membership, and an ended session are caught by the same read. The rules for who is alerted match the page's own alerts.
 - **A subscription belongs to a session.** Signing out, a password reset, deactivation, or 30 days without opening Confab ends the session and with it the notifications. The SPA hands its subscription to the new session at the next sign-in, or drops it when a different Member signs in.
 - **The server's key pair lives in the Workspace database.** It is made on first use, so there is nothing to configure, and every backup holds it. A backup already holds everything the key protects.

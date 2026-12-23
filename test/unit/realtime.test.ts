@@ -1364,16 +1364,24 @@ describe("user.updated events", () => {
   });
 
   it("builds and parses later.updated events and rejects malformed payloads", () => {
-    for (const saved of [true, false]) {
-      const event = buildLaterUpdatedEvent("msg_1", saved);
+    const reminder = { at: "2026-12-24T09:00:00.000Z", due: true };
+    const alert = { title: "Reminder: Ada", body: "Hi", tag: "t", path: "/dm/cnv_1?message=1" };
+    const quiet = { messageId: "msg_1", saved: true, reminder: null, alert: null };
+    for (const payload of [quiet, { ...quiet, saved: false }, { ...quiet, reminder, alert }]) {
+      const event = buildLaterUpdatedEvent(payload);
       expect(parseRealtimeEvent(JSON.parse(JSON.stringify(event)))).toEqual(event);
     }
     for (const payload of [
       {},
-      { messageId: "", saved: true },
-      { messageId: "msg_1" },
-      { messageId: "msg_1", saved: "yes" },
-      { messageId: "msg_1", saved: true, userId: "usr_1" },
+      { ...quiet, messageId: "" },
+      { messageId: "msg_1", saved: true },
+      { ...quiet, saved: "yes" },
+      { ...quiet, userId: "usr_1" },
+      { ...quiet, reminder: { at: "soon", due: true } },
+      { ...quiet, reminder: { at: reminder.at } },
+      { ...quiet, alert: { title: "Reminder" } },
+      { ...quiet, alert: { ...alert, path: "https://example.test/" } },
+      { ...quiet, alert: { ...alert, path: "//example.test/" } },
     ]) {
       expect(parseRealtimeEvent({ type: "later.updated", payload }), JSON.stringify(payload)).toBeNull();
     }

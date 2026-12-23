@@ -115,7 +115,7 @@ export interface MessagePushPlan {
   readonly targets: readonly PushTarget[];
 }
 
-function readAlertConversation(
+export function readAlertConversation(
   sql: DomainSqlStorage,
   conversationId: string,
 ): AlertConversation | null {
@@ -138,6 +138,29 @@ function readAlertConversation(
     channel: row.slug === null ? null : { slug: row.slug, isGeneral: Number(row.is_general) === 1 },
     dm: Number(row.is_group) === 1 ? { counterpart: null } : null,
   };
+}
+
+/** The devices of each of these Members that are signed in and take pushes. */
+export function readUserPushTargets(
+  sql: DomainSqlStorage,
+  userIds: readonly string[],
+  nowMs: number,
+): Map<string, PushTarget[]> {
+  const devices = new Map<string, PushTarget[]>();
+  for (const row of queryInBatches<
+    { user_id: string; endpoint: string; p256dh: string; auth: string },
+    string
+  >(sql, userIds, (placeholders, batch) => ({
+    query: `SELECT s.user_id, ps.endpoint, ps.p256dh, ps.auth
+              FROM sessions s
+              JOIN push_subscriptions ps ON ps.session_id = s.id
+             WHERE s.user_id IN (${placeholders}) AND s.revoked_at IS NULL AND s.expires_at > ?`,
+    params: [...batch, new Date(nowMs).toISOString()],
+  }))) {
+    const { user_id: userId, ...target } = row;
+    devices.set(userId, [...(devices.get(userId) ?? []), target]);
+  }
+  return devices;
 }
 
 /**
@@ -172,23 +195,10 @@ export function planMessagePush(
     return null;
   }
 
-  const devices = new Map<string, PushTarget[]>();
   const candidates = [...readConversationMembers(sql, conversationId).withAccess].filter(
     (userId) => userId !== authorId,
   );
-  for (const row of queryInBatches<
-    { user_id: string; endpoint: string; p256dh: string; auth: string },
-    string
-  >(sql, candidates, (placeholders, batch) => ({
-    query: `SELECT s.user_id, ps.endpoint, ps.p256dh, ps.auth
-              FROM sessions s
-              JOIN push_subscriptions ps ON ps.session_id = s.id
-             WHERE s.user_id IN (${placeholders}) AND s.revoked_at IS NULL AND s.expires_at > ?`,
-    params: [...batch, new Date(nowMs).toISOString()],
-  }))) {
-    const { user_id: userId, ...target } = row;
-    devices.set(userId, [...(devices.get(userId) ?? []), target]);
-  }
+  const devices = readUserPushTargets(sql, candidates, nowMs);
   if (devices.size === 0) {
     return null;
   }

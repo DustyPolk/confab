@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { MAX_LATER_ENTRIES } from "../../src/shared/api";
 import {
   LATER_PAGE_MAX_LIMIT,
+  REMINDER_MAX_AHEAD_MS,
   parseLaterCursor,
   parseLaterPageQuery,
   validateSaveForLaterInput,
@@ -16,6 +17,7 @@ import {
   removeFromLater,
   saveForLater,
 } from "../../src/worker/domain/later-list";
+import { fireReminders, nextReminderAtMs } from "../../src/worker/domain/reminders";
 import { deleteMessage } from "../../src/worker/domain/messages";
 import type { DomainSqlStorage } from "../../src/worker/domain/sql-storage";
 import { domainSql, openMigrated } from "./support/migrated-sqlite";
@@ -66,7 +68,7 @@ beforeEach(() => {
 
 let clock = T0;
 const save = (messageId: string, userId = "usr_bob", savedAt: string | null = null) =>
-  saveForLater(sql, { actingUserId: userId, messageId, savedAt }, (clock += 1_000));
+  saveForLater(sql, { actingUserId: userId, messageId, savedAt, remindAt: undefined }, (clock += 1_000));
 const remove = (messageId: string, userId = "usr_bob") =>
   removeFromLater(sql, { actingUserId: userId, messageId });
 function list(userId = "usr_bob", limit = 50, before: string | null = null) {
@@ -190,7 +192,7 @@ describe("the Later list", () => {
     expect(save("msg_root")).toEqual({ status: "later_list_full" });
     expect(save("msg_n1")).toMatchObject({ status: "ok", changed: false });
     expect(() =>
-      db.exec(`INSERT INTO later_entries VALUES ('usr_bob', 'msg_root', '${NOW}')`),
+      db.exec(`INSERT INTO later_entries (user_id, message_id, saved_at) VALUES ('usr_bob', 'msg_root', '${NOW}')`),
     ).toThrow("at most 500 entries");
     expect(save("msg_root", "usr_cat").status).toBe("ok");
     remove("msg_n1");
@@ -214,17 +216,136 @@ describe("the Later list", () => {
   });
 });
 
+describe("Reminders", () => {
+  const at = (ms: number) => new Date(ms).toISOString();
+  const remind = (messageId: string, remindAt: string | null, { userId = "usr_bob", savedAt = null as string | null, nowMs = T0 } = {}) =>
+    saveForLater(sql, { actingUserId: userId, messageId, savedAt, remindAt }, nowMs);
+  const fire = (nowMs: number, limit = 50) => fireReminders(sql, { limit }, nowMs);
+  const reminderOf = (messageId: string) =>
+    list().entries.find((entry) => entry.message.id === messageId)?.reminder;
+  const HOUR = 3_600_000;
+
+  it("are set with the entry, changed, kept by a plain save, and removed", () => {
+    expect(remind("msg_root", at(T0 + HOUR))).toMatchObject({ status: "ok", changed: true, reminder: { at: at(T0 + HOUR), due: false } });
+    expect(save("msg_root")).toMatchObject({ changed: false, reminder: { at: at(T0 + HOUR) } });
+    expect(remind("msg_root", at(T0 + HOUR))).toMatchObject({ changed: false });
+    expect(remind("msg_root", at(T0 + 2 * HOUR))).toMatchObject({ changed: true });
+    expect(nextReminderAtMs(sql)).toBe(T0 + 2 * HOUR);
+    expect(remind("msg_root", null)).toMatchObject({ changed: true, reminder: null });
+    expect(nextReminderAtMs(sql)).toBeNull();
+    expect(list().ids).toEqual(["msg_root"]);
+  });
+
+  it("refuse the past and more than a year ahead", () => {
+    for (const time of [T0 - 1, T0, T0 + REMINDER_MAX_AHEAD_MS + 1]) {
+      expect(remind("msg_root", at(time))).toEqual({ status: "invalid_reminder_time" });
+    }
+    expect(list().ids).toEqual([]);
+    expect(remind("msg_root", at(T0 + REMINDER_MAX_AHEAD_MS)).status).toBe("ok");
+    expect(remind("msg_unknown", at(T0 + HOUR))).toEqual({ status: "message_not_found" });
+  });
+
+  it("fire once, say who wrote what, and open the Message", () => {
+    remind("msg_root", at(T0 + HOUR));
+    remind("msg_reply", at(T0 + HOUR));
+    remind("msg_dm", at(T0 + 2 * HOUR));
+    expect(fire(T0 + HOUR - 1)).toEqual([]);
+    const fired = fire(T0 + HOUR);
+    expect(fired.map(({ userId, reminder }) => [userId, reminder])).toEqual(
+      Array(2).fill(["usr_bob", { at: at(T0 + HOUR), due: true }]),
+    );
+    expect(fired.map(({ alert }) => alert).sort((a, b) => a.title.length - b.title.length)).toEqual([
+      { title: "Reminder: #general", body: "ada: Body of msg_root", tag: `confab:reminder:msg_root:${at(T0 + HOUR)}`, path: "/?message=1" },
+      { title: "Reminder: Reply in #general", body: "ada: Body of msg_reply", tag: `confab:reminder:msg_reply:${at(T0 + HOUR)}`, path: "/?message=1&thread=msg_root&reply=msg_reply" },
+    ]);
+    expect(fire(T0 + HOUR)).toEqual([]);
+    expect(nextReminderAtMs(sql)).toBe(T0 + 2 * HOUR);
+    expect(fire(T0 + 3 * HOUR)[0]!.alert).toMatchObject({ title: "Reminder: ada", path: "/dm/cnv_dm?message=1" });
+  });
+
+  it("put due entries first, also across pages, until a new time or the end", () => {
+    save("msg_secret");
+    remind("msg_root", at(T0 + HOUR));
+    remind("msg_dm", at(T0 + 2 * HOUR));
+    save("msg_reply");
+    fire(T0 + 3 * HOUR);
+    const seen: string[] = [];
+    let before: string | null = null;
+    do {
+      const page = list("usr_bob", 1, before);
+      seen.push(...page.ids);
+      before = page.nextCursor;
+    } while (before !== null);
+    expect(seen).toEqual(["msg_dm", "msg_root", "msg_reply", "msg_secret"]);
+    remind("msg_dm", at(T0 + 9 * HOUR), { nowMs: T0 + 4 * HOUR });
+    expect(list().ids[0]).toBe("msg_root");
+    expect(reminderOf("msg_dm")).toEqual({ at: at(T0 + 9 * HOUR), due: false });
+  });
+
+  it("alert nobody without access, and show as due when it comes back", () => {
+    remind("msg_secret", at(T0 + HOUR));
+    remind("msg_root", at(T0 + HOUR), { userId: "usr_cat" });
+    leaveSecret();
+    db.exec("UPDATE memberships SET status = 'deactivated' WHERE user_id = 'usr_cat'");
+    expect(fire(T0 + 2 * HOUR)).toEqual([]);
+    expect(nextReminderAtMs(sql)).toBeNull();
+    expect(listLaterIds(sql, "usr_bob")).toEqual({ status: "ok", messageIds: [], reminders: [] });
+    db.exec(`INSERT INTO channel_members VALUES ('cnv_secret', 'usr_bob', '${NOW}')`);
+    expect(listLaterIds(sql, "usr_bob")).toMatchObject({ reminders: [{ messageId: "msg_secret", at: at(T0 + HOUR), due: true }] });
+    expect(fire(T0 + 2 * HOUR)).toEqual([]);
+  });
+
+  it("go with a deleted Message", () => {
+    remind("msg_root", at(T0 + HOUR));
+    deleteMessage(sql, { actingUserId: "usr_ada", messageId: "msg_root" }, T0);
+    expect(nextReminderAtMs(sql)).toBeNull();
+    expect(fire(T0 + 2 * HOUR)).toEqual([]);
+  });
+
+  it("run in batches, the longest waiting first", () => {
+    for (let index = 0; index < 5; index += 1) {
+      addMessage(`msg_b${index}`);
+      remind(`msg_b${index}`, at(T0 + HOUR - index));
+    }
+    const batches = [fire(T0 + HOUR, 2), fire(T0 + HOUR, 2), fire(T0 + HOUR, 2), fire(T0 + HOUR, 2)];
+    expect(batches.map((batch) => batch.map(({ messageId }) => messageId))).toEqual([
+      ["msg_b4", "msg_b3"], ["msg_b2", "msg_b1"], ["msg_b0"], [],
+    ]);
+  });
+
+  it("come back with an undone removal, due or not, without a second alert", () => {
+    remind("msg_root", at(T0 + HOUR));
+    remove("msg_root");
+    expect(remind("msg_root", at(T0 + HOUR), { savedAt: NOW })).toMatchObject({ reminder: { due: false } });
+    fire(T0 + HOUR);
+    remove("msg_root");
+    expect(remind("msg_root", at(T0 + HOUR), { savedAt: NOW, nowMs: T0 + 2 * HOUR })).toMatchObject({ reminder: { due: true } });
+    expect(fire(T0 + 3 * HOUR)).toEqual([]);
+  });
+
+  it("find only the signed-in devices of the Member", () => {
+    for (const [id, user, revoked] of [["ses_1", "usr_bob", "NULL"], ["ses_2", "usr_bob", `'${NOW}'`], ["ses_3", "usr_ada", "NULL"]]) {
+      db.exec(`INSERT INTO sessions (id, user_id, token_hash, created_at, last_used_at, expires_at, revoked_at)
+        VALUES ('${id}', '${user}', 'hash_${id}', '${NOW}', '${NOW}', '2027-03-01T00:00:00.000Z', ${revoked})`);
+      db.exec(`INSERT INTO push_subscriptions (session_id, endpoint, p256dh, auth, created_at)
+        VALUES ('${id}', 'https://push.test/${id}', 'p', 'a', '${NOW}')`);
+    }
+    remind("msg_root", at(T0 + HOUR));
+    expect(fire(T0 + HOUR)[0]!.targets.map(({ endpoint }) => endpoint)).toEqual(["https://push.test/ses_1"]);
+  });
+});
+
 describe("the input of the Later list", () => {
   it("takes a page and a limit, and lowers a large limit", () => {
     expect(parseLaterPageQuery({ before: null, limit: null })).toEqual({
       ok: true,
       values: { before: null, limit: 50 },
     });
-    expect(parseLaterPageQuery({ before: `${NOW}|msg_1`, limit: "9999" })).toEqual({
+    expect(parseLaterPageQuery({ before: `saved|${NOW}|msg_1`, limit: "9999" })).toEqual({
       ok: true,
-      values: { before: { savedAt: NOW, messageId: "msg_1" }, limit: LATER_PAGE_MAX_LIMIT },
+      values: { before: { due: false, at: NOW, messageId: "msg_1" }, limit: LATER_PAGE_MAX_LIMIT },
     });
-    for (const before of ["", "x", NOW, `${NOW}|`, `2026-12-23|msg_1`, `${NOW}|a|b`, `${NOW}|a b`]) {
+    for (const before of ["", "x", NOW, `${NOW}|msg_1`, `saved|${NOW}|`, `due|2026-12-23|msg_1`, `saved|${NOW}|a|b`, `saved|${NOW}|a b`, `new|${NOW}|a`]) {
       expect(parseLaterPageQuery({ before, limit: null }).ok, before).toBe(false);
     }
     for (const limit of ["", "0", "-1", "1.5", "1e3", "9".repeat(30)]) {
@@ -232,9 +353,13 @@ describe("the input of the Later list", () => {
     }
   });
 
-  it("takes only an exact instant as the saved time", () => {
-    expect(validateSaveForLaterInput({})).toEqual({ ok: true, values: { savedAt: null } });
-    expect(validateSaveForLaterInput({ savedAt: NOW })).toEqual({ ok: true, values: { savedAt: NOW } });
+  it("takes only an exact instant as the saved time or the time of a Reminder", () => {
+    expect(validateSaveForLaterInput({})).toEqual({ ok: true, values: { savedAt: null, remindAt: undefined } });
+    expect(validateSaveForLaterInput({ savedAt: NOW, remindAt: NOW })).toEqual({ ok: true, values: { savedAt: NOW, remindAt: NOW } });
+    expect(validateSaveForLaterInput({ remindAt: null })).toEqual({ ok: true, values: { savedAt: null, remindAt: null } });
+    for (const remindAt of [1, "", "tomorrow", "2026-12-23T12:00:00+01:00"]) {
+      expect(validateSaveForLaterInput({ remindAt }).ok, String(remindAt)).toBe(false);
+    }
     for (const savedAt of [null, 1, "", "today", "2026-12-23T12:00:00Z"]) {
       expect(validateSaveForLaterInput({ savedAt }).ok, String(savedAt)).toBe(false);
     }

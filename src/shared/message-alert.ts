@@ -7,11 +7,13 @@ import type { ConversationKind, Message } from "./api";
 import { markdownToText } from "./markdown";
 import {
   HOME_PATH,
+  buildConversationMessagePath,
   buildConversationThreadPath,
   channelPath,
   dmConversationPath,
 } from "./routes";
 import { isBot } from "./bots";
+import type { PushPayload } from "./push";
 import { isWebhookAuthor } from "./webhooks";
 
 const MAX_ALERT_BODY_LENGTH = 140;
@@ -38,13 +40,16 @@ function truncateExcerpt(raw: string): string {
   return `${collapsed.slice(0, MAX_ALERT_BODY_LENGTH - 1)}…`;
 }
 
+function conversationPath(conversation: AlertConversation): string {
+  return conversation.kind === "channel" && conversation.channel !== null
+    ? conversation.channel.isGeneral
+      ? HOME_PATH
+      : channelPath(conversation.channel.slug)
+    : dmConversationPath(conversation.id);
+}
+
 export function buildMessageTargetPath(conversation: AlertConversation, message: Message): string {
-  const basePath =
-    conversation.kind === "channel" && conversation.channel !== null
-      ? conversation.channel.isGeneral
-        ? HOME_PATH
-        : channelPath(conversation.channel.slug)
-      : dmConversationPath(conversation.id);
+  const basePath = conversationPath(conversation);
   if (message.rootMessageId !== null) {
     return buildConversationThreadPath(basePath, message.rootMessageId);
   }
@@ -85,5 +90,29 @@ export function formatMessageAlert(
   return {
     title,
     body: bodyText,
+  };
+}
+
+/**
+ * The alert of a Reminder. It opens the Message itself, which may be old. The
+ * time in the tag keeps a second Reminder for the same Message from quietly
+ * replacing the first one's notification.
+ */
+export function formatReminderAlert(
+  conversation: AlertConversation,
+  message: Message,
+  { at, rootSequence }: { at: string; /** Null for a root Message. */ rootSequence: number | null },
+): PushPayload {
+  const { title, body } = formatMessageAlert(conversation, message);
+  return {
+    title: `Reminder: ${title}`,
+    body,
+    tag: `confab:reminder:${message.id}:${at}`,
+    path: buildConversationMessagePath(
+      conversationPath(conversation),
+      message.rootMessageId === null
+        ? { sequence: message.sequence }
+        : { sequence: rootSequence, threadRootId: message.rootMessageId, replyId: message.id },
+    ),
   };
 }

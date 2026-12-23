@@ -41,7 +41,7 @@ const answer = {
   mark: "mark",
   session: {},
   conversations: { conversations: [] },
-  laterIds: { messageIds: [] },
+  laterIds: { messageIds: [], reminders: [] },
   channels: null,
   conversation: {
     id: ROOM,

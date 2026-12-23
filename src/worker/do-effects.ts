@@ -33,6 +33,7 @@ import type {
   ChannelContentEvent,
   PinUpdatedPayload,
   RealtimeRevocationReason,
+  LaterUpdatedPayload,
 } from "../shared/realtime";
 
 export type SocketCloseEffect =
@@ -132,8 +133,7 @@ export type RealtimePublishEffect =
   | {
       readonly kind: "later.updated";
       readonly userId: string;
-      readonly messageId: string;
-      readonly saved: boolean;
+      readonly change: LaterUpdatedPayload;
     }
   | {
       readonly kind: "admin-reset.updated";
