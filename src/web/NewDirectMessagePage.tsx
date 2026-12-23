@@ -7,6 +7,7 @@ import type {
 } from "../shared/api";
 import { directMessageName, MAX_DM_RECIPIENTS } from "../shared/dm";
 import { fetchMembers } from "./api";
+import { isBot } from "../shared/bots";
 import { ConversationTimeline } from "./ConversationTimeline";
 import { CloseIcon } from "./Icons";
 import { MemberPicker } from "./MemberPicker";
@@ -22,6 +23,9 @@ interface NewDirectMessagePageProps {
   /** Recipient User ID from `?to=` (the "Message" context-menu action); selected once loaded. */
   preselectedUserId?: string | null;
 }
+
+/** Nobody has a DM with a bot. */
+const isPerson = (userId: string): boolean => !isBot(userId);
 
 /**
  * New DM surface at `/dm/new`: pick one active Member, or up to eight for a group
@@ -61,7 +65,9 @@ export function NewDirectMessagePage({
     const controller = new AbortController();
     void fetchMembers(controller.signal)
       .then((result) => {
-        const match = result.members.find((member) => member.id === preselectedUserId);
+        const match = result.members.find(
+          (member) => member.id === preselectedUserId && isPerson(member.id),
+        );
         if (controller.signal.aborted) {
           return;
         }
@@ -155,6 +161,7 @@ export function NewDirectMessagePage({
                 setSelected((current) => [...current, member]);
               }
             }}
+            offers={isPerson}
             onUnauthorized={onSignedOut}
           />
         ) : (

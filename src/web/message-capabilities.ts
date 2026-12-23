@@ -1,3 +1,4 @@
+import { isBot } from "../shared/bots";
 import { isWebhookAuthor } from "../shared/webhooks";
 
 /**
@@ -5,7 +6,7 @@ import { isWebhookAuthor } from "../shared/webhooks";
  * and the context menu both read this, so a permission is decided in one
  * place. It never adds a rule: the server remains the authority (authors edit
  * and delete their own Messages; an Admin may also delete in public Channels;
- * anyone in the Channel may delete what a webhook posted).
+ * anyone in the Channel may delete what a webhook or a bot posted).
  */
 export interface MessageCapabilityInput {
   /** Author's User ID, or null for an optimistic local entry that is not sent yet. */
@@ -39,6 +40,7 @@ export function resolveMessageCapabilities(input: MessageCapabilityInput): Messa
   const sent = input.authorId !== null;
   const live = sent && !input.deleted;
   const isAuthor = sent && input.authorId === input.viewerId;
+  const fromProgram = isWebhookAuthor(input.authorId ?? "") || isBot(input.authorId ?? "");
   return {
     isAuthor,
     canReact: live && input.wired.react,
@@ -47,7 +49,7 @@ export function resolveMessageCapabilities(input: MessageCapabilityInput): Messa
     canEdit: live && isAuthor && input.wired.edit,
     canDelete:
       live &&
-      (isAuthor || input.canModeratePublicChannel || isWebhookAuthor(input.authorId ?? "")) &&
+      (isAuthor || input.canModeratePublicChannel || fromProgram) &&
       input.wired.delete,
   };
 }

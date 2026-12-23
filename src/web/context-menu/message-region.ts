@@ -88,6 +88,7 @@ function menuForMember(
   member: { id: string; handle: string },
 ): ContextMenuItem[] {
   return buildMemberMenu({
+    memberId: member.id,
     isSelf: member.id === deps.viewerId,
     canMessage: deps.openDirectMessage !== undefined,
     actions: {

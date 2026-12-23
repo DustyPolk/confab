@@ -5,7 +5,9 @@ import type {
   ChannelSummary,
   MemberDirectoryEntry,
 } from "../shared/api";
+import { isBot } from "../shared/bots";
 import { ApiRequestError } from "./api";
+import { AuthorBadge } from "./AuthorBadge";
 import { sortMembers } from "./channel-members";
 import { CloseIcon } from "./Icons";
 import { MemberPicker } from "./MemberPicker";
@@ -31,8 +33,8 @@ interface ChannelMembersPanelProps {
 
 /**
  * Slack-style docked right-hand Channel Members pane: lists the Channel's
- * active Members (never emails), lets any Channel member add or remove active
- * Members on non-`#general` Channels, and keeps `#general` read-only.
+ * active Members (never emails) and lets any Channel member add or remove active
+ * Members. Everyone is in `#general`, so only bots come and go there.
  */
 export function ChannelMembersPanel({
   channel,
@@ -66,6 +68,7 @@ export function ChannelMembersPanel({
       return null;
     }
     return buildMemberMenu({
+      memberId: member.id,
       isSelf: member.id === session.user.id,
       canMessage: appActions !== null,
       actions: {
@@ -218,16 +221,17 @@ export function ChannelMembersPanel({
                   <li className="channel-member-row" key={member.id} data-context-user-id={member.id}>
                     <UserAvatar
                       avatar={member.avatar}
-                      presence={presence.statusOf(member.id)}
+                      presence={isBot(member.id) ? null : presence.statusOf(member.id)}
                     />
                     <span className="channel-member-copy">
                       <span className="channel-member-name-line">
                         <span className="channel-member-name">{member.displayName}</span>
+                        <AuthorBadge authorId={member.id} />
                         {isSelf ? <span className="member-you">You</span> : null}
                       </span>
                       <span className="channel-member-handle">@{member.handle}</span>
                     </span>
-                    {!isGeneral ? (
+                    {!isGeneral || isBot(member.id) ? (
                       <button
                         className="button button--ghost"
                         type="button"
@@ -246,41 +250,45 @@ export function ChannelMembersPanel({
             </ul>
           )}
 
-          {!isGeneral ? (
-            <form
-              className="channel-add-member"
-              noValidate
-              aria-busy={adding}
-              onSubmit={(event) => {
-                void handleAdd(event);
-              }}
-            >
-              {addError !== null ? (
-                <div className="alert alert--error" role="alert">
-                  {addError}
-                </div>
-              ) : null}
-              <MemberPicker
-                id="channel-member-picker"
-                label="Add a Member"
-                hint="Search active Members by display name or Handle. Only active Members can be added to a Channel."
-                selected={selectedMember}
-                onSelect={handleSelect}
-                excludeIds={memberIds}
-                disabled={adding}
-                onUnauthorized={onSignedOut}
-              />
-              <div className="form-actions">
-                <button
-                  className="button button--primary"
-                  type="submit"
-                  disabled={adding || selectedMember === null}
-                >
-                  {adding ? "Adding…" : "Add to Channel"}
-                </button>
+          <form
+            className="channel-add-member"
+            noValidate
+            aria-busy={adding}
+            onSubmit={(event) => {
+              void handleAdd(event);
+            }}
+          >
+            {addError !== null ? (
+              <div className="alert alert--error" role="alert">
+                {addError}
               </div>
-            </form>
-          ) : null}
+            ) : null}
+            <MemberPicker
+              id="channel-member-picker"
+              label={isGeneral ? "Add a bot" : "Add a Member"}
+              hint={
+                isGeneral
+                  ? "Search bots by display name or Handle."
+                  : "Search active Members by display name or Handle. Only active Members can be added to a Channel."
+              }
+              selected={selectedMember}
+              onSelect={handleSelect}
+              excludeIds={memberIds}
+              offers={isGeneral ? isBot : undefined}
+              emptyText={isGeneral ? "No bots to add." : undefined}
+              disabled={adding}
+              onUnauthorized={onSignedOut}
+            />
+            <div className="form-actions">
+              <button
+                className="button button--primary"
+                type="submit"
+                disabled={adding || selectedMember === null}
+              >
+                {adding ? "Adding…" : "Add to Channel"}
+              </button>
+            </div>
+          </form>
         </section>
       </div>
     </aside>

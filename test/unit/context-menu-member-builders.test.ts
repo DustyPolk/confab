@@ -7,6 +7,7 @@ import { isLastActiveAdmin, memberAdminCapabilities } from "../../src/web/member
 const noop = vi.fn();
 const adminActions = { promote: noop, demote: noop, deactivate: noop, reactivate: noop };
 const actions = { message: noop, copyHandle: noop };
+const memberId = "usr_alice";
 
 describe("memberAdminCapabilities", () => {
   it("lets an Admin promote a Member and deactivate an active one", () => {
@@ -40,24 +41,30 @@ describe("memberAdminCapabilities", () => {
 
 describe("buildMemberMenu", () => {
   it("offers Message and Copy handle for another Member outside the admin page", () => {
-    expect(itemIds(buildMemberMenu({ isSelf: false, canMessage: true, actions }))).toEqual([
+    expect(itemIds(buildMemberMenu({ memberId, isSelf: false, canMessage: true, actions }))).toEqual([
       "message-member",
       "copy-handle",
     ]);
   });
 
   it("never offers a DM with yourself or where DMs cannot open", () => {
-    expect(itemIds(buildMemberMenu({ isSelf: true, canMessage: true, actions }))).toEqual([
+    expect(itemIds(buildMemberMenu({ memberId, isSelf: true, canMessage: true, actions }))).toEqual([
       "copy-handle",
     ]);
-    expect(itemIds(buildMemberMenu({ isSelf: false, canMessage: false, actions }))).toEqual([
+    expect(itemIds(buildMemberMenu({ memberId, isSelf: false, canMessage: false, actions }))).toEqual([
       "copy-handle",
     ]);
+  });
+
+  it("never offers a DM with a bot", () => {
+    const menu = buildMemberMenu({ memberId: "bot_deploys", isSelf: false, canMessage: true, actions });
+    expect(itemIds(menu)).toEqual(["copy-handle"]);
   });
 
   it("adds the Admin role and status actions on the members page", () => {
     const ids = itemIds(
       buildMemberMenu({
+        memberId,
         isSelf: false,
         canMessage: true,
         actions,
@@ -73,6 +80,7 @@ describe("buildMemberMenu", () => {
   it("offers no destructive Admin action for the last active Admin", () => {
     const ids = itemIds(
       buildMemberMenu({
+        memberId,
         isSelf: true,
         canMessage: true,
         actions,

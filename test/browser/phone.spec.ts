@@ -2,7 +2,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import type { AuthSessionResponse } from "../../src/shared/api";
 import { completeFirstRunSetup, createChannel, joinViaInvite, sendMessage, uniquePassword } from "../harness";
-import { horizontalOverflow, signInThroughUi, waitForRealtimeConnected, withApp } from "./support";
+import { horizontalOverflow, openProfileDialog, signInThroughUi, waitForRealtimeConnected, withApp } from "./support";
 
 /**
  * What a person does on a phone, by touch, in Safari's engine. Runs in the
@@ -437,6 +437,53 @@ test("adds a webhook by touch, and copies its address", async ({ page }) => {
     });
     const row = page.locator("li.message-item").filter({ hasText: "Disk almost full" });
     await expect(row.locator(".message-head")).toContainText("MonitoringWebhook");
+    await expectFullWidth(page);
+  });
+});
+
+test("makes a bot by touch, and stops it", async ({ page }) => {
+  await withApp(async (app) => {
+    const password = uniquePassword("phone-admin");
+    await completeFirstRunSetup(app, {
+      workspaceName: "Phone",
+      email: "phone-admin@example.test",
+      handle: "dana",
+      displayName: "Dana Admin",
+      password,
+    });
+    await signInThroughUi(page, app, "phone-admin@example.test", password);
+    await waitForRealtimeConnected(page);
+
+    const dialog = await openProfileDialog(page);
+    const tab = dialog.getByRole("tab", { name: "Bots" });
+    await tab.scrollIntoViewIfNeeded();
+    await tap(page, tab);
+    await expectFullWidth(page);
+    const long = "Nightly-backups-of-the-main-database-".repeat(2);
+    await dialog.getByLabel("Name", { exact: true }).fill(long);
+    await dialog.getByLabel("Handle").fill("backups");
+    await dialog.getByLabel("Your password").fill(password);
+    const make = dialog.getByRole("button", { name: "Make bot" });
+    await make.scrollIntoViewIfNeeded();
+    expect((await make.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    await tap(page, make);
+    const copy = dialog.getByRole("button", { name: "Copy key" });
+    await copy.scrollIntoViewIfNeeded();
+    expect((await copy.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    await tap(page, copy);
+    await expect(dialog.getByText("Copied to clipboard.")).toBeVisible();
+    await expectFullWidth(page);
+    const body = dialog.locator(".profile-dialog-body");
+    expect(await body.evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0);
+
+    const stop = dialog.getByRole("button", { name: `Stop ${long}` });
+    await stop.scrollIntoViewIfNeeded();
+    await tap(page, stop);
+    const confirm = dialog.getByRole("button", { name: "Stop bot" });
+    await confirm.scrollIntoViewIfNeeded();
+    expect((await confirm.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    await tap(page, confirm);
+    await expect(dialog).toContainText("You have no bots.");
     await expectFullWidth(page);
   });
 });
