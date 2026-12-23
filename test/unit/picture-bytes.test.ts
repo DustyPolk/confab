@@ -1,8 +1,7 @@
 /** What a picture's own bytes say about its size and movement. */
 import { describe, expect, it } from "vitest";
 
-import { isCustomEmojiSizeAllowed } from "../../src/shared/custom-emoji";
-import { mayMove, pictureSize } from "../../src/shared/picture-bytes";
+import { isPictureSizeAllowed, mayMove, pictureSize } from "../../src/shared/picture-bytes";
 import {
   gifBytes,
   minimalJpegBytes,
@@ -55,7 +54,7 @@ describe("the size of a picture", () => {
     ["GIF whose frame is larger than it says", gifBytes({ width: 1, height: 1, frames: [[1000, 0, 200, 700]] })],
   ])("is read from a %s", (_, bytes) => {
     expect(pictureSize(bytes)).toEqual({ width: 1200, height: 700 });
-    expect(isCustomEmojiSizeAllowed(bytes)).toBe(false);
+    expect(isPictureSizeAllowed(bytes)).toBe(false);
   });
 
   it("is unknown when the bytes don't say it, and may then not be used", () => {
@@ -63,23 +62,25 @@ describe("the size of a picture", () => {
       new Uint8Array(),
       minimalPngBytes().slice(0, 12),
       png(0, 5),
-      minimalJpegBytes(),
+      minimalJpegBytes().slice(0, 14),
       new Uint8Array([0xff, 0xd8, 0xff]),
-      minimalWebpBytes(),
+      minimalWebpBytes().slice(0, 20),
       webp("ALPH", []),
       new Uint8Array(ascii("GIF89a")),
       new Uint8Array(ascii("<svg/>")),
     ]) {
       expect(pictureSize(bytes)).toBeNull();
-      expect(isCustomEmojiSizeAllowed(bytes)).toBe(false);
+      expect(isPictureSizeAllowed(bytes)).toBe(false);
     }
   });
 
   it("may be 1024 pixels each way, and no more", () => {
-    expect(isCustomEmojiSizeAllowed(minimalPngBytes())).toBe(true);
-    expect(isCustomEmojiSizeAllowed(png(1024, 1024))).toBe(true);
-    expect(isCustomEmojiSizeAllowed(png(1025, 1))).toBe(false);
-    expect(isCustomEmojiSizeAllowed(png(1, 0xffffffff))).toBe(false);
+    for (const bytes of [minimalPngBytes(), minimalJpegBytes(), minimalWebpBytes()]) {
+      expect(isPictureSizeAllowed(bytes)).toBe(true);
+    }
+    expect(isPictureSizeAllowed(png(1024, 1024))).toBe(true);
+    expect(isPictureSizeAllowed(png(1025, 1))).toBe(false);
+    expect(isPictureSizeAllowed(png(1, 0xffffffff))).toBe(false);
   });
 });
 

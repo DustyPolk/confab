@@ -69,6 +69,9 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 
 - A name or Task title with a control character in it, which no keyboard types, is refused with a clear message.
   Projects, Tasks, Whiteboards, and Notes answered some of these with a server error and stored others.
+- The server refuses a profile picture of more than 1024 pixels a side. A small file can claim to be a picture
+  that needs gigabytes of memory to draw, for everyone who sees it. The app always made pictures smaller, so this was only possible without it.
+  One that was stored before stays until its owner changes or removes it.
 
 ## [0.7.0-beta.1] - 2026-12-23
 

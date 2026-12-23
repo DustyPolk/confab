@@ -1,4 +1,5 @@
 /** What the uploads of Avatars and Custom emoji share: raw image bytes in the body, checked and stored. */
+import { isPictureSizeAllowed, PICTURE_MAX_SIDE } from "../../shared/picture-bytes";
 import type { FilesBucket } from "../storage/attachments";
 import { putAvatarBytes } from "../storage/attachments";
 import { errorResponse, parseContentLengthHeader, readBoundedBytes } from "../http";
@@ -14,9 +15,9 @@ export interface PictureKind<ContentType extends string> {
   readonly wrongKind: string;
   /** Goes by the first bytes; null for a file of any other kind. */
   detect(bytes: Uint8Array): ContentType | null;
-  /** Says what else is wrong with a file of the right kind, or null. */
-  problem?(bytes: Uint8Array): string | null;
 }
+
+const TOO_MANY_PIXELS = `Use a picture that is at most ${PICTURE_MAX_SIDE} pixels wide and high.`;
 
 type AnyKind = PictureKind<string>;
 
@@ -111,11 +112,11 @@ export async function storeReservedPicture<ContentType extends string>(
         break;
     }
     const contentType = kind.detect(read.bytes);
-    const problem = contentType === null ? kind.wrongKind : (kind.problem?.(read.bytes) ?? null);
-    if (contentType === null || problem !== null) {
-      return await refuse(
-        errorResponse(422, `invalid_${kind.code}_image`, problem ?? kind.wrongKind),
-      );
+    if (contentType === null) {
+      return await refuse(errorResponse(422, `invalid_${kind.code}_image`, kind.wrongKind));
+    }
+    if (!isPictureSizeAllowed(read.bytes)) {
+      return await refuse(errorResponse(422, `invalid_${kind.code}_image`, TOO_MANY_PIXELS));
     }
 
     objectWritten = true;

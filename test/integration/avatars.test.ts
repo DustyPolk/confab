@@ -468,6 +468,20 @@ describe("User Avatars API", () => {
       expect(empty.status).toBe(400);
       expect(empty.json<ApiErrorBody>().error.code).toBe("empty_avatar");
 
+      // Few bytes, and too many pixels for the browsers of everyone who would see it.
+      const enormous = minimalPngBytes();
+      new DataView(enormous.buffer).setUint32(16, 50_000);
+      for (const bytes of [enormous, minimalPngBytes().slice(0, 12)]) {
+        const refused = await putAvatar(setup.client, { bytes, contentType: "image/png" });
+        expect([refused.status, refused.json<ApiErrorBody>().error]).toEqual([
+          422,
+          {
+            code: "invalid_avatar_image",
+            message: "Use a picture that is at most 1024 pixels wide and high.",
+          },
+        ]);
+      }
+
       const oversized = new Uint8Array(MAX_AVATAR_BYTES + 1);
       oversized.set(minimalPngBytes(), 0);
       const tooLarge = await retryEarlyClose(() =>
