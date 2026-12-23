@@ -64,12 +64,22 @@ describe("search access parity with checkConversationAccess", () => {
             db.exec(`INSERT INTO dm_conversations (conversation_id,user_low_id,user_high_id,created_at) VALUES ('${id}','${users[a]}','${users[b]}','${now}')`);
           }
         }
+      for (let g = 0; g < 4; g++) {
+        const people = users.filter(() => r() < 0.6);
+        const key = people.join(",");
+        if (people.length < 3 || db.prepare("SELECT 1 FROM group_dms WHERE participants_key = ?").get(key) !== undefined) continue;
+        const id = `cnv_group${g}`;
+        convs.push(id);
+        db.exec(`INSERT INTO conversations (id,kind,last_sequence,created_at) VALUES ('${id}','dm',0,'${now}')`);
+        db.exec(`INSERT INTO group_dms (conversation_id,participants_key,created_at) VALUES ('${id}','${key}','${now}')`);
+        for (const u of people) db.exec(`INSERT INTO group_dm_participants (conversation_id,user_id) VALUES ('${id}','${u}')`);
+      }
       // One Message per Conversation, inserted directly to bypass the send checks.
       let n = 0;
       for (const conv of convs) {
         const author =
           (db.prepare(`SELECT user_id AS u FROM channel_members WHERE conversation_id=? LIMIT 1`).get(conv) as { u: string } | undefined)?.u ??
-          (db.prepare(`SELECT user_low_id AS u FROM dm_conversations WHERE conversation_id=?`).get(conv) as { u: string } | undefined)?.u;
+          (db.prepare(`SELECT user_id AS u FROM dm_participants WHERE conversation_id=? LIMIT 1`).get(conv) as { u: string } | undefined)?.u;
         if (author === undefined) continue;
         n++;
         const id = `msg_${String(n).padStart(3, "0")}`;

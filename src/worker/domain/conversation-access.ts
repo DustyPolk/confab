@@ -12,7 +12,6 @@
  * is always current.
  */
 import type { ChannelVisibility } from "../../shared/api";
-import { directMessageCounterpartId } from "../../shared/dm";
 import { isActiveMember } from "./auth";
 import type { DomainSqlStorage } from "./sql-storage";
 
@@ -30,7 +29,8 @@ export type ConversationAccess =
       conversationId: string;
       kind: "dm";
       visibility: null;
-      counterpartUserId: string;
+      /** Everyone else in the DM: one person, or up to eight in a group. */
+      otherUserIds: string[];
     }
   | { status: "forbidden" }
   | { status: "not_found" }
@@ -92,8 +92,8 @@ export function readConversationAudience(
  * asks `checkConversationChangeAccess` or `checkConversationPostAccess` instead.
  * Channels require an active Channel membership row (`#general` is kept in
  * sync for active Members). DMs require the acting Member to be one of the
- * fixed two participants stored for the DM Conversation; deactivated
- * participants lose access while the other participant keeps access.
+ * fixed participants stored for the DM Conversation; deactivated
+ * participants lose access while the others keep access.
  * `readConversationMembers` restates this rule in set-based SQL; the
  * "lists exactly the Users the per-User access check allows" test in
  * test/unit/fanout-reads.test.ts keeps the two equal.
@@ -144,18 +144,14 @@ export function checkConversationAccess(
   }
 
   if (row.kind === "dm") {
-    const dm = sql
-      .exec<{ user_low_id: string; user_high_id: string }>(
-        "SELECT user_low_id, user_high_id FROM dm_conversations WHERE conversation_id = ?",
+    const participantIds = sql
+      .exec<{ user_id: string }>(
+        "SELECT user_id FROM dm_participants WHERE conversation_id = ?",
         conversationId,
       )
-      .toArray()[0];
-    if (dm === undefined) {
-      return { status: "not_found" };
-    }
-    const pair = { userLowId: dm.user_low_id, userHighId: dm.user_high_id };
-    const counterpartUserId = directMessageCounterpartId(pair, actingUserId);
-    if (counterpartUserId === null) {
+      .toArray()
+      .map((participant) => participant.user_id);
+    if (!participantIds.includes(actingUserId)) {
       return { status: "not_found" };
     }
     return {
@@ -163,7 +159,7 @@ export function checkConversationAccess(
       conversationId: row.id,
       kind: "dm",
       visibility: null,
-      counterpartUserId,
+      otherUserIds: participantIds.filter((userId) => userId !== actingUserId),
     };
   }
 
@@ -174,7 +170,7 @@ export function checkConversationAccess(
 export interface ConversationMembers {
   /**
    * Every User attached to the Conversation whatever their Membership status:
-   * the Channel's membership rows, or both DM participants. Realtime fanout
+   * the Channel's membership rows, or the DM's participants. Realtime fanout
    * looks up these Users' sockets, so a deactivated member's open socket is
    * still revoked. Never an access decision.
    */
@@ -212,16 +208,10 @@ export function readConversationMembers(
           .toArray()
       : sql
           .exec<{ user_id: string; status: string | null }>(
-            `SELECT dm.user_low_id AS user_id, ms.status
-               FROM dm_conversations dm
-               LEFT JOIN memberships ms ON ms.user_id = dm.user_low_id
-              WHERE dm.conversation_id = ?
-             UNION ALL
-             SELECT dm.user_high_id AS user_id, ms.status
-               FROM dm_conversations dm
-               LEFT JOIN memberships ms ON ms.user_id = dm.user_high_id
+            `SELECT dm.user_id, ms.status
+               FROM dm_participants dm
+               LEFT JOIN memberships ms ON ms.user_id = dm.user_id
               WHERE dm.conversation_id = ?`,
-            conversationId,
             conversationId,
           )
           .toArray();
@@ -250,8 +240,8 @@ export function checkConversationChangeAccess(
 /**
  * Resolves whether `actingUserId` may create a new Message or Thread Reply in
  * a Conversation. Enforces `checkConversationChangeAccess` and, for DMs, additionally
- * requires the other DM participant to hold an active Membership so posting
- * into a DM with a deactivated participant is rejected consistently across
+ * requires another DM participant to hold an active Membership so posting
+ * into a DM where nobody else is left is rejected consistently across
  * every posting route while read and Read-position access stay available.
  */
 export function checkConversationPostAccess(
@@ -263,7 +253,7 @@ export function checkConversationPostAccess(
   if (access.status !== "allowed") {
     return access;
   }
-  if (access.kind === "dm" && !isActiveMember(sql, access.counterpartUserId)) {
+  if (access.kind === "dm" && !access.otherUserIds.some((userId) => isActiveMember(sql, userId))) {
     return { status: "dm_participant_not_active" };
   }
   return access;

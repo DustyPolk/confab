@@ -138,7 +138,7 @@ describe("@channel and @here", () => {
       sendReply(sql, { actingUserId: alice, conversationId: SECRET, rootMessageId: root.id, messageId: "msg_reply", body: "@channel @here", attachmentIds: [], clientMessageId: "cm_reply" }, BIG_LIMIT),
     );
     const dm = tx(harness, (sql) =>
-      sendDirectMessage(sql, { actingUserId: alice, recipientUserId: bob, conversationId: "cnv_dm", messageId: "msg_dm", body: "@channel @here", attachmentIds: [], clientMessageId: "cm_dm" }, BIG_LIMIT),
+      sendDirectMessage(sql, { actingUserId: alice, recipientUserIds: [bob], conversationId: "cnv_dm", messageId: "msg_dm", body: "@channel @here", attachmentIds: [], clientMessageId: "cm_dm" }, BIG_LIMIT),
     );
     for (const result of [reply, dm]) {
       expect(result).toMatchObject({ status: "created", message: { channelMention: null } });

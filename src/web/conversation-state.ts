@@ -13,6 +13,7 @@ import type {
   ConversationSummary,
   NotificationPreferenceLevel,
 } from "../shared/api";
+import { directMessagePeople } from "../shared/dm";
 import type {
   ConversationUpdatedEvent,
   ConversationUpdatedPayload,
@@ -22,6 +23,10 @@ import type {
   NotificationPreferenceUpdatedPayload,
   ReadStateUpdatedEvent,
 } from "../shared/realtime";
+
+function firstHandle({ dm }: ConversationSummary): string {
+  return (dm === null ? undefined : directMessagePeople(dm)[0]?.handle) ?? "";
+}
 
 function compareText(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;
@@ -71,7 +76,7 @@ export function sortConversationSummaries(
       return leftActivity < rightActivity ? 1 : -1;
     }
     return (
-      compareText(left.dm?.counterpart.handle ?? "", right.dm?.counterpart.handle ?? "") ||
+      compareText(firstHandle(left), firstHandle(right)) ||
       compareText(left.id, right.id)
     );
   });

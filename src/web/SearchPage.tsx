@@ -10,6 +10,7 @@ import type {
   SearchHighlightRange,
   SearchResultItem,
 } from "../shared/api";
+import { directMessageName, directMessagePeople } from "../shared/dm";
 import { findChannelBySlug } from "../shared/channels";
 import {
   SEARCH_QUERY_MAX_LENGTH,
@@ -69,12 +70,12 @@ function destinationFor(
       : channel.isGeneral
         ? HOME_PATH
         : channelPath(channel.slug);
-  const counterpartName =
+  const dmName =
     conversation.dm !== null
-      ? identity.resolveDisplayName(conversation.dm.counterpart)
-      : "Member";
+      ? directMessageName(directMessagePeople(conversation.dm).map(identity.resolveUser))
+      : "Unknown";
   const conversationLabel =
-    channel !== null ? `#${channel.slug}` : `DM with ${counterpartName}`;
+    channel !== null ? `#${channel.slug}` : `DM with ${dmName}`;
   const contextLabel = conversationLabel;
 
   if (item.thread !== null) {

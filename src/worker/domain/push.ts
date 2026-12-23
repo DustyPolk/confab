@@ -120,10 +120,11 @@ function readAlertConversation(
   conversationId: string,
 ): AlertConversation | null {
   const row = sql
-    .exec<{ kind: ConversationKind; slug: string | null; is_general: number | null }>(
-      `SELECT c.kind, ch.slug, ch.is_general
+    .exec<{ kind: ConversationKind; slug: string | null; is_general: number | null; is_group: number }>(
+      `SELECT c.kind, ch.slug, ch.is_general, g.conversation_id IS NOT NULL AS is_group
          FROM conversations c
          LEFT JOIN channels ch ON ch.conversation_id = c.id
+         LEFT JOIN group_dms g ON g.conversation_id = c.id
         WHERE c.id = ?`,
       conversationId,
     )
@@ -135,6 +136,7 @@ function readAlertConversation(
     id: conversationId,
     kind: row.kind,
     channel: row.slug === null ? null : { slug: row.slug, isGeneral: Number(row.is_general) === 1 },
+    dm: Number(row.is_group) === 1 ? { counterpart: null } : null,
   };
 }
 

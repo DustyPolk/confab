@@ -54,6 +54,8 @@ const MENTION_WITH_POSITIONS =
 const MENTION_BEFORE_POSITIONS =
   "INSERT OR IGNORE INTO message_mentions (mentioned_user_id, created_at, message_id, conversation_id) VALUES (?, ?, ?, ?)";
 
+const GROUP_DMS_VERSION = MIGRATIONS.find(({ name }) => name === "group_direct_messages")!.version;
+
 /** Builds the fixture at `schemaVersion` (every migration by default). */
 function createFixture(schemaVersion = Number.POSITIVE_INFINITY): Fixture {
   const db = new DatabaseSync(":memory:");
@@ -104,6 +106,15 @@ function createFixture(schemaVersion = Number.POSITIVE_INFINITY): Fixture {
   };
   addDm("cnv_dm_active", users[1]!, users[2]!);
   addDm("cnv_dm_deactivated", users[3]!, users[11]!);
+  if (schemaVersion >= GROUP_DMS_VERSION) {
+    const group = [users[2]!, users[5]!, users[8]!, users[11]!];
+    db.prepare("INSERT INTO conversations (id, kind, last_sequence, created_at) VALUES ('cnv_group', 'dm', 0, ?)").run(at);
+    db.prepare("INSERT INTO group_dms (conversation_id, participants_key, created_at) VALUES ('cnv_group', ?, ?)").run(group.join(","), at);
+    for (const userId of group) {
+      db.prepare("INSERT INTO group_dm_participants (conversation_id, user_id) VALUES ('cnv_group', ?)").run(userId);
+    }
+    members.set("cnv_group", group);
+  }
 
   const conversations = [...members.keys()];
   const roots: Fixture["roots"] = [];

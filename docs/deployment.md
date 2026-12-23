@@ -597,7 +597,7 @@ triggers, so it adds no migration, env binding, or persistence; ticket 12 adds m
 10 (`conversation_read_positions` and `thread_participants`) for read state and Thread
 participation, ticket 16 adds migration 11 (`message_mentions`) for structured Mentions, and
 ticket 17 adds migration 12 (`message_mentions_user_created_idx` and the mention-created
-Thread-participant backfill), so the next migration number was 13 then (Migrations 13 to 34 are listed under [Schema migrations](#schema-migrations)). Replies claim 0–10 pending Attachments atomically with the Reply and
+Thread-participant backfill), so the next migration number was 13 then (Migrations 13 to 35 are listed under [Schema migrations](#schema-migrations)). Replies claim 0–10 pending Attachments atomically with the Reply and
 may be Attachment-only, with the same ownership, limit, idempotency, and Tombstone rules as root
 Messages, and each Reply resolves and carries its own structured `mentions` with the same
 active-Member/Conversation-access rules as roots (see
@@ -978,8 +978,9 @@ mention-based Thread participation are delivered by ticket 17 on top of these re
 
 ### Direct messages in production
 
-Every active Member can start a 1:1 DM with any other active Member. A DM is fixed to exactly two
-participants, has no self-DM, group DM, leave, hide, or close, and is created only when its first
+Every active Member can start a 1:1 DM with any other active Member. With up to eight
+others it is a [group DM](v1-feature-reference.md#group-dms); the rest of this section is about DMs between
+two. A DM's participants are fixed; it has no self-DM, leave, hide, or close, and is created only when its first
 Message is sent. Migration 6 adds the `dm_conversations` table and triggers when the Workspace DO
 starts; upgrades run it automatically and it is safe on an existing data directory. DMs support
 single-level Threads and Replies, Unicode emoji Reactions, safe Markdown formatting, structured
@@ -992,7 +993,7 @@ adds migration 8 for Attachments, ticket 14 adds migration 9 (`messages.reaction
 and `message_reactions`), ticket 15 adds migration 10 for read positions and Thread participation,
 and ticket 16 adds migration 11 (`message_mentions`), and ticket 17 adds migration 12
 (`message_mentions_user_created_idx` and mention-participant backfill); the next migration
-number was 13 then (see [Schema migrations](#schema-migrations) for 13 to 34).
+number was 13 then (see [Schema migrations](#schema-migrations) for 13 to 35).
 
 - **Creation and sending:** `POST /api/dm/:recipientUserId/messages` requires an active session, a
   same-origin `Origin`, and an active recipient. The body is `{ "body", "clientMessageId",
@@ -1837,7 +1838,7 @@ you need to distinguish container stdout from stderr.
   memberships, DM participants, and Thread authors) and migration 11 (`message_mentions`) run
   automatically on upgrade of an existing data directory and are idempotent, as does migration 12
   (`message_mentions_user_created_idx` plus mention-created Thread-participant backfill). Migrations
-  13 to 34 are listed under [Schema migrations](#schema-migrations).
+  13 to 35 are listed under [Schema migrations](#schema-migrations).
   Ticket 10's realtime sockets use
   the hibernatable WebSocket API owned by the existing Workspace DO and add no persistence,
   migration, or env binding. Ticket 11's Threads and Replies reuse migration 5's
@@ -3495,8 +3496,8 @@ it writes anything and points here.
   backfill for existing Channel memberships, DM participants, and Thread authors, and ticket 16
   adds migration 11 (`message_mentions`) for structured Message Mentions, and ticket 17 adds
   migration 12 (`message_mentions_user_created_idx` and the mention-created Thread-participant
-  backfill). V1 shipped migrations 1–12. Migrations 13 to 34 are in the table below, and the next
-  free migration number is **35**; later changes append migrations 35+. Confirm the new commit's
+  backfill). V1 shipped migrations 1–12. Migrations 13 to 35 are in the table below, and the next
+  free migration number is **36**; later changes append migrations 36+. Confirm the new commit's
   migration numbers and tests before deploying.
 
   | Migration | Name | What it does |
@@ -3523,6 +3524,7 @@ it writes anything and points here.
   | 32 | `two_factor_sign_in` | Adds the empty tables for [two-factor sign-in](#two-factor-sign-in-in-production) and a column on `sessions` for which of its notices a device has dismissed. It is off for everyone. |
   | 33 | `channel_mentions` | Adds columns to `message_mentions` and `messages` for `@channel` and `@here`. Existing Messages alert nobody anew. |
   | 34 | `channel_rename_and_archive` | Lets a Channel's name change, adds `channel_previous_slugs` for its old names, and `channels.archived_at`. No Channel changes. |
+  | 35 | `group_direct_messages` | Adds the empty tables `group_dms` and `group_dm_participants`, and the view `dm_participants` over all DMs. Existing DMs stay as they are. |
 
 - Migration 23 (`backup_contract_and_r2_delete_grace`) prepares online backups. It adds two views
   that a backup reads from a copy of the database, `backup_contract` (the contract version, `1`,

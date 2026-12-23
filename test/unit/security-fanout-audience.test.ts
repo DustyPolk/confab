@@ -96,7 +96,7 @@ function setup(): Population {
     updateMember(sql, { actingUserId: id.admin, targetUserId: id.dee, role: "admin", status: null, ...BIG_LIMIT }, tick());
   });
   const dmResult = tx(harness, (sql) =>
-    sendDirectMessage(sql, { actingUserId: id.alice, recipientUserId: id.bob, conversationId: "cnv_dm", messageId: "msg_dm", body: "dm", attachmentIds: [], clientMessageId: "cm_dm" }, BIG_LIMIT, tick()),
+    sendDirectMessage(sql, { actingUserId: id.alice, recipientUserIds: [id.bob], conversationId: "cnv_dm", messageId: "msg_dm", body: "dm", attachmentIds: [], clientMessageId: "cm_dm" }, BIG_LIMIT, tick()),
   );
   if (dmResult.status !== "created") throw new Error(dmResult.status);
   const secretRoot = send(id.alice, SECRET, "secret");
@@ -187,6 +187,19 @@ const CASES: readonly AudienceCase[] = [
       hub.publishMessageCreated(harness.state, { message: dmRoot, createdConversationUserIds: [id.alice, id.bob] }),
     audience: { "conversation.updated": ["alice", "bob"], "message.created": ["alice", "bob"], "read-state.updated": ["bob"] },
     staleCandidates: [],
+  },
+  {
+    name: "publishMessageCreated for a new group DM",
+    publish: ({ harness, id }) => {
+      const recipients = [id.bob, id.pat, id.rex, id.eve];
+      const result = tx(harness, (sql) =>
+        sendDirectMessage(sql, { actingUserId: id.alice, recipientUserIds: recipients, conversationId: "cnv_group", messageId: "msg_group", body: "group", attachmentIds: [], clientMessageId: "cm_group" }, BIG_LIMIT, Date.now()),
+      );
+      if (result.status !== "created") throw new Error(result.status);
+      hub.publishMessageCreated(harness.state, { message: result.message, createdConversationUserIds: [id.alice, ...recipients] });
+    },
+    audience: { "conversation.updated": ["alice", "bob", "pat"], "message.created": ["alice", "bob", "pat"], "read-state.updated": ["bob", "pat"] },
+    staleCandidates: ["rex", "eve"],
   },
   {
     name: "publishReplyCreated in a private Channel",

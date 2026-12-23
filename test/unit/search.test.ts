@@ -400,7 +400,7 @@ describe("searchMessages and atomic FTS5 index maintenance (node:sqlite)", () =>
         sql,
         {
           actingUserId: "usr_bob",
-          recipientUserId: "usr_carol",
+          recipientUserIds: ["usr_carol"],
           conversationId: "cnv_dm_bc",
           messageId: "msg_dm",
           body: "Alpha private dm whisper",

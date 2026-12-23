@@ -7,6 +7,7 @@ import type {
   ConversationSummary,
   NotificationPreferenceLevel,
 } from "../shared/api";
+import { directMessageName, directMessagePeople } from "../shared/dm";
 import {
   formatUnreadBadgeCount,
   formatUnreadMentionCount,
@@ -83,6 +84,7 @@ import { dropOpeningAnswers } from "./opening-answers";
 import { createDefaultPushBrowser, listenForNotificationOpen, pushApi } from "./push-dom";
 import { createPushStore } from "./push-store";
 import { ProfileDialog, type ProfileTab } from "./ProfileDialog";
+import { DirectMessageAvatar } from "./DirectMessageAvatar";
 import { UserAvatar } from "./UserAvatar";
 import { TwoFactorNotices } from "./TwoFactorNotices";
 import { QuickSwitcher } from "./QuickSwitcher";
@@ -448,7 +450,7 @@ export function AppShell({
           .getSnapshot()
           .conversations?.find(
             (conversation) =>
-              conversation.kind === "dm" && conversation.dm?.counterpart.id === userId,
+              conversation.kind === "dm" && conversation.dm?.counterpart?.id === userId,
           );
         onNavigate(
           existing !== undefined
@@ -848,13 +850,12 @@ export function AppShell({
     } else if (isNewDmView) {
       title = `New message · ${workspace.name} · Confab`;
     } else if (dmConversationId !== null) {
-      const rawCounterpart =
-        conversations?.find((entry) => entry.kind === "dm" && entry.id === dmConversationId)?.dm
-          ?.counterpart ?? null;
-      const counterpart = rawCounterpart !== null ? resolveUser(rawCounterpart) : null;
+      const dm =
+        conversations?.find((entry) => entry.kind === "dm" && entry.id === dmConversationId)?.dm ??
+        null;
       title =
-        counterpart !== null
-          ? `Direct message with ${counterpart.displayName} · ${workspace.name} · Confab`
+        dm !== null
+          ? `Direct message with ${directMessageName(directMessagePeople(dm).map(resolveUser))} · ${workspace.name} · Confab`
           : `Direct message · ${workspace.name} · Confab`;
     } else if (isNamedChannelRoute && channelSlug !== null) {
       title = `#${channelSlug} · ${workspace.name} · Confab`;
@@ -949,7 +950,7 @@ export function AppShell({
           {
             id: conversation.id,
             lastActivityAt: conversation.lastActivityAt,
-            counterpart: resolveUser(conversation.dm.counterpart),
+            people: directMessagePeople(conversation.dm).map(resolveUser),
             unreadCount: conversation.unreadCount,
             unreadMentionCount: conversation.unreadMentionCount,
             notificationPreference: conversation.notificationPreference,
@@ -1348,10 +1349,13 @@ export function AppShell({
                           const current = dmConversationId === entry.id;
                           const isMuted = entry.notificationPreference === "muted";
                           const showRegularUnread = !isMuted && entry.unreadCount > 0;
+                          const everyone = entry.people
+                            .map(({ displayName, handle }) => `${displayName} (@${handle})`)
+                            .join(", ");
                           const dmTitle =
                             entry.lastActivityAt !== null
-                              ? `${entry.counterpart.displayName} (@${entry.counterpart.handle}) · Last activity: ${formatLastActivityTitle(entry.lastActivityAt)}`
-                              : `${entry.counterpart.displayName} (@${entry.counterpart.handle})`;
+                              ? `${everyone} · Last activity: ${formatLastActivityTitle(entry.lastActivityAt)}`
+                              : everyone;
                           return (
                             <li
                               className={`dm-item${showRegularUnread ? " dm-item--unread" : ""}${isMuted ? " is-muted" : ""}${current ? " channel-item--active" : ""}`}
@@ -1367,13 +1371,9 @@ export function AppShell({
                                 aria-current={current ? "page" : undefined}
                                 onClick={(event) => handleNavClick(event, href)}
                               >
-                                <UserAvatar
-                                  avatar={entry.counterpart.avatar}
-                                  size="xs"
-                                  presence={presence.statusOf(entry.counterpart.id)}
-                                />
+                                <DirectMessageAvatar people={entry.people} size="xs" showPresence />
                                 <span className="channel-link-label">
-                                  {entry.counterpart.displayName}
+                                  {directMessageName(entry.people)}
                                 </span>
                                 {isMuted ? (
                                   <span

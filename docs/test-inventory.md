@@ -244,6 +244,8 @@ Coverage in these tickets:
   validation (shared Message body/Attachment-ID/client-key rules, Attachment-only first Messages,
   explicit Reply and group-DM field rejection without echoing values), and DM idempotent-replay
   compatibility including the ordered Attachment list.
+- `test/unit/group-dm.test.ts` — the same people always getting the same group DM, who may be in one, that
+  nobody can be added or removed, and posting while others are deactivated.
 - `test/unit/password.test.ts` — PBKDF2-HMAC-SHA-256 published vectors, hash encoding/decoding,
   random salting, verification, and recorded parameters.
 - `test/unit/tokens.test.ts` — base64url, token/ID formats, SHA-256 vectors, constant-time compare.
@@ -396,6 +398,8 @@ Coverage in these tickets:
   isolation, window recovery); `GET /api/members` active-only picker data with exactly ID, Handle,
   display name, and derived Avatar (ordered, no emails/roles/status/timestamps), exclusion of
   deactivated Members, reactivation, and 401/405 handling.
+- `test/integration/group-dms.test.ts` — starting and continuing a group DM over HTTP, its limits and
+  errors, live updates, and nothing of it reaching anyone outside, Admins included.
 - `test/integration/channel-archive.test.ts` — goes through every route that writes: each one that
   changes something in a Channel is refused in an archived Channel, or is on a short list of what still
   works. Also restoring, searching, and what outsiders see.
@@ -707,6 +711,9 @@ Coverage in these tickets:
 - `test/browser/channel-settings.spec.ts` — renaming a Channel that someone else is typing in, links with
   old names, and an archived Channel being read-only everywhere until a member restores it. The same by
   touch is in `phone.spec.ts`.
+- `test/browser/group-dms.spec.ts` — choosing people without losing what is typed, the group appearing live
+  for the others, the list of who is in it, an Admin outside seeing nothing, and the same people getting the
+  same group. The same by touch is in `phone.spec.ts`.
 - `test/browser/channels.spec.ts` — public Channel creation in `/channels` with client validation
   (required, malformed, reserved), server duplicate-slug conflict, auto-join and navigation to the
   Channel view, directory join/open/leave with sidebar updates, public non-member join affordance

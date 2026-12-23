@@ -119,7 +119,9 @@ import {
 import {
   dmMessagePath,
   postDirectMessage,
+  postGroupMessage,
   sendDirectMessage,
+  sendGroupMessage,
   type DmConversationSummaryResult,
   type PostDirectMessageOptions,
 } from "./dms";
@@ -274,7 +276,9 @@ export {
   repliesPath,
   resolveWebSocketUrl,
   resolveWorkerdBinary,
+  postGroupMessage,
   sendDirectMessage,
+  sendGroupMessage,
   sendMessage,
   sendReply,
   startApp,

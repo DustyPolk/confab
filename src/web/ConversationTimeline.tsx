@@ -59,7 +59,7 @@ export type ConversationTimelineTarget = ConversationSyncTarget;
  */
 export type ConversationMentionScope =
   | { kind: "channel"; members: readonly MemberDirectoryEntry[] | null }
-  | { kind: "dm"; counterpart: MemberDirectoryEntry };
+  | { kind: "dm"; people: readonly MemberDirectoryEntry[] };
 
 export interface ConversationTimelineProps {
   target: ConversationTimelineTarget;
@@ -133,7 +133,8 @@ export function ConversationTimeline({
   const resetKey =
     target.kind === "conversation"
       ? `conversation:${target.conversationId}`
-      : `new_dm:${target.recipient.id}`;
+      : // Choosing other people keeps what is already typed.
+        "new_dm";
   const userId = session.user.id;
   const [selectedRootId, setSelectedRootId] = useState<string | null>(
     initialThreadRootId ?? null,
@@ -181,8 +182,12 @@ export function ConversationTimeline({
             ? "dm"
             : "none",
     channelMembers: mentionScope?.kind === "channel" ? mentionScope.members : null,
-    counterpart: mentionScope?.kind === "dm" ? mentionScope.counterpart : null,
-    recipient: target.kind === "new_dm" ? target.recipient : null,
+    otherPeople:
+      target.kind === "new_dm"
+        ? target.recipients
+        : mentionScope?.kind === "dm"
+          ? mentionScope.people
+          : undefined,
     session,
   });
 

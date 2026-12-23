@@ -54,6 +54,7 @@ const CHANNEL_KEYS = [
 ] as const;
 const CONVERSATION_PIN_KEYS = ["message", "pinnedAt", "pinnedBy", "rootSequence"] as const;
 const DM_SUMMARY_KEYS = ["counterpart"] as const;
+const GROUP_DM_SUMMARY_KEYS = ["counterpart", "group"] as const;
 const CONVERSATION_KEYS = [
   "channel",
   "dm",
@@ -272,6 +273,19 @@ export function assertDirectMessageSummary(
   response: ContractResponse,
   value: unknown,
 ): DirectMessageSummary {
+  if ((value as { counterpart?: unknown } | null)?.counterpart === null) {
+    const { group } = assertRecordWithExactKeys(
+      response,
+      value,
+      GROUP_DM_SUMMARY_KEYS,
+      "group DM summary",
+    );
+    if (!Array.isArray(group) || group.length < 2) {
+      fail(response, "A group DM summary must list at least two other people");
+    }
+    group.forEach((member) => assertMemberDirectoryEntry(response, member));
+    return value as unknown as DirectMessageSummary;
+  }
   const record = assertRecordWithExactKeys(response, value, DM_SUMMARY_KEYS, "DM summary");
   assertMemberDirectoryEntry(response, record.counterpart);
   return record as unknown as DirectMessageSummary;

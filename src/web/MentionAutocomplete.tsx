@@ -30,10 +30,8 @@ export interface UseMentionCandidatesParams {
   kind: MentionCandidatesKind;
   /** The open Channel's member list for `channel`, or null while it is not known. */
   channelMembers?: readonly MemberDirectoryEntry[] | null;
-  /** DM counterpart for `dm`; only participants are eligible. */
-  counterpart?: MemberDirectoryEntry | null;
-  /** Recipient for a not-yet-created DM (`new_dm`); only recipient and self are eligible. */
-  recipient?: MemberDirectoryEntry | null;
+  /** Everyone else in a `dm` or `new_dm`; only they and self are eligible. */
+  otherPeople?: readonly MemberDirectoryEntry[];
   session: AuthSessionResponse;
 }
 
@@ -50,8 +48,8 @@ function selfEntry(session: AuthSessionResponse): MemberDirectoryEntry {
 
 /**
  * The active Members who have access to the active Conversation, for Handle
- * autocomplete: the open Channel's member list for Channels, the two active
- * participants for DMs, and recipient plus self for a new DM. Non-members,
+ * autocomplete: the open Channel's member list for Channels, the active
+ * participants for DMs, and the chosen people plus self for a new DM. Non-members,
  * Members deactivated when the list was loaded, and inactive neighbors are never candidates. A failed
  * directory request leaves autocomplete empty instead of interrupting the
  * composer; a 401 still signs the tab out.
@@ -60,8 +58,7 @@ export function useMentionCandidates(params: UseMentionCandidatesParams): Member
   const {
     kind,
     channelMembers = null,
-    counterpart = null,
-    recipient = null,
+    otherPeople = NO_MEMBERS,
     session,
   } = params;
   const { resolveUser } = useUserIdentity();
@@ -80,17 +77,17 @@ export function useMentionCandidates(params: UseMentionCandidatesParams): Member
   );
 
   // Someone who joined after the directory was loaded is not in it yet.
-  const counterpartId = isDm ? (counterpart?.id ?? null) : null;
+  const otherIds = isDm ? otherPeople.map(({ id }) => id).join(",") : "";
   useEffect(() => {
     const loaded = directory.getSnapshot().value;
     if (
-      counterpartId !== null &&
+      otherIds !== "" &&
       loaded !== null &&
-      !loaded.some((member) => member.id === counterpartId)
+      otherIds.split(",").some((id) => !loaded.some((member) => member.id === id))
     ) {
       directory.refresh();
     }
-  }, [directory, counterpartId]);
+  }, [directory, otherIds]);
 
   const self = session.user;
   return useMemo(() => {
@@ -99,14 +96,13 @@ export function useMentionCandidates(params: UseMentionCandidatesParams): Member
       eligible = channelMembers ?? NO_MEMBERS;
     } else if (kind === "dm") {
       eligible = (activeMembers ?? NO_MEMBERS).filter(
-        ({ id }) => id === self.id || id === counterpartId,
+        ({ id }) => id === self.id || otherIds.split(",").includes(id),
       );
     } else if (kind === "new_dm") {
-      const others = recipient !== null && recipient.id !== self.id ? [recipient] : [];
-      eligible = [...others, selfEntry(session)];
+      eligible = [...otherPeople, selfEntry(session)];
     }
     return eligible.map(resolveUser);
-  }, [kind, channelMembers, activeMembers, counterpartId, recipient, self.id, session, resolveUser]);
+  }, [kind, channelMembers, activeMembers, otherIds, otherPeople, self.id, session, resolveUser]);
 }
 
 export interface UseMentionAutocompleteParams {

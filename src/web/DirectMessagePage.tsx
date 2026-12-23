@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
 import type {
   AuthSessionResponse,
@@ -6,16 +6,17 @@ import type {
   ConversationSummary,
   NotificationPreferenceLevel,
 } from "../shared/api";
+import { directMessageName, directMessagePeople } from "../shared/dm";
 import { LoadingNote, useConnection } from "./connection";
 import { ConversationPinsPanel } from "./ConversationPinsPanel";
 import { ConversationTimeline } from "./ConversationTimeline";
-import { PinIcon } from "./Icons";
+import { DirectMessageAvatar } from "./DirectMessageAvatar";
+import { GroupPeoplePanel } from "./GroupPeoplePanel";
+import { PinIcon, UsersIcon } from "./Icons";
 import { NotificationPreferencePicker } from "./NotificationPreferencePicker";
-import { usePresence } from "./presence";
 import { useOpenedConversations } from "./opened-conversations-context";
 import { useConversationPins } from "./use-conversation-pins";
 import { useUserIdentity } from "./user-identity";
-import { UserAvatar } from "./UserAvatar";
 import { DIRECT_MESSAGE_NEW_PATH, dmConversationPath, handleSpaLinkClick } from "./router";
 
 interface DirectMessagePageProps {
@@ -47,12 +48,12 @@ interface DirectMessagePageProps {
 }
 
 /**
- * One existing 1:1 DM view. The counterpart header and shared Message timeline
+ * One existing DM view, of two people or a group. The header and shared Message timeline
  * are shown only when the DM Conversation appears in the acting Member's
- * Conversations, which the server returns only for its two fixed participants.
+ * Conversations, which the server returns only for its fixed participants.
  * Unknown Conversation IDs, DMs the Member does not participate in, and
  * non-participant Admins all get one generic unavailable state that reveals no
- * existence, participant, or Message data. DMs have no Members panel and no
+ * existence, participant, or Message data. A group can show who is in it; DMs have no
  * leave/hide/close control.
  */
 export function DirectMessagePage({
@@ -73,22 +74,26 @@ export function DirectMessagePage({
 }: DirectMessagePageProps): React.JSX.Element {
   const { serverReached } = useConnection();
   const { resolveUser } = useUserIdentity();
-  const presence = usePresence();
-  const [pinsOpen, setPinsOpen] = useState(false);
+  /** What is open beside the Messages, apart from a Thread. */
+  const [pane, setPane] = useState<"pins" | "people" | null>(null);
   const conversation =
     conversations?.find(
       (entry) => entry.kind === "dm" && entry.id === conversationId && entry.dm !== null,
     ) ?? null;
-  const rawCounterpart = conversation?.dm?.counterpart ?? null;
-  const counterpart = rawCounterpart !== null ? resolveUser(rawCounterpart) : null;
+  const dm = conversation?.dm ?? null;
+  const people = useMemo(
+    () => (dm === null ? [] : directMessagePeople(dm).map(resolveUser)),
+    [dm, resolveUser],
+  );
+  const mentionScope = useMemo(() => ({ kind: "dm" as const, people }), [people]);
 
   useEffect(() => {
-    setPinsOpen(false);
+    setPane(null);
   }, [conversationId]);
 
   useEffect(() => {
     if (initialThreadRootId !== null) {
-      setPinsOpen(false);
+      setPane(null);
     }
   }, [initialThreadRootId]);
 
@@ -109,39 +114,41 @@ export function DirectMessagePage({
   const handleThreadRouteChange = useCallback(
     (rootMessageId: string | null): void => {
       if (rootMessageId !== null) {
-        setPinsOpen(false);
+        setPane(null);
       }
       onThreadRouteChange?.(rootMessageId);
     },
     [onThreadRouteChange],
   );
 
-  const handleTogglePins = useCallback((): void => {
-    setPinsOpen((open) => {
-      const next = !open;
-      if (next && initialThreadRootId !== null) {
-        onThreadRouteChange?.(null);
-      }
-      return next;
-    });
-  }, [initialThreadRootId, onThreadRouteChange]);
+  function togglePane(toggled: "pins" | "people"): void {
+    const next = pane === toggled ? null : toggled;
+    if (next !== null && initialThreadRootId !== null) {
+      onThreadRouteChange?.(null);
+    }
+    setPane(next);
+  }
 
-  if (conversation !== null && counterpart !== null) {
+  const [counterpart] = people;
+  if (conversation !== null && counterpart !== undefined) {
+    const isGroup = people.length > 1;
+    const name = directMessageName(people);
     return (
       <div className="channel-view dm-view">
         <header className="conversation-header dm-header">
           <div className="dm-header-identity">
-            <UserAvatar
-              avatar={counterpart.avatar}
+            <DirectMessageAvatar
+              people={people}
               size="sm"
-              className="dm-header-avatar"
               testId="dm-counterpart-avatar"
-              presence={presence.statusOf(counterpart.id)}
+              showPresence
             />
             <div className="dm-header-copy">
-              <h2>{counterpart.displayName}</h2>
+              <h2 title={isGroup ? name : undefined}>{name}</h2>
               <p className="conversation-subtitle">
-                @{counterpart.handle} · Direct message in {session.workspace.name}
+                {isGroup
+                  ? `Group message in ${session.workspace.name}`
+                  : `@${counterpart.handle} · Direct message in ${session.workspace.name}`}
               </p>
             </div>
           </div>
@@ -157,10 +164,10 @@ export function DirectMessagePage({
               type="button"
               className="channel-members-trigger conversation-pins-trigger"
               data-testid="conversation-pins-toggle"
-              aria-expanded={pinsOpen}
+              aria-expanded={pane === "pins"}
               aria-label={pins.pinCount > 0 ? `Pins (${pins.pinCount})` : "Pins"}
               title="View pinned messages"
-              onClick={handleTogglePins}
+              onClick={() => togglePane("pins")}
             >
               <PinIcon size={14} />
               <span>Pins</span>
@@ -170,19 +177,34 @@ export function DirectMessagePage({
                 </span>
               ) : null}
             </button>
+
+            {isGroup ? (
+              <button
+                type="button"
+                className="channel-members-trigger"
+                data-testid="group-people-toggle"
+                aria-expanded={pane === "people"}
+                aria-label={`People (${people.length + 1})`}
+                title="View who is in this group"
+                onClick={() => togglePane("people")}
+              >
+                <UsersIcon size={15} />
+                <span>{people.length + 1}</span>
+              </button>
+            ) : null}
           </div>
         </header>
 
         <ConversationTimeline
           target={{ kind: "conversation", conversationId }}
           session={session}
-          regionLabel={`Messages with ${counterpart.displayName}`}
-          placeholder={`Message @${counterpart.handle}`}
-          emptyDescription={`Messages with ${counterpart.displayName} will appear here.`}
+          regionLabel={`Messages with ${name}`}
+          placeholder={isGroup ? "Message the group" : `Message @${counterpart.handle}`}
+          emptyDescription={`Messages with ${name} will appear here.`}
           onSignedOut={onSignedOut}
           onRefreshConversations={onRefreshConversations}
           onAccessLost={handleAccessLost}
-          mentionScope={{ kind: "dm", counterpart }}
+          mentionScope={mentionScope}
           onConversationReadState={onConversationReadState}
           initialThreadRootId={initialThreadRootId}
           targetMessageSequence={targetMessageSequence}
@@ -194,7 +216,7 @@ export function DirectMessagePage({
           onPinMessage={pins.pinMessage}
           onUnpinMessage={pins.unpinMessage}
           rightPane={
-            pinsOpen ? (
+            pane === "pins" ? (
               <ConversationPinsPanel
                 conversationPath={dmConversationPath(conversationId)}
                 currentUserId={session.user.id}
@@ -204,7 +226,13 @@ export function DirectMessagePage({
                 onRetry={pins.retry}
                 onUnpin={pins.unpinMessage}
                 onNavigate={onNavigate}
-                onClose={() => setPinsOpen(false)}
+                onClose={() => setPane(null)}
+              />
+            ) : pane === "people" && isGroup ? (
+              <GroupPeoplePanel
+                self={resolveUser(session.user)}
+                people={people}
+                onClose={() => setPane(null)}
               />
             ) : null
           }
@@ -260,7 +288,7 @@ export function DirectMessagePage({
       <section className="channel-denied" aria-label="Direct message unavailable">
         <p className="empty-title">You cannot open this direct message</p>
         <p className="muted">
-          Direct messages are visible only to their two participants. Check the link, or start a
+          Direct messages are visible only to the people in them. Check the link, or start a
           new direct message.
         </p>
         <div className="form-actions">

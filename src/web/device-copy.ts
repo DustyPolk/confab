@@ -184,7 +184,9 @@ function isSavedShell(value: unknown, userId: string): value is SavedShell {
         hasStrings(entry, "id", "kind") &&
         (entry.kind === "channel"
           ? isRecord(entry.channel) && hasStrings(entry.channel, "id", "slug")
-          : isRecord(entry.dm) && isPerson(entry.dm.counterpart)),
+          : isRecord(entry.dm) &&
+            (isPerson(entry.dm.counterpart) ||
+              (Array.isArray(entry.dm.group) && entry.dm.group.every(isPerson)))),
     )
   );
 }

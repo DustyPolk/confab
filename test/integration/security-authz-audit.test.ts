@@ -6,6 +6,7 @@ import {
   connectRealtime,
   createChannel,
   joinViaInvite,
+  postGroupMessage,
   sendDirectMessage,
   sendMessage,
   sendReply,
@@ -25,6 +26,7 @@ import type {
   ConversationListResponse,
   MentionListResponse,
   SearchResponse,
+  SendDirectMessageResponse,
 } from "../../src/shared/api";
 
 /**
@@ -67,6 +69,9 @@ interface World {
   rootId: string;
   replyId: string;
   dmMessageId: string;
+  groupId: string;
+  groupMessageId: string;
+  groupAttachmentId: string;
   publicMessageId: string;
   attachmentId: string;
   dmAttachmentId: string;
@@ -143,6 +148,20 @@ async function buildWorld(app: RunningApp): Promise<World> {
     attachmentIds: [dmUpload.attachment.id],
   });
 
+  // Alice, bob, and carol share a group DM. Eve and the Admin are not in it.
+  const carol = await member(app, admin.client, "carol-authz");
+  const groupUpload = await uploadPendingAttachment(alice.client, {
+    filename: "group-secret.png",
+    contentType: "image/png",
+    bytes: tinyPngBytes(),
+  });
+  const group = (
+    await postGroupMessage(alice.client, [bob.id, carol.id], {
+      body: "pangolingroup note cc @eve-authz @admin-authz",
+      attachmentIds: [groupUpload.attachment.id],
+    })
+  ).json<SendDirectMessageResponse>();
+
   const publicChannel = await createChannel(alice.client, { slug: uniqueChannelSlug("open"), visibility: "public" });
   const publicMessage = await sendMessage(alice.client, publicChannel.channel.id, { body: "public note" });
   const eveChannel = await createChannel(eve.client, { slug: uniqueChannelSlug("eve"), visibility: "public" });
@@ -161,6 +180,9 @@ async function buildWorld(app: RunningApp): Promise<World> {
     rootId: root.message.id,
     replyId: reply.message.id,
     dmMessageId: dm.message.id,
+    groupId: group.conversation.id,
+    groupMessageId: group.message.id,
+    groupAttachmentId: groupUpload.attachment.id,
     publicMessageId: publicMessage.message.id,
     attachmentId: upload.attachment.id,
     dmAttachmentId: dmAttachment(dm.message),
@@ -238,9 +260,11 @@ describe("security audit: authorization and data isolation", () => {
         ...channelProbes(w.privateId, w.bob.id),
       ];
       const dmProbes = conversationProbes(w.dmId, w.dmMessageId, w.dmAttachmentId);
+      const groupProbes = conversationProbes(w.groupId, w.groupMessageId, w.groupAttachmentId);
       for (const [name, actor] of [["eve (outsider)", w.eve], ["admin (non-member)", w.admin]] as const) {
         await expectProbes(name, actor.client, privateProbes);
         await expectProbes(name, actor.client, dmProbes);
+        await expectProbes(name, actor.client, groupProbes);
       }
 
       // Probing a real private Message ID and a made-up ID returns byte-identical bodies.
@@ -275,6 +299,7 @@ describe("security audit: authorization and data isolation", () => {
       const sidebar = (await w.eve.client.get("/api/conversations")).json<ConversationListResponse>();
       expect(sidebar.conversations.map((entry) => entry.id)).not.toContain(w.privateId);
       expect(sidebar.conversations.map((entry) => entry.id)).not.toContain(w.dmId);
+      expect(sidebar.conversations.map((entry) => entry.id)).not.toContain(w.groupId);
       const directory = (await w.eve.client.get("/api/channels")).json<{ channels: Array<{ id: string }> }>();
       expect(directory.channels.map((entry) => entry.id)).not.toContain(w.privateId);
       const thread = (await w.alice.client.get(`/api/conversations/${w.privateId}/threads/${w.rootId}`)).json<{
@@ -330,10 +355,11 @@ describe("security audit: authorization and data isolation", () => {
       const insider = (await search(w.bob.client, "zebraquokka")).json<SearchResponse>();
       expect(insider.results.map((r) => r.messageId)).toContain(w.rootId);
 
-      const privateIds = new Set([w.privateId, w.dmId]);
+      const privateIds = new Set([w.privateId, w.dmId, w.groupId]);
       const payloads = [
         "zebraquokka",
         "ocelotdm",
+        "pangolingroup",
         `in:#${w.privateSlug}`,
         `in:#${w.privateSlug} zebraquokka`,
         "from:@alice-authz zebraquokka",
@@ -373,6 +399,7 @@ describe("security audit: authorization and data isolation", () => {
       for (const actor of [w.eve, w.admin]) {
         const mentions = (await actor.client.get("/api/mentions")).json<MentionListResponse>();
         expect(mentions.mentions.map((m) => m.messageId)).not.toContain(w.replyId);
+        expect(mentions.mentions.map((m) => m.messageId)).not.toContain(w.groupMessageId);
       }
 
       // After removal, the removed member loses search, Mentions, attachment, and edit access.
@@ -395,7 +422,7 @@ describe("security audit: authorization and data isolation", () => {
       const bobSocket = await connectRealtime(app, w.bob.client);
       const eveSocket = await connectRealtime(app, w.eve.client);
       const adminSocket = await connectRealtime(app, w.admin.client);
-      const needles = [w.privateId, w.dmId, w.rootId, w.replyId, w.dmMessageId, "zebraquokka", "ocelotdm"];
+      const needles = [w.privateId, w.dmId, w.rootId, w.replyId, w.dmMessageId, w.groupId, "zebraquokka", "ocelotdm", "pangolingroup"];
 
       const sent = await sendMessage(w.alice.client, w.privateId, { body: "zebraquokka realtime @eve-authz @bob-authz" });
       await waitForRealtimeEvent(bobSocket, "message.created", (e) => e.payload.message.id === sent.message.id);
@@ -411,6 +438,8 @@ describe("security audit: authorization and data isolation", () => {
       await waitForRealtimeEvent(bobSocket, "message.created", (e) => e.payload.rootMessageId === sent.message.id);
       const dm = await sendDirectMessage(w.alice.client, w.bob.id, { body: "ocelotdm realtime" });
       await waitForRealtimeEvent(bobSocket, "message.created", (e) => e.payload.message.id === dm.message.id);
+      const group = await sendMessage(w.alice.client, w.groupId, { body: "pangolingroup realtime @eve-authz" });
+      await waitForRealtimeEvent(bobSocket, "message.created", (e) => e.payload.message.id === group.message.id);
       await w.alice.client.delete(`/api/messages/${sent.message.id}`);
       await waitForRealtimeEvent(bobSocket, "message.deleted", (e) => e.payload.message.id === sent.message.id);
       await settle();

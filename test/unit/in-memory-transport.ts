@@ -73,7 +73,7 @@ export interface InMemoryTransportHandlers {
     input: SendMessageTransportInput,
   ) => Promise<SendMessageResponse>;
   sendDirectMessage?: (
-    recipientUserId: string,
+    recipientUserIds: readonly string[],
     input: SendMessageTransportInput,
   ) => Promise<SendDirectMessageResponse>;
   fetchThread?: (
@@ -115,7 +115,7 @@ export interface InMemoryTransportCalls {
     input: SendMessageTransportInput;
   }>;
   readonly sendDirectMessage: Array<{
-    recipientUserId: string;
+    recipientUserIds: readonly string[];
     input: SendMessageTransportInput;
   }>;
   readonly fetchThread: Array<{
@@ -222,10 +222,10 @@ export function createInMemoryWebTransport(
         ? handlers.sendMessage(conversationId, input)
         : unconfigured("sendMessage");
     },
-    sendDirectMessage(recipientUserId, input) {
-      calls.sendDirectMessage.push({ recipientUserId, input });
+    sendDirectMessage(recipientUserIds, input) {
+      calls.sendDirectMessage.push({ recipientUserIds, input });
       return handlers.sendDirectMessage !== undefined
-        ? handlers.sendDirectMessage(recipientUserId, input)
+        ? handlers.sendDirectMessage(recipientUserIds, input)
         : unconfigured("sendDirectMessage");
     },
     fetchThread(conversationId, rootMessageId, options) {

@@ -1171,6 +1171,21 @@
     min-height: 40px;
   }
 
+  .channel-member-row > .button {
+    min-height: 44px;
+  }
+
+  .new-dm-person .button--icon {
+    width: 44px;
+    height: 44px;
+  }
+
+  /* Eight chosen people must not push the Message box off a phone */
+  .new-dm-people {
+    max-height: 158px;
+    overflow-y: auto;
+  }
+
   .member-picker input,
   .invite-link-input,
   .reaction-picker-input,

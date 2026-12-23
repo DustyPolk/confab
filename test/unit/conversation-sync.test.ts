@@ -383,7 +383,7 @@ describe("createConversationSyncEngine", () => {
     });
 
     const engine = createConversationSyncEngine({
-      target: { kind: "new_dm", recipient: BOB },
+      target: { kind: "new_dm", recipients: [BOB] },
       currentUser: ADA,
       transport,
       callbacks: {
@@ -401,10 +401,41 @@ describe("createConversationSyncEngine", () => {
 
     await engine.send({ body: "Hi Bob" });
     expect(transport.calls.sendDirectMessage).toHaveLength(1);
-    expect(transport.calls.sendDirectMessage[0]!.recipientUserId).toBe("usr_bob");
+    expect(transport.calls.sendDirectMessage[0]!.recipientUserIds).toEqual(["usr_bob"]);
     expect(sentCallbacks).toHaveLength(1);
     expect(sentCallbacks[0]!.conversation.id).toBe("cnv_dm_bob");
 
+    engine.dispose();
+  });
+
+  it("keeps a failed first Message when the people change, and retries it to the new ones", async () => {
+    let refuse = true;
+    const transport = createInMemoryWebTransport({
+      sendDirectMessage: async (_recipientIds, input) => {
+        if (refuse) {
+          throw new Error("refused");
+        }
+        return {
+          conversation: { id: "cnv_dm_bob" } as ConversationSummary,
+          message: makeMessage({ body: input.body, clientMessageId: input.clientMessageId }),
+        };
+      },
+    });
+    const engine = createConversationSyncEngine({
+      target: { kind: "new_dm", recipients: [BOB, ADA] },
+      currentUser: ADA,
+      transport,
+      callbacks: {},
+    });
+    await engine.send({ body: "Hi" });
+    const [failed] = engine.getSnapshot().timeline.entries;
+    expect(failed).toMatchObject({ kind: "local", state: "failed", body: "Hi" });
+
+    refuse = false;
+    engine.setRecipients([BOB]);
+    await engine.retry(failed as LocalEntry);
+    expect(transport.calls.sendDirectMessage.at(-1)!.recipientUserIds).toEqual(["usr_bob"]);
+    expect(engine.getSnapshot().timeline.entries).toMatchObject([{ kind: "sent" }]);
     engine.dispose();
   });
 

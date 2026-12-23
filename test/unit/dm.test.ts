@@ -223,7 +223,7 @@ describe("DM send input validation", () => {
       expect(result.ok, field).toBe(false);
       if (!result.ok) {
         expect(Object.keys(result.fields), field).toEqual([field]);
-        expect(result.fields[field], field).toMatch(/group direct messages/i);
+        expect(result.fields[field], field).toMatch(/one person/i);
         expect(JSON.stringify(result.fields), field).not.toContain("Hello");
       }
     }
@@ -348,14 +348,14 @@ describe("DM Conversation read vs post access when a DM participant is deactivat
       conversationId: "cnv_dm",
       kind: "dm",
       visibility: null,
-      counterpartUserId: "usr_bob",
+      otherUserIds: ["usr_bob"],
     });
     expect(checkConversationPostAccess(sql, "cnv_dm", "usr_alice")).toEqual({
       status: "allowed",
       conversationId: "cnv_dm",
       kind: "dm",
       visibility: null,
-      counterpartUserId: "usr_bob",
+      otherUserIds: ["usr_bob"],
     });
 
     // Deactivate Bob: Alice keeps read access, loses post access.
@@ -365,7 +365,7 @@ describe("DM Conversation read vs post access when a DM participant is deactivat
       conversationId: "cnv_dm",
       kind: "dm",
       visibility: null,
-      counterpartUserId: "usr_bob",
+      otherUserIds: ["usr_bob"],
     });
     expect(checkConversationPostAccess(sql, "cnv_dm", "usr_alice")).toEqual({
       status: "dm_participant_not_active",

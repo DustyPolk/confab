@@ -1,18 +1,18 @@
 /**
- * 1:1 DM creation and sends against the Workspace DO database.
+ * DM creation and sends against the Workspace DO database.
  *
- * A DM is fixed to exactly two distinct Users and is created atomically with
- * its first Message: the caller runs this inside one DO `transactionSync`, so
- * concurrent first Messages between the same two Members resolve to one
- * unique unordered participant pair and one DM Conversation. Existing DMs send
+ * A DM is fixed to two distinct Users, or to 3 to 9 in a group, and is created
+ * atomically with its first Message: the caller runs this inside one DO
+ * `transactionSync`, so concurrent first Messages between the same Members
+ * resolve to one DM Conversation. Existing DMs send
  * through the same Message rules as Channels (access re-check, per-Conversation
  * sequence, per-author idempotency, conflicts, and Message limits).
  *
  * Business rules enforced here:
  * - only an active Member may send; self-DMs and inactive/unknown recipients
  *   are rejected before any write;
- * - an existing DM for the pair is reused; otherwise the Conversation, fixed
- *   participant pair, and sequence-1 first Message are inserted in this one
+ * - an existing DM of the same people is reused; otherwise the Conversation, its
+ *   fixed participants, and sequence-1 first Message are inserted in this one
  *   transaction;
  * - a retry with the same author, client key, target, body, and ordered
  *   Attachment list returns the original Message and Conversation without
@@ -22,13 +22,13 @@
  *   owned by the sender; Attachments are validated before the DM Conversation
  *   is created so a rejected claim never leaves an empty DM behind;
  * - a newly created DM initializes the creator's Conversation read position at
- *   its first Message and leaves the recipient unread; later sends never
- *   auto-advance either participant;
+ *   its first Message and leaves the others unread; later sends never
+ *   auto-advance anyone;
  * - no emails appear in results, and Message bodies/client keys are never
  *   logged.
  */
 import type { ConversationSummary, Message } from "../../shared/api";
-import { resolveDirectMessagePair } from "../../shared/dm";
+import { groupParticipantsKey, resolveDirectMessagePair } from "../../shared/dm";
 import type { RateLimitConfig } from "../config";
 import type { AttachmentClaimError } from "./attachments";
 import { isActiveMember } from "./auth";
@@ -39,35 +39,68 @@ import { consumeRateLimit, messageSendRateLimitBucket } from "./rate-limit";
 import { initializeConversationReadPosition } from "./read-state";
 import type { DomainSqlStorage } from "./sql-storage";
 
-type RecipientRow = {
-  id: string;
-  status: string;
-};
+/** Where one set of people is stored: how to find their DM, and how to create it. */
+interface ParticipantStore {
+  find(): string | null;
+  /** Adds the participants of the new Conversation `conversationId`. */
+  create(conversationId: string, createdAt: string): void;
+}
 
-type DmRow = {
-  conversation_id: string;
-};
+function pairStore(sql: DomainSqlStorage, userLowId: string, userHighId: string): ParticipantStore {
+  return {
+    find: () =>
+      sql
+        .exec<{ conversation_id: string }>(
+          "SELECT conversation_id FROM dm_conversations WHERE user_low_id = ? AND user_high_id = ?",
+          userLowId,
+          userHighId,
+        )
+        .toArray()[0]?.conversation_id ?? null,
+    create: (conversationId, createdAt) => {
+      sql.exec(
+        `INSERT INTO dm_conversations (conversation_id, user_low_id, user_high_id, created_at)
+         VALUES (?, ?, ?, ?)`,
+        conversationId,
+        userLowId,
+        userHighId,
+        createdAt,
+      );
+    },
+  };
+}
 
-function findDmConversationId(
-  sql: DomainSqlStorage,
-  userLowId: string,
-  userHighId: string,
-): string | null {
-  const row = sql
-    .exec<DmRow>(
-      `SELECT conversation_id
-         FROM dm_conversations
-        WHERE user_low_id = ? AND user_high_id = ?`,
-      userLowId,
-      userHighId,
-    )
-    .toArray()[0];
-  return row?.conversation_id ?? null;
+function groupStore(sql: DomainSqlStorage, userIds: readonly string[]): ParticipantStore {
+  const key = groupParticipantsKey(userIds);
+  return {
+    find: () =>
+      sql
+        .exec<{ conversation_id: string }>(
+          "SELECT conversation_id FROM group_dms WHERE participants_key = ?",
+          key,
+        )
+        .toArray()[0]?.conversation_id ?? null,
+    create: (conversationId, createdAt) => {
+      sql.exec(
+        "INSERT INTO group_dms (conversation_id, participants_key, created_at) VALUES (?, ?, ?)",
+        conversationId,
+        key,
+        createdAt,
+      );
+      for (const userId of userIds) {
+        sql.exec(
+          "INSERT INTO group_dm_participants (conversation_id, user_id) VALUES (?, ?)",
+          conversationId,
+          userId,
+        );
+      }
+    },
+  };
 }
 
 export interface SendDirectMessageInput {
   actingUserId: string;
-  recipientUserId: string;
+  /** Everyone it is for: one person, or 2 to 8 distinct people for a group. */
+  recipientUserIds: readonly string[];
   /** Candidate Conversation ID; used only when this send creates the DM. */
   conversationId: string;
   /** Opaque Message ID generated by the Worker for a new Message. */
@@ -102,9 +135,9 @@ export type SendDirectMessageResult =
   | { status: "rate_limited"; retryAfterSeconds: number };
 
 /**
- * Sends one root Message to the 1:1 DM with `recipientUserId`, creating the
- * fixed two-participant DM Conversation and its first Message atomically when
- * no DM exists yet. Existing DMs send through the shared Conversation rules
+ * Sends one root Message to the DM with `recipientUserIds`, creating the DM
+ * Conversation with its fixed participants and its first Message atomically when
+ * these people have none yet. Existing DMs send through the shared Conversation rules
  * and share the per-Member `messageSend` rate limit.
  */
 export function sendDirectMessage(
@@ -129,29 +162,42 @@ export function sendDirectMessage(
     return { status: "rate_limited", retryAfterSeconds: rate.retryAfterSeconds };
   }
 
-  const pairResult = resolveDirectMessagePair(input.actingUserId, input.recipientUserId);
-  if (!pairResult.ok) {
+  const { actingUserId, recipientUserIds } = input;
+  const [firstRecipientId] = recipientUserIds;
+  if (firstRecipientId === undefined || recipientUserIds.includes(actingUserId)) {
     return { status: "self_dm" };
   }
-  const { pair } = pairResult;
+  let store: ParticipantStore;
+  if (recipientUserIds.length === 1) {
+    const pairResult = resolveDirectMessagePair(actingUserId, firstRecipientId);
+    if (!pairResult.ok) {
+      return { status: "self_dm" };
+    }
+    store = pairStore(sql, pairResult.pair.userLowId, pairResult.pair.userHighId);
+  } else {
+    store = groupStore(sql, [actingUserId, ...recipientUserIds]);
+  }
 
-  const recipient = sql
-    .exec<RecipientRow>(
-      `SELECT u.id, m.status
-         FROM users u
-         JOIN memberships m ON m.user_id = u.id
-        WHERE u.id = ?`,
-      input.recipientUserId,
-    )
-    .toArray()[0];
-  if (recipient === undefined) {
+  const statuses = recipientUserIds.map(
+    (recipientUserId) =>
+      sql
+        .exec<{ status: string }>(
+          `SELECT m.status
+             FROM users u
+             JOIN memberships m ON m.user_id = u.id
+            WHERE u.id = ?`,
+          recipientUserId,
+        )
+        .toArray()[0]?.status,
+  );
+  if (statuses.includes(undefined)) {
     return { status: "recipient_not_found" };
   }
-  if (recipient.status !== "active") {
+  if (statuses.some((status) => status !== "active")) {
     return { status: "recipient_not_active" };
   }
 
-  const existingConversationId = findDmConversationId(sql, pair.userLowId, pair.userHighId);
+  const existingConversationId = store.find();
   if (existingConversationId !== null) {
     const access = checkConversationAccess(sql, existingConversationId, input.actingUserId);
     if (access.status !== "allowed" || access.kind !== "dm") {
@@ -175,14 +221,7 @@ export function sendDirectMessage(
                 targetConversationId,
                 createdAt,
               );
-              sql.exec(
-                `INSERT INTO dm_conversations (conversation_id, user_low_id, user_high_id, created_at)
-                 VALUES (?, ?, ?, ?)`,
-                targetConversationId,
-                pair.userLowId,
-                pair.userHighId,
-                createdAt,
-              );
+              store.create(targetConversationId, createdAt);
               createdConversation = true;
             }
           : undefined,
@@ -199,8 +238,8 @@ export function sendDirectMessage(
     case "replayed": {
       if (createdConversation) {
         // A newly created DM starts with the creator's read position at its
-        // first Message; the recipient has no position (0), so that first
-        // Message is Unread for them. Later sends never auto-advance either.
+        // first Message; the others have no position (0), so that first
+        // Message is Unread for them. Later sends never auto-advance anyone.
         initializeConversationReadPosition(sql, targetConversationId, input.actingUserId, nowMs);
       }
       const conversation = buildDirectMessageSummary(sql, targetConversationId, input.actingUserId);
