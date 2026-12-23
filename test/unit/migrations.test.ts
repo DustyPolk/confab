@@ -521,7 +521,9 @@ describe("application migrations", () => {
       for (const migration of MIGRATIONS.filter((candidate) => candidate.version <= 17)) {
         for (const statement of migration.statements) db.exec(statement);
       }
-      // Search reads these columns of a later migration.
+      // Search reads these from later migrations.
+      db.exec("ALTER TABLE channels ADD COLUMN archived_at TEXT DEFAULT NULL");
+      db.exec("CREATE TABLE channel_previous_slugs (conversation_id TEXT, slug TEXT, until TEXT)");
       db.exec("ALTER TABLE messages ADD COLUMN channel_mention TEXT");
       db.exec("ALTER TABLE message_mentions ADD COLUMN by_handle INTEGER NOT NULL DEFAULT 1");
       db.exec(`

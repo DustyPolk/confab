@@ -32,6 +32,8 @@ function channelSummary(
       isGeneral: slug === "general",
       joined: true,
       topic: null,
+      archivedAt: null,
+      previousSlugs: [],
     },
     dm: null,
     lastActivityAt: null,

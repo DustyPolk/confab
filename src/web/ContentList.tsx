@@ -1,6 +1,7 @@
 import { useRef, useState, type ReactNode } from "react";
 
 import { ApiRequestError } from "./api";
+import { useIsArchived } from "./archived";
 import type { ContentNoun } from "./ContentHeading";
 import { PlusIcon } from "./Icons";
 
@@ -40,6 +41,7 @@ export function ContentList<T>({
   emptyTitle,
   onSignedOut,
 }: ContentListProps<T>): React.JSX.Element {
+  const archived = useIsArchived();
   const nameField = useRef<HTMLInputElement>(null);
   const [name, setName] = useState("");
   const [creating, setCreating] = useState(false);
@@ -84,13 +86,15 @@ export function ContentList<T>({
             {title}
           </h3>
         </div>
-        <button
-          type="button"
-          className="button button--primary project-new"
-          onClick={() => nameField.current?.focus()}
-        >
-          New
-        </button>
+        {archived ? null : (
+          <button
+            type="button"
+            className="button button--primary project-new"
+            onClick={() => nameField.current?.focus()}
+          >
+            New
+          </button>
+        )}
       </div>
       {error !== null ? (
         <div className="projects-state">
@@ -123,48 +127,50 @@ export function ContentList<T>({
             <tbody>
               {items.map(renderRow)}
             </tbody>
-            <tfoot>
-              <tr>
-                <td colSpan={columns.length}>
-                  <form
-                    className="task-add"
-                    // The plus sign and the empty space beside the field look tappable too.
-                    onClick={(event) => {
-                      if (!(event.target instanceof HTMLButtonElement)) {
-                        nameField.current?.focus();
-                      }
-                    }}
-                    onSubmit={(event) => {
-                      event.preventDefault();
-                      void handleCreate();
-                    }}
-                  >
-                    <PlusIcon size={16} />
-                    <input
-                      ref={nameField}
-                      aria-label={`New ${noun} name`}
-                      value={name}
-                      maxLength={nameMaxLength}
-                      placeholder={`New ${noun}`}
-                      autoComplete="off"
-                      enterKeyHint="done"
-                      readOnly={creating}
-                      aria-invalid={createError !== null ? true : undefined}
-                      aria-describedby={createError !== null ? "new-item-error" : undefined}
-                      onChange={(event) => {
-                        setName(event.target.value);
-                        setCreateError(null);
+            {archived ? null : (
+              <tfoot>
+                <tr>
+                  <td colSpan={columns.length}>
+                    <form
+                      className="task-add"
+                      // The plus sign and the empty space beside the field look tappable too.
+                      onClick={(event) => {
+                        if (!(event.target instanceof HTMLButtonElement)) {
+                          nameField.current?.focus();
+                        }
                       }}
-                    />
-                    {name.trim() === "" ? null : (
-                      <button type="submit" className="task-add-submit" disabled={creating}>
-                        Create
-                      </button>
-                    )}
-                  </form>
-                </td>
-              </tr>
-            </tfoot>
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        void handleCreate();
+                      }}
+                    >
+                      <PlusIcon size={16} />
+                      <input
+                        ref={nameField}
+                        aria-label={`New ${noun} name`}
+                        value={name}
+                        maxLength={nameMaxLength}
+                        placeholder={`New ${noun}`}
+                        autoComplete="off"
+                        enterKeyHint="done"
+                        readOnly={creating}
+                        aria-invalid={createError !== null ? true : undefined}
+                        aria-describedby={createError !== null ? "new-item-error" : undefined}
+                        onChange={(event) => {
+                          setName(event.target.value);
+                          setCreateError(null);
+                        }}
+                      />
+                      {name.trim() === "" ? null : (
+                        <button type="submit" className="task-add-submit" disabled={creating}>
+                          Create
+                        </button>
+                      )}
+                    </form>
+                  </td>
+                </tr>
+              </tfoot>
+            )}
           </table>
           {createError !== null ? (
             <p id="new-item-error" className="field-error" role="alert">
@@ -174,14 +180,18 @@ export function ContentList<T>({
           {items.length === 0 ? (
             <div className="projects-state">
               <p className="empty-title">{emptyTitle}</p>
-              <p className="muted">Everyone in this channel can see and edit it.</p>
-              <button
-                type="button"
-                className="button button--primary"
-                onClick={() => nameField.current?.focus()}
-              >
-                New {noun}
-              </button>
+              {archived ? null : (
+                <>
+                  <p className="muted">Everyone in this channel can see and edit it.</p>
+                  <button
+                    type="button"
+                    className="button button--primary"
+                    onClick={() => nameField.current?.focus()}
+                  >
+                    New {noun}
+                  </button>
+                </>
+              )}
             </div>
           ) : null}
         </div>

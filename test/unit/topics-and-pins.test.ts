@@ -311,6 +311,8 @@ describe("updateChannelTopic domain rules", () => {
           isGeneral: true,
           joined: true,
           topic: "Company announcements",
+          archivedAt: null,
+          previousSlugs: [],
         },
       });
       expect(listPublicChannels(sql, { actingUserId: memberId })).toEqual({
@@ -374,6 +376,8 @@ describe("updateChannelTopic domain rules", () => {
           isGeneral: false,
           joined: true,
           topic: "Incident response",
+          archivedAt: null,
+          previousSlugs: [],
         },
       });
       expect(listJoinedChannels(sql, memberId)).toEqual(

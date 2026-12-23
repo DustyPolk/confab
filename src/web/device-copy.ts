@@ -15,6 +15,7 @@ import type {
   ConversationSummary,
   Message,
 } from "../shared/api";
+import { findChannelBySlug } from "../shared/channels";
 import type { AppRoute } from "../shared/routes";
 import {
   MAX_KEPT_CONVERSATIONS,
@@ -251,7 +252,12 @@ function conversationIdAt(route: AppRoute, conversations: readonly ConversationS
     case "channel_projects":
     case "channel_whiteboards":
     case "channel_notes":
-      return conversations.find((entry) => entry.channel?.slug === route.slug)?.id ?? null;
+      return (
+        findChannelBySlug(
+          conversations.flatMap(({ channel }) => (channel === null ? [] : [channel])),
+          route.slug,
+        )?.id ?? null
+      );
     default:
       return null;
   }

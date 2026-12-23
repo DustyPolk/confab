@@ -16,7 +16,7 @@ import {
 } from "../shared/notes";
 import { ContentSync, type ContentSyncOptions } from "./content-sync";
 import { applyUpdateKeepingText } from "./note-rescue";
-import { ApiRequestError } from "./transport";
+import { ApiRequestError, isChannelArchived } from "./transport";
 
 export interface NoteSyncOptions extends ContentSyncOptions {
   doc: Y.Doc;
@@ -102,14 +102,30 @@ export class NoteSync extends ContentSync {
 
   protected async exchange(): Promise<void> {
     try {
+      let refused: unknown = null;
       if (this.hasUnsavedChanges()) {
-        await this.savePending();
+        try {
+          await this.savePending();
+        } catch (caught) {
+          // An archived Channel still shows what others wrote before.
+          if (!isChannelArchived(caught)) {
+            throw caught;
+          }
+          refused = caught;
+        }
       }
       if (!this.stopped && (this.checkForChanges || this.announcedVersion > this.version)) {
         await this.catchUp();
       }
+      if (refused !== null) {
+        throw refused;
+      }
     } catch (caught) {
-      if (caught instanceof ApiRequestError && caught.status === 409) {
+      if (
+        caught instanceof ApiRequestError &&
+        caught.status === 409 &&
+        !isChannelArchived(caught)
+      ) {
         this.outdated();
         return;
       }

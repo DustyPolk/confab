@@ -27,6 +27,7 @@ import {
   renameContent,
   toPerson,
   type AccessFailure,
+  type Archived,
   type ChannelRefInput,
   type ContentKind,
   type CreateContentResult,
@@ -243,7 +244,8 @@ export type SaveElementsResult =
   | { status: "too_many_elements" }
   | { status: "too_large" }
   | AccessFailure
-  | RateLimited;
+  | RateLimited
+  | Archived;
 
 type ElementRow = {
   version: number;

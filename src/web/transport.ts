@@ -41,6 +41,11 @@ export class ApiRequestError extends Error {
   }
 }
 
+/** Whether a change was refused because its Channel is archived. */
+export function isChannelArchived(error: unknown): boolean {
+  return error instanceof ApiRequestError && error.code === "channel_archived";
+}
+
 /** Narrow realtime subscription seam consumed by Web state stores. */
 export interface WebRealtimePort {
   /** Subscribes to parsed server-pushed realtime events; returns an unsubscribe callback. */

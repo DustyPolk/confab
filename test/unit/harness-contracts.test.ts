@@ -57,6 +57,8 @@ function validChannel(overrides: Partial<ChannelSummary> = {}): ChannelSummary {
     isGeneral: true,
     joined: true,
     topic: null,
+    archivedAt: null,
+    previousSlugs: [],
     ...overrides,
   };
 }

@@ -22,6 +22,8 @@ export type ConversationAccess =
       conversationId: string;
       kind: "channel";
       visibility: ChannelVisibility;
+      /** Members can still read an archived Channel, but change nothing in it. */
+      archived: boolean;
     }
   | {
       status: "allowed";
@@ -34,11 +36,10 @@ export type ConversationAccess =
   | { status: "not_found" }
   | { status: "member_required" };
 
+export type ConversationChangeAccess = ConversationAccess | { status: "archived" };
+
 export type ConversationPostAccess =
-  | Extract<ConversationAccess, { status: "allowed" }>
-  | { status: "forbidden" }
-  | { status: "not_found" }
-  | { status: "member_required" }
+  | ConversationChangeAccess
   | { status: "dm_participant_not_active" };
 
 /**
@@ -54,6 +55,7 @@ type ConversationLookupRow = {
   id: string;
   kind: string;
   visibility: string | null;
+  archived_at: string | null;
 };
 
 /** Reads a Conversation's kind and, for Channels, visibility; null when unknown. */
@@ -63,7 +65,7 @@ export function readConversationAudience(
 ): ConversationAudience | null {
   const row = sql
     .exec<ConversationLookupRow>(
-      `SELECT c.id, c.kind, ch.visibility
+      `SELECT c.id, c.kind, ch.visibility, ch.archived_at
          FROM conversations c
          LEFT JOIN channels ch ON ch.conversation_id = c.id
         WHERE c.id = ?`,
@@ -86,7 +88,8 @@ export function readConversationAudience(
 }
 
 /**
- * Resolves whether `actingUserId` may read and post in a Conversation.
+ * Resolves whether `actingUserId` may read a Conversation. What changes something in it
+ * asks `checkConversationChangeAccess` or `checkConversationPostAccess` instead.
  * Channels require an active Channel membership row (`#general` is kept in
  * sync for active Members). DMs require the acting Member to be one of the
  * fixed two participants stored for the DM Conversation; deactivated
@@ -106,7 +109,7 @@ export function checkConversationAccess(
 
   const row = sql
     .exec<ConversationLookupRow>(
-      `SELECT c.id, c.kind, ch.visibility
+      `SELECT c.id, c.kind, ch.visibility, ch.archived_at
          FROM conversations c
          LEFT JOIN channels ch ON ch.conversation_id = c.id
         WHERE c.id = ?`,
@@ -134,6 +137,7 @@ export function checkConversationAccess(
         conversationId: row.id,
         kind: "channel",
         visibility: row.visibility,
+        archived: row.archived_at !== null,
       };
     }
     return row.visibility === "private" ? { status: "not_found" } : { status: "member_required" };
@@ -228,8 +232,24 @@ export function readConversationMembers(
 }
 
 /**
+ * Resolves whether `actingUserId` may change something in a Conversation: Messages,
+ * Reactions, Pins, or Channel content. An archived Channel is read-only for everyone.
+ * That it is archived is said only to those who may read it.
+ */
+export function checkConversationChangeAccess(
+  sql: DomainSqlStorage,
+  conversationId: string,
+  actingUserId: string,
+): ConversationChangeAccess {
+  const access = checkConversationAccess(sql, conversationId, actingUserId);
+  return access.status === "allowed" && access.kind === "channel" && access.archived
+    ? { status: "archived" }
+    : access;
+}
+
+/**
  * Resolves whether `actingUserId` may create a new Message or Thread Reply in
- * a Conversation. Enforces `checkConversationAccess` and, for DMs, additionally
+ * a Conversation. Enforces `checkConversationChangeAccess` and, for DMs, additionally
  * requires the other DM participant to hold an active Membership so posting
  * into a DM with a deactivated participant is rejected consistently across
  * every posting route while read and Read-position access stay available.
@@ -239,7 +259,7 @@ export function checkConversationPostAccess(
   conversationId: string,
   actingUserId: string,
 ): ConversationPostAccess {
-  const access = checkConversationAccess(sql, conversationId, actingUserId);
+  const access = checkConversationChangeAccess(sql, conversationId, actingUserId);
   if (access.status !== "allowed") {
     return access;
   }

@@ -3,7 +3,7 @@
  * database. Callers must run these inside a DO transaction so session updates,
  * credential checks, and identity reads are consistent.
  */
-import type { ChannelVisibility, MembershipStatus, Role } from "../../shared/api";
+import type { ChannelSummary, MembershipStatus, Role } from "../../shared/api";
 import {
   isSessionActive,
   rollSession,
@@ -52,14 +52,7 @@ export interface SessionIdentity {
     name: string;
     createdAt: string;
   };
-  generalChannel: {
-    id: string;
-    slug: string;
-    visibility: ChannelVisibility;
-    isGeneral: boolean;
-    joined: boolean;
-    topic: string | null;
-  };
+  generalChannel: ChannelSummary;
 }
 
 /** An authenticated request's identity plus the server-side session that proved it. */
@@ -165,6 +158,9 @@ export function readGeneralChannel(
     isGeneral: row.is_general === 1,
     joined: joinedRows.length > 0,
     topic: row.topic ?? null,
+    // The #general Channel can be neither renamed nor archived.
+    archivedAt: null,
+    previousSlugs: [],
   };
 }
 

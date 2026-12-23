@@ -10,6 +10,7 @@ import type {
   SearchHighlightRange,
   SearchResultItem,
 } from "../shared/api";
+import { findChannelBySlug } from "../shared/channels";
 import {
   SEARCH_QUERY_MAX_LENGTH,
   computeHighlightRanges,
@@ -56,22 +57,24 @@ interface SearchDestination {
 function destinationFor(
   item: SearchResultItem,
   identity: UserIdentityProjection,
+  joinedChannels: readonly ChannelSummary[],
 ): SearchDestination {
   const { conversation } = item;
+  // The Channel may have been renamed since this list was loaded.
+  const channel =
+    joinedChannels.find(({ id }) => id === conversation.channel?.id) ?? conversation.channel;
   const conversationHref =
-    conversation.kind === "channel" && conversation.channel !== null
-      ? conversation.channel.isGeneral
+    channel === null
+      ? dmConversationPath(conversation.id)
+      : channel.isGeneral
         ? HOME_PATH
-        : channelPath(conversation.channel.slug)
-      : dmConversationPath(conversation.id);
+        : channelPath(channel.slug);
   const counterpartName =
     conversation.dm !== null
       ? identity.resolveDisplayName(conversation.dm.counterpart)
       : "Member";
   const conversationLabel =
-    conversation.kind === "channel" && conversation.channel !== null
-      ? `#${conversation.channel.slug}`
-      : `DM with ${counterpartName}`;
+    channel !== null ? `#${channel.slug}` : `DM with ${counterpartName}`;
   const contextLabel = conversationLabel;
 
   if (item.thread !== null) {
@@ -99,11 +102,12 @@ function destinationFor(
 function searchThreadSummary(
   item: SearchResultItem,
   identity: UserIdentityProjection,
+  joinedChannels: readonly ChannelSummary[],
 ): { href: string; label: string } | null {
   if (item.thread === null) {
     return null;
   }
-  const destination = destinationFor(item, identity);
+  const destination = destinationFor(item, identity, joinedChannels);
   if (item.thread.rootDeleted) {
     return {
       href: destination.openHref,
@@ -192,7 +196,9 @@ export function SearchPage({
       isPinned: () => false,
       linkPath: (message) => {
         const item = resultsRef.current?.find((candidate) => candidate.messageId === message.id);
-        return item === undefined ? null : destinationFor(item, userIdentity).openHref;
+        return item === undefined
+          ? null
+          : destinationFor(item, userIdentity, joinedChannels).openHref;
       },
       navigate: onNavigate,
       openDirectMessage: appActions?.openDirectMessage,
@@ -393,6 +399,12 @@ export function SearchPage({
       ),
     [joinedChannels],
   );
+  // A filter with an old name of a Channel, as in a kept link, stands for that Channel.
+  const filteredSlug =
+    activeFilters.channelSlug === null
+      ? null
+      : (findChannelBySlug(joinedChannels, activeFilters.channelSlug)?.slug ??
+        activeFilters.channelSlug);
   const sortedMembers = useMemo(
     () => [...members].sort((left, right) => left.handle.localeCompare(right.handle)),
     [members],
@@ -463,7 +475,7 @@ export function SearchPage({
                   className="search-filter-select"
                   aria-label="Filter by channel"
                   data-testid="search-filter-channel"
-                  value={activeFilters.channelSlug ?? ""}
+                  value={filteredSlug ?? ""}
                   onChange={(event) => {
                     const value = event.target.value;
                     handleFilterUpdate({ channelSlug: value.length > 0 ? value : null });
@@ -475,9 +487,9 @@ export function SearchPage({
                       #{channel.slug}
                     </option>
                   ))}
-                  {activeFilters.channelSlug !== null &&
-                  !sortedChannels.some((channel) => channel.slug === activeFilters.channelSlug) ? (
-                    <option value={activeFilters.channelSlug}>#{activeFilters.channelSlug}</option>
+                  {filteredSlug !== null &&
+                  !sortedChannels.some((channel) => channel.slug === filteredSlug) ? (
+                    <option value={filteredSlug}>#{filteredSlug}</option>
                   ) : null}
                 </select>
               </label>
@@ -591,8 +603,8 @@ export function SearchPage({
               >
                 {results.map((item) => {
                   const author = userIdentity.resolveUser(item.message.author);
-                  const destination = destinationFor(item, userIdentity);
-                  const threadSummary = searchThreadSummary(item, userIdentity);
+                  const destination = destinationFor(item, userIdentity, joinedChannels);
+                  const threadSummary = searchThreadSummary(item, userIdentity, joinedChannels);
                   const attachmentHighlightsById = new Map(
                     item.highlights.attachments.map((entry) => [entry.attachmentId, entry.ranges]),
                   );

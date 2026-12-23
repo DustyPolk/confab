@@ -17,6 +17,8 @@ import type {
   MemberDirectoryEntry,
   Message,
 } from "../shared/api";
+import { ArchivedNotice } from "./ArchivedNotice";
+import { useIsArchived } from "./archived";
 import { useAppMenuActions } from "./context-menu/app-actions";
 import { findSentMessage, resolveMessageRegionMenu } from "./context-menu/message-region";
 import { useContextMenuTargets } from "./context-menu/use-context-menu-targets";
@@ -489,17 +491,18 @@ export function ConversationTimeline({
   }, [onThreadRouteChange]);
 
   const appActions = useAppMenuActions();
+  const archived = useIsArchived();
   const { serverReached } = useConnection();
   const messageMenuTargets = useContextMenuTargets((target) =>
     !serverReached ? null : resolveMessageRegionMenu(target, {
       viewerId: userId,
       canModeratePublicChannel,
       wired: {
-        openThread: conversationId !== null,
-        edit: true,
+        openThread: conversationId !== null && !archived,
+        edit: !archived,
         delete: true,
-        react: true,
-        pin: onPinMessage !== undefined && onUnpinMessage !== undefined,
+        react: !archived,
+        pin: !archived && onPinMessage !== undefined && onUnpinMessage !== undefined,
       },
       findMessage: (messageId) => findSentMessage(timeline.entries, messageId),
       isPinned: (messageId) => pinnedMessageIds?.has(messageId) ?? false,
@@ -630,17 +633,23 @@ export function ConversationTimeline({
           </div>
         ) : null}
 
-        <MessageStreamComposer
-          controller={composer}
-          className="message-composer"
-          inputId="message-composer-input"
-          attachmentsInputId="message-composer-attachments"
-          errorId="message-body-error"
-          hintId="message-composer-hint"
-          ariaLabel="Message text"
-          placeholder={placeholder}
-          submitLabel="Send"
-        />
+        {archived ? (
+          <div className="composer-dock">
+            <ArchivedNotice />
+          </div>
+        ) : (
+          <MessageStreamComposer
+            controller={composer}
+            className="message-composer"
+            inputId="message-composer-input"
+            attachmentsInputId="message-composer-attachments"
+            errorId="message-body-error"
+            hintId="message-composer-hint"
+            ariaLabel="Message text"
+            placeholder={placeholder}
+            submitLabel="Send"
+          />
+        )}
       </section>
 
       {threadOpen && conversationId !== null && thread !== null ? (

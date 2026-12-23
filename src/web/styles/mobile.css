@@ -58,6 +58,7 @@
 
   .conversation-header-copy .visibility-badge:not(.visibility-badge--private),
   .conversation-header-copy .channel-topic-edit-btn,
+  .conversation-header-copy .channel-options-btn,
   .conversation-header-actions .channel-leave-btn {
     display: none;
   }
@@ -998,6 +999,14 @@
   .composer-dock,
   .thread-panel .composer-dock {
     padding: 0 var(--space-2) var(--space-2);
+  }
+
+  .channel-view > .archived-notice {
+    margin: var(--space-1) var(--space-2);
+  }
+
+  .archived-notice .button {
+    min-height: 44px;
   }
 }
 

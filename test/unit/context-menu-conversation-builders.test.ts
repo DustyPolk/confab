@@ -12,6 +12,7 @@ function channelContext(overrides: Partial<ChannelMenuContext> = {}): ChannelMen
   return {
     isMember: true,
     isGeneral: false,
+    isArchived: false,
     hasUnread: true,
     notificationPreference: "mentions",
     actions: {
@@ -19,6 +20,9 @@ function channelContext(overrides: Partial<ChannelMenuContext> = {}): ChannelMen
       markRead: noop,
       setNotificationPreference: noop,
       copyLink: noop,
+      rename: noop,
+      archive: noop,
+      restore: noop,
       leave: noop,
     },
     ...overrides,
@@ -35,8 +39,27 @@ describe("buildChannelMenu", () => {
       "notifications>notify-mentions",
       "notifications>notify-muted",
       "copy-link",
+      "rename",
+      "archive",
       "leave",
     ]);
+  });
+
+  it("offers only Restore in place of Rename and Archive once archived", () => {
+    const ids = itemIds(buildChannelMenu(channelContext({ isArchived: true })));
+    expect(ids).toContain("restore");
+    expect(ids).toContain("leave");
+    expect(ids).not.toContain("rename");
+    expect(ids).not.toContain("archive");
+  });
+
+  it("offers none of the three for #general, or to someone who is not a member", () => {
+    for (const isArchived of [false, true]) {
+      for (const who of [{ isGeneral: true }, { isMember: false }]) {
+        const ids = itemIds(buildChannelMenu(channelContext({ isArchived, ...who })));
+        expect(ids.filter((id) => ["rename", "archive", "restore"].includes(id))).toEqual([]);
+      }
+    }
   });
 
   it("never offers Leave for #general", () => {

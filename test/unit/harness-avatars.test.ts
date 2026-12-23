@@ -75,6 +75,8 @@ function sessionPayload(imageUrl: string | null): AuthSessionResponse {
       isGeneral: true,
       joined: true,
       topic: null,
+      archivedAt: null,
+      previousSlugs: [],
     },
     capabilities: {
       manageWorkspace: true,

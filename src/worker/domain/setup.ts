@@ -269,6 +269,8 @@ export function completeSetup(
         isGeneral: true,
         joined: true,
         topic: null,
+        archivedAt: null,
+        previousSlugs: [],
       },
     },
   };

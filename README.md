@@ -364,7 +364,7 @@ the logs name the setting, because sending nothing silently would be worse.
 | `PASSWORD_RESET_ACCEPT_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Password-reset acceptance attempts per client IP. |
 | `ADMIN_MEMBER_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Admin Member update and reset-link creation and cancellation attempts per Admin (`resetOnSuccess: false`). |
 | `ADMIN_WORKSPACE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Admin Workspace rename attempts per Admin (`resetOnSuccess: false`). |
-| `CHANNEL_CREATE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Channel creation attempts per Member (`resetOnSuccess: false`). |
+| `CHANNEL_CREATE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `10` / `900` | Channel creation and rename attempts per Member, counted together (`resetOnSuccess: false`). |
 | `ATTACHMENT_UPLOAD_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `900` | Attachment upload attempts per Member. |
 | `AVATAR_UPLOAD_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `900` | User Avatar upload and removal attempts per Member. |
 | `AVATAR_PENDING_TTL_SECONDS` | No | `900` | Pending Avatar upload reservation lifetime before alarm expiry (15 minutes). |
@@ -378,7 +378,7 @@ the logs name the setting, because sending nothing silently would be worse.
 | `REALTIME_UPGRADE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `60` | `/ws` WebSocket upgrade attempts per authenticated User. |
 | `REALTIME_UPGRADE_IP_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `60` | Unauthenticated `/ws` WebSocket upgrade attempts per client IP. |
 | `SEARCH_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `60` | Full-text Message search queries per Member (`GET /api/search`). |
-| `CHANNEL_TOPIC_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `20` / `900` | Channel topic update attempts per Member (`PATCH /api/channels/:id/topic`). |
+| `CHANNEL_TOPIC_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `20` / `900` | Channel topic update, archive, and restore attempts per Member, counted together. |
 | `PIN_TOGGLE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `60` | Conversation Pin add/remove attempts per Member (hard 25-Pin cap per Conversation). |
 | `PROJECT_WRITE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `120` / `60` | Project and Task create, change, and delete attempts per Member. |
 | `WHITEBOARD_WRITE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `300` / `60` | Whiteboard changes per Member. An open Whiteboard saves about twice a second while someone draws. |

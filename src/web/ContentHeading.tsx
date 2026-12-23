@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
 
+import { useIsArchived } from "./archived";
 import { useContextMenuController } from "./context-menu/ContextMenuProvider";
 import { ChevronDownIcon, PencilIcon, TrashIcon } from "./Icons";
 import { usePhoneLayout } from "./phone-layout";
@@ -19,8 +20,8 @@ export function ContentHeading({
   name,
   maxLength,
   loses,
-  canDelete,
-  onRename,
+  canDelete: mayDelete,
+  onRename: rename,
   onDelete,
 }: {
   noun: ContentNoun;
@@ -34,6 +35,9 @@ export function ContentHeading({
   onRename?: (name: string) => Promise<boolean>;
   onDelete: () => Promise<boolean>;
 }): React.JSX.Element {
+  const archived = useIsArchived();
+  const canDelete = mayDelete && !archived;
+  const onRename = archived ? undefined : rename;
   const [draft, setDraft] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -83,7 +87,7 @@ export function ContentHeading({
       </form>
     );
   }
-  if (confirming) {
+  if (confirming && canDelete) {
     return (
       <div className="project-heading" role="group" aria-label={`Confirm ${noun} deletion`}>
         <p className="project-confirm">

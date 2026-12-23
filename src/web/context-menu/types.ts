@@ -1,5 +1,6 @@
 /** Names of the glyphs a menu item can show; resolved to icon components by the menu surface. */
 export type IconName =
+  | "archive"
   | "at-sign"
   | "bell"
   | "bell-off"

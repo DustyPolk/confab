@@ -7,6 +7,7 @@ import {
   type Task,
   type UpdateTaskInput,
 } from "../shared/projects";
+import { useIsArchived } from "./archived";
 import { AutosaveText } from "./AutosaveText";
 import { CalendarIcon, CloseIcon, PriorityIcon, StatusIcon, TrashIcon, UsersIcon } from "./Icons";
 import { AssigneeField, DueDateField, PriorityField, StatusField } from "./TaskFieldControls";
@@ -31,6 +32,7 @@ export function TaskPage({
   onDelete,
   onClose,
 }: TaskPageProps): React.JSX.Element {
+  const archived = useIsArchived();
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const deleted = useRef(false);
@@ -69,7 +71,7 @@ export function TaskPage({
         <button type="button" className="button--icon" aria-label="Close" onClick={onClose}>
           <CloseIcon size={16} />
         </button>
-        {confirmingDelete ? (
+        {archived ? null : confirmingDelete ? (
           <div className="task-page-confirm" role="group" aria-label="Confirm task deletion">
             <span>Delete this task?</span>
             <button
@@ -158,7 +160,7 @@ export function TaskPage({
         <AutosaveText
           className="task-page-text"
           label="Description"
-          placeholder="Add details…"
+          placeholder={archived ? "No details" : "Add details…"}
           value={task.description}
           maxLength={TASK_DESCRIPTION_MAX_LENGTH}
           onSave={(description) => save({ description })}

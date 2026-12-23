@@ -3,7 +3,7 @@ import { resolveMessageRegionMenu } from "./context-menu/message-region";
 import { useContextMenuTargets } from "./context-menu/use-context-menu-targets";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import type { AuthSessionResponse, MentionItem } from "../shared/api";
+import type { AuthSessionResponse, ChannelSummary, MentionItem } from "../shared/api";
 import { isMentionedIn } from "../shared/mentions";
 import { ApiRequestError, fetchMentions } from "./api";
 import { MarkdownBody } from "./MarkdownBody";
@@ -23,6 +23,7 @@ import {
 
 export interface MentionsPageProps {
   session: AuthSessionResponse;
+  joinedChannels: readonly ChannelSummary[];
   onNavigate: (path: string) => void;
   onSignedOut: () => void;
 }
@@ -41,24 +42,26 @@ interface MentionDestination {
 function destinationFor(
   item: MentionItem,
   identity: UserIdentityProjection,
+  joinedChannels: readonly ChannelSummary[],
 ): MentionDestination {
   const { conversation } = item;
+  // The Channel may have been renamed since this list was loaded.
+  const channel =
+    joinedChannels.find(({ id }) => id === conversation.channel?.id) ?? conversation.channel;
   const conversationHref =
-    conversation.kind === "channel" && conversation.channel !== null
-      ? conversation.channel.isGeneral
+    channel === null
+      ? dmConversationPath(conversation.id)
+      : channel.isGeneral
         ? HOME_PATH
-        : channelPath(conversation.channel.slug)
-      : dmConversationPath(conversation.id);
+        : channelPath(channel.slug);
   const counterpartName =
     conversation.dm !== null
       ? identity.resolveDisplayName(conversation.dm.counterpart)
       : "Member";
   const conversationLabel =
-    conversation.kind === "channel" && conversation.channel !== null
-      ? `#${conversation.channel.slug}`
-      : `Direct message with ${counterpartName}`;
+    channel !== null ? `#${channel.slug}` : `Direct message with ${counterpartName}`;
   const contextLabel =
-    conversation.kind === "channel" && conversation.channel !== null
+    channel !== null
       ? conversationLabel
       : conversationLabel.replace(/^Direct message with /, "direct message with ");
   if (item.thread !== null) {
@@ -85,11 +88,12 @@ function destinationFor(
 function mentionThreadSummary(
   item: MentionItem,
   identity: UserIdentityProjection,
+  joinedChannels: readonly ChannelSummary[],
 ): { href: string; label: string } | null {
   if (item.thread === null) {
     return null;
   }
-  const destination = destinationFor(item, identity);
+  const destination = destinationFor(item, identity, joinedChannels);
   if (item.thread.rootDeleted) {
     return {
       href: destination.openHref,
@@ -123,6 +127,7 @@ function mentionThreadSummary(
  */
 export function MentionsPage({
   session,
+  joinedChannels,
   onNavigate,
   onSignedOut,
 }: MentionsPageProps): React.JSX.Element {
@@ -141,7 +146,9 @@ export function MentionsPage({
       isPinned: () => false,
       linkPath: (message) => {
         const item = items?.find((candidate) => candidate.messageId === message.id);
-        return item === undefined ? null : destinationFor(item, userIdentity).openHref;
+        return item === undefined
+          ? null
+          : destinationFor(item, userIdentity, joinedChannels).openHref;
       },
       navigate: onNavigate,
       openDirectMessage: appActions?.openDirectMessage,
@@ -403,8 +410,8 @@ export function MentionsPage({
             <ol className="mention-list" aria-label="Mentions" {...mentionMenuTargets}>
               {items.map((item) => {
                 const author = userIdentity.resolveUser(item.message.author);
-                const destination = destinationFor(item, userIdentity);
-                const threadSummary = mentionThreadSummary(item, userIdentity);
+                const destination = destinationFor(item, userIdentity, joinedChannels);
+                const threadSummary = mentionThreadSummary(item, userIdentity, joinedChannels);
                 return (
                   <li
                     className={`mention-item${item.unread ? " mention-item--unread" : ""}`}

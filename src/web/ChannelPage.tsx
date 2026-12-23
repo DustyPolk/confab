@@ -7,6 +7,9 @@ import type {
   ConversationSummary,
   NotificationPreferenceLevel,
 } from "../shared/api";
+import { findChannelBySlug } from "../shared/channels";
+import { ArchivedNotice } from "./ArchivedNotice";
+import { useArchivedChannel } from "./archived";
 import { LoadingNote, NeedsServer, useConnection } from "./connection";
 import {
   ApiRequestError,
@@ -17,11 +20,13 @@ import {
 import { ChannelMembersPanel } from "./ChannelMembersPanel";
 import { ChannelTabs } from "./ChannelTabs";
 import { ChannelTopicDialog } from "./ChannelTopicDialog";
+import { useContextMenuController } from "./context-menu/ContextMenuProvider";
+import { channelSettingsItems } from "./context-menu/menus/channel";
 import { ConversationPinsPanel } from "./ConversationPinsPanel";
 import { ConversationTimeline } from "./ConversationTimeline";
 import { ChannelNotes, ChannelProjects, ChannelWhiteboards } from "./later-screens";
 import { LeaveChannelConfirm } from "./LeaveChannelConfirm";
-import { HashIcon, LockIcon, PencilIcon, PinIcon, UsersIcon } from "./Icons";
+import { HashIcon, LockIcon, MoreIcon, PencilIcon, PinIcon, UsersIcon } from "./Icons";
 import { NotificationPreferencePicker } from "./NotificationPreferencePicker";
 import { useChannelMembers } from "./use-channel-members";
 import { useOpenedConversations } from "./opened-conversations-context";
@@ -41,7 +46,10 @@ import {
 
 interface ChannelPageProps {
   session: AuthSessionResponse;
+  /** The name in the address, which the Channel may have had before. */
   slug: string;
+  /** The Channel, when the Member is in it. It stays the same when the Channel is renamed. */
+  channelId: string | null;
   /** Set when the Channel's Projects, Whiteboards, or Notes are open in place of its Messages. */
   contentRoute?: Extract<
     AppRoute,
@@ -50,6 +58,8 @@ interface ChannelPageProps {
   conversations: ConversationSummary[] | null;
   conversationsError: string | null;
   onRefreshConversations: () => Promise<ConversationSummary[] | null>;
+  onRename: (channel: ChannelSummary) => void;
+  onArchive: (channel: ChannelSummary) => void;
   onConversationReadState?: (state: ConversationReadState) => void;
   onNotificationPreferenceChange?: (
     conversationId: string,
@@ -83,10 +93,13 @@ function channelSubtitle(channel: ChannelSummary, workspaceName: string): string
 export function ChannelPage({
   session,
   slug,
+  channelId,
   contentRoute = null,
   conversations,
   conversationsError,
   onRefreshConversations,
+  onRename,
+  onArchive,
   onConversationReadState,
   onNotificationPreferenceChange,
   initialThreadRootId = null,
@@ -111,15 +124,6 @@ export function ChannelPage({
   const [topicDialogOpen, setTopicDialogOpen] = useState(false);
 
   useEffect(() => {
-    setJoinError(null);
-    setLeaveError(null);
-    setJoining(false);
-    setLeaving(false);
-    setRightPaneMode("none");
-    setTopicDialogOpen(false);
-  }, [slug]);
-
-  useEffect(() => {
     if (initialThreadRootId !== null) {
       setRightPaneMode("none");
     }
@@ -127,18 +131,19 @@ export function ChannelPage({
 
   const generalChannel = session.generalChannel;
   const channelConversation =
-    conversations?.find(
-      (conversation) => conversation.kind === "channel" && conversation.channel?.slug === slug,
-    ) ?? null;
+    channelId === null ? null : (conversations?.find(({ id }) => id === channelId) ?? null);
   const conversationChannel = channelConversation?.channel ?? null;
   const joinedChannel =
     conversationChannel ??
     (slug === generalChannel.slug && generalChannel.joined ? generalChannel : null);
   const notificationPreference: NotificationPreferenceLevel =
     channelConversation?.notificationPreference ?? "mentions";
-  const publicChannel = directory?.find((channel) => channel.slug === slug) ?? null;
+  const publicChannel = directory === null ? null : findChannelBySlug(directory, slug);
 
   const joinedChannelId = joinedChannel?.id ?? null;
+  const archived = useArchivedChannel();
+  const [restoreError, setRestoreError] = useState<string | null>(null);
+  const optionsMenu = useContextMenuController();
 
   // Only a Channel that the Member has not joined has to be looked up, and the list says which.
   const needsLookup = conversations !== null && joinedChannelId === null;
@@ -335,7 +340,16 @@ export function ChannelPage({
     const previewAvatars = (members ?? []).slice(0, 3);
     const hasTopic = joinedChannel.topic !== null;
     const subtitle = joinedChannel.topic ?? channelSubtitle(joinedChannel, session.workspace.name);
-    const canEditTopic = joinedChannel.isGeneral ? session.membership.role === "admin" : true;
+    const canEditTopic =
+      archived === null && (!joinedChannel.isGeneral || session.membership.role === "admin");
+    const settingsActions = {
+      rename: () => onRename(joinedChannel),
+      archive: () => onArchive(joinedChannel),
+      restore: () => {
+        setRestoreError(null);
+        void archived?.restore().then(setRestoreError);
+      },
+    };
     const membersOpen = rightPaneMode === "members";
     const pinsOpen = rightPaneMode === "pins";
     const baseChannelPath = joinedChannel.isGeneral ? HOME_PATH : channelPath(joinedChannel.slug);
@@ -387,6 +401,11 @@ export function ChannelPage({
                   {joinedChannel.visibility === "public" ? "Public" : "Private"}
                 </span>
               )}
+              {archived !== null ? (
+                <span className="visibility-badge visibility-badge--archived" data-testid="channel-archived-badge">
+                  Archived
+                </span>
+              ) : null}
               <p
                 className={`conversation-subtitle${hasTopic ? " conversation-subtitle--topic" : ""}`}
                 data-testid={hasTopic ? "channel-topic" : "channel-default-subtitle"}
@@ -408,6 +427,32 @@ export function ChannelPage({
                   <span>{hasTopic ? "Edit topic" : "Set topic"}</span>
                 </button>
               ) : null}
+              {joinedChannel.isGeneral ? null : (
+                <button
+                  type="button"
+                  className="button--icon channel-options-btn"
+                  inert={!serverReached}
+                  aria-label="Channel options"
+                  aria-haspopup="menu"
+                  title="Channel options"
+                  onClick={(event) => {
+                    const button = event.currentTarget;
+                    const { left, bottom } = button.getBoundingClientRect();
+                    optionsMenu.open({
+                      x: left,
+                      y: bottom,
+                      origin: "pointer",
+                      restoreFocusTo: button,
+                      items: channelSettingsItems({
+                        isArchived: archived !== null,
+                        actions: settingsActions,
+                      }),
+                    });
+                  }}
+                >
+                  <MoreIcon size={16} />
+                </button>
+              )}
             </div>
           </div>
 
@@ -482,9 +527,9 @@ export function ChannelPage({
           />
         ) : null}
 
-        {leaveError !== null ? (
+        {(leaveError ?? restoreError) !== null ? (
           <div className="alert alert--error header-alert" role="alert">
-            {leaveError}
+            {leaveError ?? restoreError}
           </div>
         ) : null}
 
@@ -502,6 +547,8 @@ export function ChannelPage({
           }
           onNavigate={onNavigate}
         />
+
+        {contentRoute === null ? null : <ArchivedNotice />}
 
         {contentRoute?.kind === "channel_projects" ? (
           <NeedsServer>
@@ -596,6 +643,23 @@ export function ChannelPage({
                             {hasTopic ? "Edit topic" : "Set topic"}
                           </button>
                         ) : null}
+                        {joinedChannel.isGeneral
+                          ? null
+                          : channelSettingsItems({
+                              isArchived: archived !== null,
+                              actions: settingsActions,
+                            }).map((item) =>
+                              item.kind === "action" ? (
+                                <button
+                                  key={item.id}
+                                  type="button"
+                                  className="button button--ghost"
+                                  onClick={item.onSelect}
+                                >
+                                  {item.label}
+                                </button>
+                              ) : null,
+                            )}
                         {leaveButton(true)}
                       </div>
                     </>
@@ -618,7 +682,7 @@ export function ChannelPage({
           />
         )}
 
-        {topicDialogOpen ? (
+        {topicDialogOpen && archived === null ? (
           <ChannelTopicDialog
             channel={joinedChannel}
             onClose={() => setTopicDialogOpen(false)}

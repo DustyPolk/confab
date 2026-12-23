@@ -3,7 +3,7 @@
  * does not depend on what is in it: one exchange at a time, paced while someone
  * edits, and repeated after a failure that may pass.
  */
-import { ApiRequestError } from "./transport";
+import { ApiRequestError, isChannelArchived } from "./transport";
 
 /** Pause between two saves while someone draws or writes. */
 export const SAVE_INTERVAL_MS = 400;
@@ -15,7 +15,7 @@ export type SyncStatus =
   | { kind: "saving" }
   /** The last attempt failed in a way that may pass, and will be repeated. */
   | { kind: "retrying" }
-  /** The server will not take the content as it is. */
+  /** The server will not take the content as it is, or the Channel is archived. */
   | { kind: "refused"; message: string };
 
 export interface ContentSyncOptions {
@@ -57,6 +57,11 @@ export abstract class ContentSync {
     if (this.announcedVersion > this.version) {
       this.runNow();
     }
+  }
+
+  /** Call when an archived Channel is back: what it refused is sent again. */
+  restored(): void {
+    this.runNow();
   }
 
   /** Sends what is left and stops. */
@@ -148,7 +153,7 @@ export abstract class ContentSync {
         this.events.onLost(caught);
         return false;
       }
-      if (caught.status === 413 || caught.status === 422) {
+      if (caught.status === 413 || caught.status === 422 || isChannelArchived(caught)) {
         this.events.onStatus({
           kind: "refused",
           message: Object.values(caught.fields ?? {})[0] ?? caught.message,

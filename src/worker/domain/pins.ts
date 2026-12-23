@@ -187,6 +187,7 @@ export type PinMessageResult =
   | { status: "not_found" }
   | { status: "member_required" }
   | { status: "dm_participant_not_active" }
+  | { status: "archived" }
   | { status: "message_not_found" }
   | { status: "message_deleted" }
   | { status: "pin_limit_reached" }
@@ -279,6 +280,7 @@ export type UnpinMessageResult =
   | { status: "not_found" }
   | { status: "member_required" }
   | { status: "dm_participant_not_active" }
+  | { status: "archived" }
   | { status: "message_not_found" }
   | { status: "message_deleted" }
   | { status: "rate_limited"; retryAfterSeconds: number };

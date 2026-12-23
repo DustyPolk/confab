@@ -58,6 +58,8 @@ function item(overrides: Partial<MentionItem> = {}): MentionItem {
         isGeneral: false,
         joined: true,
         topic: null,
+        archivedAt: null,
+        previousSlugs: [],
       },
       dm: null,
     },

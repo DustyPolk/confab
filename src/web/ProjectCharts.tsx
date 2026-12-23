@@ -20,6 +20,7 @@ import {
   type ProjectChart,
 } from "../shared/project-charts";
 import type { Task } from "../shared/projects";
+import { useIsArchived } from "./archived";
 import {
   axisTicks,
   chartBars,
@@ -78,6 +79,7 @@ export function ProjectCharts({
   onChange,
   onDelete,
 }: ProjectChartsProps): React.JSX.Element {
+  const archived = useIsArchived();
   return (
     <div className="charts" data-testid="project-charts">
       {charts.map((chart) => (
@@ -95,10 +97,12 @@ export function ProjectCharts({
         <div className="projects-state">
           <p className="empty-title">No charts yet</p>
           <p className="muted">Charts count the tasks of this project and stay up to date.</p>
-          <button type="button" className="button button--ghost" onClick={onAdd}>
-            <PlusIcon size={16} />
-            Add a chart
-          </button>
+          {archived ? null : (
+            <button type="button" className="button button--ghost" onClick={onAdd}>
+              <PlusIcon size={16} />
+              Add a chart
+            </button>
+          )}
         </div>
       ) : null}
     </div>
@@ -120,6 +124,7 @@ function ChartCard({
   onChange: (settings: ChartSettings) => void;
   onDelete: () => void;
 }): React.JSX.Element {
+  const archived = useIsArchived();
   const headingId = useId();
   const button = useRef<HTMLButtonElement>(null);
   // Pressing the button of an open popup dismisses it first; the click must not reopen it.
@@ -131,27 +136,29 @@ function ChartCard({
         <h4 id={headingId} className="chart-title">
           {title}
         </h4>
-        <button
-          ref={button}
-          type="button"
-          className="button--icon"
-          aria-label={`Edit chart: ${title}`}
-          title="Edit chart"
-          aria-haspopup="dialog"
-          aria-expanded={editing}
-          onPointerDown={() => {
-            wasEditing.current = editing;
-          }}
-          onClick={() => {
-            onEditing(!wasEditing.current);
-            wasEditing.current = false;
-          }}
-        >
-          <SlidersIcon size={16} />
-        </button>
+        {archived ? null : (
+          <button
+            ref={button}
+            type="button"
+            className="button--icon"
+            aria-label={`Edit chart: ${title}`}
+            title="Edit chart"
+            aria-haspopup="dialog"
+            aria-expanded={editing}
+            onPointerDown={() => {
+              wasEditing.current = editing;
+            }}
+            onClick={() => {
+              onEditing(!wasEditing.current);
+              wasEditing.current = false;
+            }}
+          >
+            <SlidersIcon size={16} />
+          </button>
+        )}
       </div>
       <ChartBody chart={chart} tasks={tasks} />
-      {editing ? (
+      {editing && !archived ? (
         <PropertyPopup anchor={button} className="chart-settings" onClose={() => onEditing(false)}>
           <ChartSettingsForm settings={chart} onChange={onChange} onDelete={onDelete} />
         </PropertyPopup>

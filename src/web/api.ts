@@ -1,5 +1,6 @@
 import type {
   AddChannelMemberResponse,
+  ArchiveChannelResponse,
   AdminMemberListResponse,
   ApiErrorBody,
   AuthSessionResponse,
@@ -47,6 +48,7 @@ import type {
   ThreadResponse,
   ThreadReadResponse,
   UnpinMessageResponse,
+  RenameChannelResponse,
   UpdateChannelTopicResponse,
   UpdateMemberResponse,
   UpdateWorkspaceResponse,
@@ -450,6 +452,30 @@ export function removeChannelMember(
   return requestJson<RemoveChannelMemberResponse>(
     `/api/channels/${encodeURIComponent(channelId)}/members/${encodeURIComponent(userId)}`,
     { method: "DELETE" },
+  );
+}
+
+/** PATCH /api/channels/:channelId/name — renames a Channel. */
+export function renameChannel(channelId: string, slug: string): Promise<RenameChannelResponse> {
+  return requestJson<RenameChannelResponse>(
+    `/api/channels/${encodeURIComponent(channelId)}/name`,
+    { method: "PATCH", body: JSON.stringify({ slug }) },
+  );
+}
+
+/** POST /api/channels/:channelId/archive — makes a Channel read-only for everyone. */
+export function archiveChannel(channelId: string): Promise<ArchiveChannelResponse> {
+  return requestJson<ArchiveChannelResponse>(
+    `/api/channels/${encodeURIComponent(channelId)}/archive`,
+    { method: "POST" },
+  );
+}
+
+/** POST /api/channels/:channelId/restore — brings an archived Channel back. */
+export function restoreChannel(channelId: string): Promise<ArchiveChannelResponse> {
+  return requestJson<ArchiveChannelResponse>(
+    `/api/channels/${encodeURIComponent(channelId)}/restore`,
+    { method: "POST" },
   );
 }
 

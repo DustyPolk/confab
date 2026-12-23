@@ -85,6 +85,7 @@ function reactionFailureResponse(
           | "forbidden"
           | "not_found"
           | "member_required"
+          | "archived"
           | "message_not_found"
           | "message_deleted"
           | "reaction_limit_reached";
@@ -104,6 +105,7 @@ function reactionFailureResponse(
     case "forbidden":
     case "not_found":
     case "member_required":
+    case "archived":
     case "message_not_found":
       return messageAccessErrorResponse(result.status);
   }
@@ -214,6 +216,7 @@ export async function handleConversationMessageSend({
     case "forbidden":
     case "not_found":
     case "member_required":
+    case "archived":
       return conversationAccessErrorResponse(result.status);
     case "dm_participant_not_active":
       return dmParticipantNotActiveResponse();
@@ -333,6 +336,7 @@ export async function handleMessageEdit({
     case "forbidden":
     case "not_found":
     case "member_required":
+    case "archived":
     case "message_not_found":
       return messageAccessErrorResponse(result.status);
     case "not_author":
@@ -495,6 +499,7 @@ export async function handleConversationThreadReplySend({
     case "forbidden":
     case "not_found":
     case "member_required":
+    case "archived":
       return conversationAccessErrorResponse(result.status);
     case "dm_participant_not_active":
       return dmParticipantNotActiveResponse();

@@ -11,6 +11,7 @@ import {
 } from "../shared/projects";
 import type { ProjectViewMode } from "../shared/routes";
 import { ApiRequestError } from "./api";
+import { useIsArchived } from "./archived";
 import { canDeleteContent } from "./content-capabilities";
 import { ContentHeading } from "./ContentHeading";
 import {
@@ -77,6 +78,7 @@ export function ProjectView({
   onSignedOut,
   onAccessLost,
 }: ProjectViewProps): React.JSX.Element {
+  const archived = useIsArchived();
   const assignees = members ?? NO_MEMBERS;
   const open = useOpenProject(projectId, assignees, { onSignedOut, onAccessLost });
   const [actionError, setActionError] = useState<string | null>(null);
@@ -224,15 +226,17 @@ export function ProjectView({
               <span>{label}</span>
             </button>
           ))}
-          <button
-            type="button"
-            className="button button--primary project-new"
-            aria-label={view === "charts" ? "New chart" : "New task"}
-            onClick={view === "charts" ? addChart : startTask}
-          >
-            <PlusIcon size={24} />
-            <span>New</span>
-          </button>
+          {archived ? null : (
+            <button
+              type="button"
+              className="button button--primary project-new"
+              aria-label={view === "charts" ? "New chart" : "New task"}
+              onClick={view === "charts" ? addChart : startTask}
+            >
+              <PlusIcon size={24} />
+              <span>New</span>
+            </button>
+          )}
         </div>
       </div>
       {open.error !== null || actionError !== null ? (
@@ -295,9 +299,13 @@ function AddTask({
   status: TaskStatus;
   inputRef?: RefObject<HTMLInputElement | null>;
   onAdd: TaskViewProps["onAdd"];
-}): React.JSX.Element {
+}): React.JSX.Element | null {
+  const archived = useIsArchived();
   const [title, setTitle] = useState("");
   const [busy, setBusy] = useState(false);
+  if (archived) {
+    return null;
+  }
   return (
     <form
       className="task-add"
@@ -471,6 +479,7 @@ function TaskBoard({
   onAdd,
   onOpenTask,
 }: TaskViewProps): React.JSX.Element {
+  const archived = useIsArchived();
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [place, setPlace] = useState<DropPlace | null>(null);
 
@@ -575,7 +584,7 @@ function TaskBoard({
                     data-open={task.id === openTaskId ? "" : undefined}
                     data-dragging={draggedId === task.id ? "" : undefined}
                     data-drop-before={target?.beforeTaskId === task.id ? "" : undefined}
-                    draggable
+                    draggable={!archived}
                     onClick={() => onOpenTask(task.id)}
                     onDragStart={(event) => {
                       event.dataTransfer.effectAllowed = "move";
@@ -602,7 +611,7 @@ function TaskBoard({
                     <PriorityTag priority={task.priority} />
                     <DueDateLabel task={task} />
                     {/* The next column is off the screen, so a card can also be moved without dragging. */}
-                    {isPhone ? (
+                    {isPhone && !archived ? (
                       <div className="task-card-move" onClick={(event) => event.stopPropagation()}>
                         <MoveField
                           label={`Move ${task.title}`}

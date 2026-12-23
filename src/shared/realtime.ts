@@ -880,6 +880,12 @@ function isConversationSummary(value: unknown): value is ConversationSummary {
     if (value.channel.topic !== null && typeof value.channel.topic !== "string") {
       return false;
     }
+    if (value.channel.archivedAt !== null && typeof value.channel.archivedAt !== "string") {
+      return false;
+    }
+    if (!Array.isArray(value.channel.previousSlugs)) {
+      return false;
+    }
   }
   if (value.kind === "dm" && !isRecord(value.dm)) {
     return false;

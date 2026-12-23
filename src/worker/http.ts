@@ -163,14 +163,25 @@ export function handleTakenResponse(): Response {
   return errorResponse(409, "handle_taken", message, undefined, { handle: message });
 }
 
+/** For a change to an archived Channel. Only someone who may read the Channel gets it. */
+export function channelArchivedResponse(): Response {
+  return errorResponse(
+    409,
+    "channel_archived",
+    "This Channel is archived. Restore it to make changes.",
+  );
+}
+
 /**
  * Canonical Conversation-scoped access error mapper shared across Channel,
  * Message list/send, Thread, and Read-position routes.
  */
 export function conversationAccessErrorResponse(
-  status: "forbidden" | "not_found" | "member_required",
+  status: "forbidden" | "not_found" | "member_required" | "archived",
 ): Response {
   switch (status) {
+    case "archived":
+      return channelArchivedResponse();
     case "forbidden":
       return activeMembershipRequiredResponse();
     case "not_found":
@@ -188,9 +199,11 @@ export function conversationAccessErrorResponse(
  * Admins cannot probe Message existence across ADR-0003's privacy boundary.
  */
 export function messageAccessErrorResponse(
-  status: "forbidden" | "not_found" | "member_required" | "message_not_found",
+  status: "forbidden" | "not_found" | "member_required" | "message_not_found" | "archived",
 ): Response {
   switch (status) {
+    case "archived":
+      return channelArchivedResponse();
     case "forbidden":
       return activeMembershipRequiredResponse();
     case "not_found":

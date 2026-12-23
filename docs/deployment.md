@@ -414,8 +414,8 @@ non-Admins with `403 forbidden`.
 Every active Member can browse public Channels, create public or private Channels, join and leave
 public Channels, and manage membership of Channels they belong to. `#general` is fixed, public,
 automatically shared by every active Member, and cannot be joined, left, or otherwise changed
-through membership actions. Channels have no rename, archive, delete, topic, description, owner, or
-Channel-role controls. Messages and the timeline/composer are described in
+through membership actions. Any member of another Channel can rename, archive, and restore it. Channels
+have no delete, owner, or Channel-role controls. Messages and the timeline/composer are described in
 [Channel Messages in production](#messages-and-the-channel-timeline-in-production).
 
 - **Directory and creation:** `/channels` is the public Channel directory reached from
@@ -423,7 +423,7 @@ Channel-role controls. Messages and the timeline/composer are described in
   `#general`, first) with per-Member joined state; private Channels never appear. Any active Member
   can create a Channel there with a unique lowercase slug (1–50 letters, digits, or hyphens;
   `general` reserved; trimmed and lowercased) and Public or Private visibility. The creator is
-  auto-joined, names and visibility are immutable, and unsupported controls are rejected.
+  auto-joined, visibility is immutable, and unsupported controls are rejected.
   Duplicate slugs return `409 slug_taken`; invalid/reserved input returns per-field `422` errors.
 - **Joining and leaving public Channels:** a public Channel the Member has not joined shows a
   `Join #slug` affordance in the directory and on `/channels/:slug` instead of Members or
@@ -597,7 +597,7 @@ triggers, so it adds no migration, env binding, or persistence; ticket 12 adds m
 10 (`conversation_read_positions` and `thread_participants`) for read state and Thread
 participation, ticket 16 adds migration 11 (`message_mentions`) for structured Mentions, and
 ticket 17 adds migration 12 (`message_mentions_user_created_idx` and the mention-created
-Thread-participant backfill), so the next migration number was 13 then (Migrations 13 to 33 are listed under [Schema migrations](#schema-migrations)). Replies claim 0–10 pending Attachments atomically with the Reply and
+Thread-participant backfill), so the next migration number was 13 then (Migrations 13 to 34 are listed under [Schema migrations](#schema-migrations)). Replies claim 0–10 pending Attachments atomically with the Reply and
 may be Attachment-only, with the same ownership, limit, idempotency, and Tombstone rules as root
 Messages, and each Reply resolves and carries its own structured `mentions` with the same
 active-Member/Conversation-access rules as roots (see
@@ -992,7 +992,7 @@ adds migration 8 for Attachments, ticket 14 adds migration 9 (`messages.reaction
 and `message_reactions`), ticket 15 adds migration 10 for read positions and Thread participation,
 and ticket 16 adds migration 11 (`message_mentions`), and ticket 17 adds migration 12
 (`message_mentions_user_created_idx` and mention-participant backfill); the next migration
-number was 13 then (see [Schema migrations](#schema-migrations) for 13 to 33).
+number was 13 then (see [Schema migrations](#schema-migrations) for 13 to 34).
 
 - **Creation and sending:** `POST /api/dm/:recipientUserId/messages` requires an active session, a
   same-origin `Origin`, and an active recipient. The body is `{ "body", "clientMessageId",
@@ -1837,7 +1837,7 @@ you need to distinguish container stdout from stderr.
   memberships, DM participants, and Thread authors) and migration 11 (`message_mentions`) run
   automatically on upgrade of an existing data directory and are idempotent, as does migration 12
   (`message_mentions_user_created_idx` plus mention-created Thread-participant backfill). Migrations
-  13 to 33 are listed under [Schema migrations](#schema-migrations).
+  13 to 34 are listed under [Schema migrations](#schema-migrations).
   Ticket 10's realtime sockets use
   the hibernatable WebSocket API owned by the existing Workspace DO and add no persistence,
   migration, or env binding. Ticket 11's Threads and Replies reuse migration 5's
@@ -3495,8 +3495,8 @@ it writes anything and points here.
   backfill for existing Channel memberships, DM participants, and Thread authors, and ticket 16
   adds migration 11 (`message_mentions`) for structured Message Mentions, and ticket 17 adds
   migration 12 (`message_mentions_user_created_idx` and the mention-created Thread-participant
-  backfill). V1 shipped migrations 1–12. Migrations 13 to 33 are in the table below, and the next
-  free migration number is **34**; later changes append migrations 34+. Confirm the new commit's
+  backfill). V1 shipped migrations 1–12. Migrations 13 to 34 are in the table below, and the next
+  free migration number is **35**; later changes append migrations 35+. Confirm the new commit's
   migration numbers and tests before deploying.
 
   | Migration | Name | What it does |
@@ -3522,6 +3522,7 @@ it writes anything and points here.
   | 31 | `session_device_copy_choice` | Adds a column to `sessions` that says whether the device may keep a copy of recent Messages; existing sessions may. |
   | 32 | `two_factor_sign_in` | Adds the empty tables for [two-factor sign-in](#two-factor-sign-in-in-production) and a column on `sessions` for which of its notices a device has dismissed. It is off for everyone. |
   | 33 | `channel_mentions` | Adds columns to `message_mentions` and `messages` for `@channel` and `@here`. Existing Messages alert nobody anew. |
+  | 34 | `channel_rename_and_archive` | Lets a Channel's name change, adds `channel_previous_slugs` for its old names, and `channels.archived_at`. No Channel changes. |
 
 - Migration 23 (`backup_contract_and_r2_delete_grace`) prepares online backups. It adds two views
   that a backup reads from a copy of the database, `backup_contract` (the contract version, `1`,
@@ -3997,7 +3998,7 @@ a syntactically valid `CONFAB_ACME_EMAIL`) and request `http://localhost/api/hea
 | A private Channel is missing from a Member's sidebar or `/channels` | Private Channels are hidden from the public directory and from non-members. A Channel member must add the Member from the Channel's Members section; the added Member sees it in their sidebar on their next load. |
 | “You cannot open this Channel” on `/channels/:slug` | The Channel does not exist, or it is a private Channel the signed-in Member does not belong to (including Admins). Browse public Channels at `/channels`, or ask a Channel member to add them. |
 | “Membership of #general is automatic and cannot be changed.” | `#general` is shared by every active Member and cannot be joined, left, or edited through membership actions; this is expected. |
-| A Channel slug is rejected as already in use | Slugs are globally unique case-insensitively across public and private Channels and are immutable once created. Choose another slug; a private Channel's slug is still reserved even though the Channel is not listed. |
+| A Channel slug is rejected as already in use | Slugs are globally unique case-insensitively across public and private Channels. Choose another slug, or rename the Channel that has it (an archived Channel keeps its slug, so restore it first); a private Channel's slug is still reserved even though the Channel is not listed. |
 | A removed Member's sidebar still shows the Channel, or a new DM is missing from the sidebar | Removal and DM creation are pushed live as `conversation.updated` events; if the event is missed (for example during a connection drop), reloading or the next Conversations refresh removes/adds it. Removal drops access immediately at the API regardless. |
 | The header shows “Reconnecting…” | The WebSocket dropped (network change, workerd/Caddy restart) and the tab is retrying with bounded backoff. On reconnect the client re-fetches auth, Conversations, and active history; if the session was revoked or the Membership deactivated it returns to sign-in instead. Check `docker compose logs workerd caddy` if retries persist. |
 | A tab returns to sign-in unexpectedly | Logout, a password change from another session, a password reset, Membership deactivation, or session rotation (sign-in or invite acceptance presenting that session's cookie) revokes the session and closes its WebSockets. Sign in again with the current credentials (or ask an Admin to reactivate a deactivated Membership). |

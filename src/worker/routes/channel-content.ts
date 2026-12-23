@@ -4,9 +4,10 @@
 import { MAX_NOTES_PER_CHANNEL } from "../../shared/notes";
 import { MAX_PROJECTS_PER_CHANNEL } from "../../shared/projects";
 import { MAX_WHITEBOARDS_PER_CHANNEL } from "../../shared/whiteboards";
-import type { AccessFailure, RateLimited } from "../domain/channel-content";
+import type { AccessFailure, Archived, RateLimited } from "../domain/channel-content";
 import {
   activeMembershipRequiredResponse,
+  channelArchivedResponse,
   channelMemberRequiredResponse,
   conversationAccessErrorResponse,
   errorResponse,
@@ -27,7 +28,7 @@ function throttledResponse(noun: ContentNoun, { retryAfterSeconds }: RateLimited
 /** Why a Channel's content could not be listed, or something new created in it. */
 export function channelRefusal(
   noun: ContentNoun,
-  failure: AccessFailure | RateLimited | { status: "limit_reached" },
+  failure: AccessFailure | RateLimited | Archived | { status: "limit_reached" },
 ): Response {
   switch (failure.status) {
     case "rate_limited":
@@ -50,13 +51,15 @@ export function channelRefusal(
  */
 export function itemRefusal(
   noun: ContentNoun | "Task",
-  failure: AccessFailure | RateLimited | { status: "not_allowed" },
+  failure: AccessFailure | RateLimited | Archived | { status: "not_allowed" },
 ): Response {
   switch (failure.status) {
     case "forbidden":
       return activeMembershipRequiredResponse();
     case "member_required":
       return channelMemberRequiredResponse();
+    case "archived":
+      return channelArchivedResponse();
     case "not_found":
       return errorResponse(404, `${noun.toLowerCase()}_not_found`, `${noun} not found.`);
     case "not_allowed":

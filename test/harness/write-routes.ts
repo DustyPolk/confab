@@ -113,6 +113,9 @@ export const WRITE_ROUTES: Readonly<Record<string, WriteRoute>> = {
   // Channels, Conversations & Read State
   "POST /api/channels": { json: { slug: "plans", visibility: "public" } },
   "PATCH /api/channels/:channelId/topic": { json: { topic: "Plans" } },
+  "PATCH /api/channels/:channelId/name": { json: { slug: "plans" } },
+  "POST /api/channels/:channelId/archive": {},
+  "POST /api/channels/:channelId/restore": {},
   "POST /api/channels/:channelId/join": {},
   "POST /api/channels/:channelId/leave": {},
   "POST /api/channels/:channelId/members": { json: { userId: "usr_unknown" } },

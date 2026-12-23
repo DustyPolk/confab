@@ -6,6 +6,7 @@
  * one that does not exist.
  */
 import type { AdminResetNotice, OpenedConfab, OpenedConversation } from "../../shared/api";
+import { findChannelBySlug } from "../../shared/channels";
 import { MESSAGE_PAGE_DEFAULT_LIMIT } from "../../shared/messages";
 import { isConversationRoute, type AppRoute } from "../../shared/routes";
 import type { SessionDevice } from "../auth/device";
@@ -103,16 +104,13 @@ export function openConfab(
     return opened;
   }
 
-  const conversationId = conversations.find((entry) => {
-    switch (route.kind) {
-      case "dm":
-        return entry.kind === "dm" && entry.id === route.conversationId;
-      case "home":
-        return entry.channel?.isGeneral === true;
-      default:
-        return entry.channel?.slug === route.slug;
-    }
-  })?.id;
+  const channels = conversations.flatMap(({ channel }) => (channel === null ? [] : [channel]));
+  const conversationId =
+    route.kind === "dm"
+      ? conversations.find(({ kind, id }) => kind === "dm" && id === route.conversationId)?.id
+      : route.kind === "home"
+        ? channels.find(({ isGeneral }) => isGeneral)?.id
+        : findChannelBySlug(channels, route.slug)?.id;
   if (conversationId === undefined) {
     if (route.kind !== "dm") {
       const directory = listPublicChannels(sql, { actingUserId });

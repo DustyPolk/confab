@@ -91,6 +91,8 @@ function channelConversation(
       isGeneral: slug === "general",
       joined: true,
       topic: null,
+      archivedAt: null,
+      previousSlugs: [],
     },
     dm: null,
     lastActivityAt: "2026-12-17T10:00:00.000Z",

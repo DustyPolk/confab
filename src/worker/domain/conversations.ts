@@ -28,6 +28,11 @@ import {
   type DirectMessagePair,
 } from "../../shared/dm";
 import { isActiveMember } from "./auth";
+import {
+  channelSummaryColumns,
+  toChannelSummary,
+  type ChannelSummaryColumns,
+} from "./channel-summary";
 import { listJoinedChannels } from "./channels";
 import { checkConversationAccess } from "./conversation-access";
 import { latestRootMessageCreatedAt } from "./messages";
@@ -260,8 +265,8 @@ export function buildConversationSummaryForUser(
     return null;
   }
   const channelRow = sql
-    .exec<{ id: string; slug: string; visibility: string; is_general: number; topic: string | null }>(
-      `SELECT c.conversation_id AS id, c.slug, c.visibility, c.is_general, c.topic
+    .exec<ChannelSummaryColumns>(
+      `SELECT ${channelSummaryColumns("c")}
          FROM channel_members cm
          JOIN channels c ON c.conversation_id = cm.conversation_id
         WHERE cm.user_id = ? AND c.conversation_id = ?`,
@@ -272,18 +277,7 @@ export function buildConversationSummaryForUser(
   if (channelRow === undefined) {
     return null;
   }
-  return channelConversationSummary(
-    sql,
-    {
-      id: channelRow.id,
-      slug: channelRow.slug,
-      visibility: channelRow.visibility === "private" ? "private" : "public",
-      isGeneral: Number(channelRow.is_general) === 1,
-      joined: true,
-      topic: channelRow.topic ?? null,
-    },
-    userId,
-  );
+  return channelConversationSummary(sql, toChannelSummary(conversationId, channelRow, true), userId);
 }
 
 /**

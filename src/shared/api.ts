@@ -44,6 +44,27 @@ export interface ChannelSummary {
   joined: boolean;
   /** Optional Channel topic (1-250 Unicode code points), or null when unset. */
   topic: string | null;
+  /** When the Channel was archived, which makes it read-only; null while it is in use. */
+  archivedAt: string | null;
+  /** Names it had before, which its links may still use ("findChannelBySlug" in channels.ts). */
+  previousSlugs: PreviousChannelSlug[];
+}
+
+/** An earlier name of a Channel. */
+export interface PreviousChannelSlug {
+  slug: string;
+  /** When the Channel gave the name up. */
+  until: string;
+}
+
+/** Response of PATCH /api/channels/:channelId/name. */
+export interface RenameChannelResponse {
+  channel: ChannelSummary;
+}
+
+/** Response of POST /api/channels/:channelId/archive and /restore. */
+export interface ArchiveChannelResponse {
+  channel: ChannelSummary;
 }
 
 /** Response of PATCH /api/channels/:channelId/topic. */

@@ -10,6 +10,7 @@ import {
   type TaskPriority,
   type TaskStatus,
 } from "../shared/projects";
+import { useIsArchived } from "./archived";
 import { CheckIcon, ChevronLeftIcon, ChevronRightIcon } from "./Icons";
 import {
   calendarDays,
@@ -92,6 +93,7 @@ function PropertyButton({
   popupRole: "listbox" | "dialog";
   popup: (close: () => void, anchor: React.RefObject<HTMLButtonElement | null>) => ReactNode;
 }): React.JSX.Element {
+  const archived = useIsArchived();
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
   // Pressing the button of an open popup dismisses it first; the click must not reopen it.
@@ -105,6 +107,7 @@ function PropertyButton({
         aria-label={`${label}: ${valueText}`}
         aria-haspopup={popupRole}
         aria-expanded={open}
+        disabled={archived}
         onPointerDown={() => {
           wasOpen.current = open;
         }}
@@ -115,7 +118,7 @@ function PropertyButton({
       >
         {isSet ? value : <span className="property-empty">{empty}</span>}
       </button>
-      {open ? popup(() => setOpen(false), button) : null}
+      {open && !archived ? popup(() => setOpen(false), button) : null}
     </>
   );
 }

@@ -18,6 +18,7 @@ import {
   fetchConversationPins,
   fetchMembers,
   leaveChannel,
+  restoreChannel,
   markConversationRead,
   updateConversationNotificationPreference,
 } from "./api";
@@ -29,7 +30,9 @@ import {
   createDefaultBrowserAlertAdapter,
   updateFaviconUnreadIndicator,
 } from "./browser-alerts-dom";
+import { ArchivedProvider } from "./archived";
 import { ChannelPage } from "./ChannelPage";
+import { ArchiveChannelDialog, RenameChannelDialog } from "./ChannelSettingsDialogs";
 import { DirectMessagePage } from "./DirectMessagePage";
 import {
   AtSignIcon,
@@ -73,6 +76,7 @@ import { LeaveChannelConfirm } from "./LeaveChannelConfirm";
 import { DraftMark } from "./DraftMark";
 import type { Drafts } from "./drafts";
 import { DraftsProvider } from "./drafts-context";
+import { nextOpenChannel, type OpenChannel } from "./open-channel";
 import { createOpenedConversations } from "./opened-conversations";
 import { OpenedConversationsProvider } from "./opened-conversations-context";
 import { dropOpeningAnswers } from "./opening-answers";
@@ -106,6 +110,7 @@ import {
   handleSpaLinkClick,
   parseAppRoute,
   previousPathname,
+  withChannelSlug,
 } from "./router";
 import { AppMenuActionsProvider, type AppMenuActions } from "./context-menu/app-actions";
 import { copyToClipboard } from "./context-menu/menu-clipboard";
@@ -270,7 +275,6 @@ export function AppShell({
       ? route
       : null;
   const isNamedChannelRoute = route.kind === "channel" || channelContentRoute !== null;
-  const activeChannelSlug = channelSlug;
 
   const initialThreadRootId =
     route.kind === "home" || route.kind === "channel" || route.kind === "dm"
@@ -456,28 +460,75 @@ export function AppShell({
     [sidebarStore, onNavigate],
   );
 
-  const activeConversationId = useMemo((): string | null => {
-    if (dmConversationId !== null) {
-      return dmConversationId;
+  const joinedChannels = useMemo(
+    (): ChannelSummary[] =>
+      conversations !== null
+        ? conversations.flatMap(({ channel }) => (channel === null ? [] : [channel]))
+        : generalChannel.joined
+          ? [generalChannel]
+          : [],
+    [conversations, generalChannel],
+  );
+  const listIsCurrent = conversationsRefreshedAt !== null;
+  const [lastOpenChannel, setLastOpenChannel] = useState<OpenChannel | null>(null);
+  const openChannel = nextOpenChannel(
+    lastOpenChannel,
+    channelSlug,
+    joinedChannels,
+    listIsCurrent,
+  );
+  if (
+    openChannel?.id !== lastOpenChannel?.id ||
+    openChannel?.slug !== lastOpenChannel?.slug ||
+    openChannel?.confirmed !== lastOpenChannel?.confirmed
+  ) {
+    setLastOpenChannel(openChannel);
+  }
+  const activeConversationId =
+    dmConversationId ??
+    openChannel?.id ??
+    (channelSlug === generalChannel.slug ? generalChannel.id : null);
+
+  // The address had an old name of the Channel, or the Channel was renamed while it is
+  // open. The page stays: only its address changes.
+  const shownChannel = joinedChannels.find(({ id }) => id === openChannel?.id);
+  const openChannelSlug = shownChannel?.slug;
+  useEffect(() => {
+    if (
+      listIsCurrent &&
+      isNamedChannelRoute &&
+      openChannelSlug !== undefined &&
+      openChannelSlug !== channelSlug
+    ) {
+      onNavigate(`${withChannelSlug(pathname, openChannelSlug)}${search}`, { replace: true });
     }
-    if (activeChannelSlug !== null) {
-      const matched = conversations?.find(
-        (entry) => entry.kind === "channel" && entry.channel?.slug === activeChannelSlug,
-      );
-      if (matched !== undefined) {
-        return matched.id;
-      }
-      if (activeChannelSlug === generalChannel.slug) {
-        return generalChannel.id;
-      }
-    }
-    return null;
-  }, [activeChannelSlug, conversations, dmConversationId, generalChannel.id, generalChannel.slug]);
+  }, [
+    channelSlug,
+    isNamedChannelRoute,
+    listIsCurrent,
+    onNavigate,
+    openChannelSlug,
+    pathname,
+    search,
+  ]);
 
   const [menuActionError, setMenuActionError] = useState<string | null>(null);
   /** A private Channel the sidebar menu asked to leave, waiting for the Member to confirm. */
   const [pendingLeave, setPendingLeave] = useState<{ id: string; slug: string } | null>(null);
   const [leavingFromMenu, setLeavingFromMenu] = useState(false);
+  const [channelDialog, setChannelDialog] = useState<{
+    kind: "rename" | "archive";
+    channel: ChannelSummary;
+  } | null>(null);
+  const closeChannelDialog = useCallback((): void => setChannelDialog(null), []);
+  const handleRenameChannel = useCallback(
+    (channel: ChannelSummary): void => setChannelDialog({ kind: "rename", channel }),
+    [],
+  );
+  const handleArchiveChannel = useCallback(
+    (channel: ChannelSummary): void => setChannelDialog({ kind: "archive", channel }),
+    [],
+  );
 
   // A menu error is a transient note about a gesture the Member has since moved past.
   useEffect(() => {
@@ -532,6 +583,32 @@ export function AppShell({
     [activeConversationId, onNavigate, refreshConversations, runMenuAction],
   );
 
+  const handleRestoreChannel = useCallback(
+    async (channelId: string): Promise<string | null> => {
+      try {
+        await restoreChannel(channelId);
+        await refreshConversations();
+        return null;
+      } catch (error) {
+        if (error instanceof ApiRequestError) {
+          if (error.status === 401) {
+            onSignedOut();
+            return null;
+          }
+          return error.message;
+        }
+        return "Could not restore the Channel. Please try again.";
+      }
+    },
+    [onSignedOut, refreshConversations],
+  );
+
+  const archivedId = (shownChannel?.archivedAt ?? null) === null ? null : openChannel?.id;
+  const archivedChannel = useMemo(
+    () => (archivedId == null ? null : { restore: () => handleRestoreChannel(archivedId) }),
+    [archivedId, handleRestoreChannel],
+  );
+
   const sidebarMenuTargets = useContextMenuTargets((target) => {
     if (!serverReached) {
       return null;
@@ -578,8 +655,22 @@ export function AppShell({
       ...common,
       isMember: channel !== null,
       isGeneral: channel?.isGeneral ?? true,
+      isArchived: (channel?.archivedAt ?? null) !== null,
       actions: {
         ...actions,
+        rename: () => {
+          if (channel !== null) {
+            handleRenameChannel(channel);
+          }
+        },
+        archive: () => {
+          if (channel !== null) {
+            handleArchiveChannel(channel);
+          }
+        },
+        restore: () => {
+          void handleRestoreChannel(conversationId).then(setMenuActionError);
+        },
         leave: () => {
           if (channel?.visibility === "private") {
             setMenuActionError(null);
@@ -603,9 +694,7 @@ export function AppShell({
   const listedConversations =
     conversationsRefreshedAt === null &&
     conversations?.some(
-      (entry) =>
-        entry.id === dmConversationId ||
-        (channelSlug !== null && entry.channel?.slug === channelSlug),
+      (entry) => entry.id === dmConversationId || entry.id === openChannel?.id,
     ) !== true
       ? null
       : conversations;
@@ -853,16 +942,7 @@ export function AppShell({
       conversation.kind === "channel" ? [[conversation.id, conversation] as const] : [],
     ),
   );
-  const joinedChannels: ChannelSummary[] =
-    conversations !== null
-      ? conversations.flatMap((conversation) =>
-          conversation.kind === "channel" && conversation.channel !== null
-            ? [conversation.channel]
-            : [],
-        )
-      : generalChannel.joined
-        ? [generalChannel]
-        : [];
+  const channelsInUse = joinedChannels.filter(({ archivedAt }) => archivedAt === null);
   const directMessages = (conversations ?? []).flatMap((conversation) =>
     conversation.kind === "dm" && conversation.dm !== null
       ? [
@@ -1100,9 +1180,9 @@ export function AppShell({
                 {channelsExpanded ? (
                   <>
                     <ul className="channel-list">
-                      {joinedChannels.map((channel) => {
+                      {channelsInUse.map((channel) => {
                         const href = channel.isGeneral ? HOME_PATH : channelPath(channel.slug);
-                        const current = activeChannelSlug === channel.slug;
+                        const current = activeConversationId === channel.id;
                         const summary = conversationByChannelId.get(channel.id) ?? null;
                         const lastActivityAt = summary?.lastActivityAt ?? null;
                         const unreadCount = summary?.unreadCount ?? 0;
@@ -1455,6 +1535,8 @@ export function AppShell({
               ) : isDirectoryView ? (
                 <ChannelDirectoryPage
                   session={session}
+                  joinedChannels={joinedChannels}
+                  onRestore={handleRestoreChannel}
                   onRefreshConversations={refreshConversations}
                   onNavigate={onNavigate}
                   onSignedOut={onSignedOut}
@@ -1462,6 +1544,7 @@ export function AppShell({
               ) : isMentionsView ? (
                 <MentionsPage
                   session={session}
+                  joinedChannels={joinedChannels}
                   onNavigate={onNavigate}
                   onSignedOut={onSignedOut}
                 />
@@ -1502,24 +1585,29 @@ export function AppShell({
               onSignedOut={onSignedOut}
             />
           ) : (
-            <ChannelPage
-              key={channelSlug ?? generalChannel.slug}
-              session={session}
-              slug={channelSlug ?? generalChannel.slug}
-              contentRoute={channelContentRoute}
-              conversations={listedConversations}
-              conversationsError={conversationsError}
-              onRefreshConversations={refreshConversations}
-              onConversationReadState={handleConversationReadState}
-              onNotificationPreferenceChange={handleNotificationPreferenceChange}
-              initialThreadRootId={initialThreadRootId}
-              targetMessageSequence={targetMessageSequence}
-              targetReplyMessageId={targetReplyMessageId}
-              onClearMessageAnchor={handleClearMessageAnchor}
-              onThreadRouteChange={handleThreadRouteChange}
-              onNavigate={onNavigate}
-              onSignedOut={onSignedOut}
-            />
+            <ArchivedProvider value={archivedChannel}>
+              <ChannelPage
+                key={openChannel?.id ?? channelSlug}
+                session={session}
+                slug={channelSlug ?? generalChannel.slug}
+                channelId={openChannel?.id ?? null}
+                contentRoute={channelContentRoute}
+                conversations={listedConversations}
+                conversationsError={conversationsError}
+                onRefreshConversations={refreshConversations}
+                onRename={handleRenameChannel}
+                onArchive={handleArchiveChannel}
+                onConversationReadState={handleConversationReadState}
+                onNotificationPreferenceChange={handleNotificationPreferenceChange}
+                initialThreadRootId={initialThreadRootId}
+                targetMessageSequence={targetMessageSequence}
+                targetReplyMessageId={targetReplyMessageId}
+                onClearMessageAnchor={handleClearMessageAnchor}
+                onThreadRouteChange={handleThreadRouteChange}
+                onNavigate={onNavigate}
+                onSignedOut={onSignedOut}
+              />
+            </ArchivedProvider>
           )}
         </main>
       </div>
@@ -1664,6 +1752,22 @@ export function AppShell({
           }}
           onSelectPath={navigateAndClose}
           onClose={() => setQuickSwitcherOpen(false)}
+        />
+      ) : null}
+
+      {channelDialog?.kind === "rename" ? (
+        <RenameChannelDialog
+          channel={channelDialog.channel}
+          onClose={closeChannelDialog}
+          onChanged={refreshConversations}
+          onSignedOut={onSignedOut}
+        />
+      ) : channelDialog?.kind === "archive" ? (
+        <ArchiveChannelDialog
+          channel={channelDialog.channel}
+          onClose={closeChannelDialog}
+          onChanged={refreshConversations}
+          onSignedOut={onSignedOut}
         />
       ) : null}
 

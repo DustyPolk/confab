@@ -155,6 +155,8 @@ export interface ReactionBarProps {
   message: Message;
   controller: MessageReactionsController;
   disabled?: boolean;
+  /** Shows the Reactions without a way to add one. */
+  readOnly?: boolean;
   /** Container ref used to keep outside-click picker closing aware of hover bar triggers. */
   containerRef: React.RefObject<HTMLLIElement | null>;
 }
@@ -168,6 +170,7 @@ export function ReactionBar({
   message,
   controller,
   disabled = false,
+  readOnly = false,
   containerRef,
 }: ReactionBarProps): React.JSX.Element | null {
   const { busy, pickerOpen, error, selectedEmojis, togglePicker, closePicker, toggleEmoji, chooseFromPicker, retry } =
@@ -210,9 +213,12 @@ export function ReactionBar({
               const mine = summary.reactedByMe;
               const reactorsText = formatReactionReactors(summary.reactors.map(resolveUser));
               const people = summary.count === 1 ? "person" : "people";
-              const label = `${summary.emoji} reaction, ${summary.count} ${people}: ${reactorsText}. ${
-                mine ? "You reacted. Activate to remove your reaction." : "Activate to react."
-              }`;
+              const hint = readOnly
+                ? ""
+                : mine
+                  ? " You reacted. Activate to remove your reaction."
+                  : " Activate to react.";
+              const label = `${summary.emoji} reaction, ${summary.count} ${people}: ${reactorsText}.${hint}`;
               return (
                 <li key={summary.emoji}>
                   <button
@@ -239,18 +245,20 @@ export function ReactionBar({
               );
             })}
           </ul>
-          <button
-            type="button"
-            className="reaction-add-chip"
-            aria-label={pickerOpen ? "Close reaction picker" : "Add another reaction"}
-            aria-haspopup="dialog"
-            aria-expanded={pickerOpen}
-            title="Add reaction"
-            disabled={busy || disabled}
-            onClick={togglePicker}
-          >
-            <SmilePlusIcon size={15} />
-          </button>
+          {readOnly ? null : (
+            <button
+              type="button"
+              className="reaction-add-chip"
+              aria-label={pickerOpen ? "Close reaction picker" : "Add another reaction"}
+              aria-haspopup="dialog"
+              aria-expanded={pickerOpen}
+              title="Add reaction"
+              disabled={busy || disabled}
+              onClick={togglePicker}
+            >
+              <SmilePlusIcon size={15} />
+            </button>
+          )}
         </>
       ) : null}
 

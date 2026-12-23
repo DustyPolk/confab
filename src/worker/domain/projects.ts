@@ -36,6 +36,7 @@ import {
   openContent,
   toPerson,
   type AccessFailure,
+  type Archived,
   type ContentAccess,
   type RateLimited,
 } from "./channel-content";
@@ -247,7 +248,8 @@ export type CreateProjectResult =
   | { status: "ok"; project: Project }
   | { status: "limit_reached" }
   | AccessFailure
-  | RateLimited;
+  | RateLimited
+  | Archived;
 
 export function createProject(
   sql: DomainSqlStorage,
@@ -309,7 +311,8 @@ export interface RenameProjectInput extends ProjectRefInput {
 export type RenameProjectResult =
   | { status: "ok"; project: Project }
   | AccessFailure
-  | RateLimited;
+  | RateLimited
+  | Archived;
 
 export function renameProject(
   sql: DomainSqlStorage,
@@ -344,7 +347,8 @@ export type ChangeChartResult =
   | { status: "limit_reached" }
   | { status: "chart_not_found" }
   | AccessFailure
-  | RateLimited;
+  | RateLimited
+  | Archived;
 
 export function changeChart(
   sql: DomainSqlStorage,
@@ -386,7 +390,8 @@ export type DeleteProjectResult =
   | { status: "ok"; projectId: string; conversationId: string }
   | { status: "not_allowed" }
   | AccessFailure
-  | RateLimited;
+  | RateLimited
+  | Archived;
 
 /** Deletes a Project with all of its Tasks. */
 export function deleteProject(
@@ -437,7 +442,8 @@ export type TaskWriteResult =
   | { status: "assignee_not_member" }
   | { status: "place_not_found" }
   | AccessFailure
-  | RateLimited;
+  | RateLimited
+  | Archived;
 
 export function createTask(
   sql: DomainSqlStorage,
@@ -617,7 +623,8 @@ export function updateTask(
 export type DeleteTaskResult =
   | { status: "ok"; taskId: string; project: Project }
   | AccessFailure
-  | RateLimited;
+  | RateLimited
+  | Archived;
 
 export function deleteTask(
   sql: DomainSqlStorage,

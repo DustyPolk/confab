@@ -12,6 +12,10 @@ import { HOME_PATH, channelPath, handleSpaLinkClick } from "./router";
 
 interface ChannelDirectoryPageProps {
   session: AuthSessionResponse;
+  /** The Member's own Channels, which are kept up to date. */
+  joinedChannels: readonly ChannelSummary[];
+  /** Resolves to why it did not work, or null. */
+  onRestore: (channelId: string) => Promise<string | null>;
   onRefreshConversations: () => Promise<ConversationSummary[] | null>;
   onNavigate: (path: string) => void;
   onSignedOut: () => void;
@@ -21,12 +25,14 @@ interface ChannelDirectoryPageProps {
  * Public Channel directory: lists discoverable public Channels (including
  * `#general`) with joined state and join affordances, and lets any active
  * Member create a public or private Channel with a unique lowercase slug.
- * Private Channels never appear here. Visibility and name are fixed at
- * creation: there are no rename, archive, delete, topic, owner, or Channel-role
- * controls.
+ * Archived Channels have their own list, where their members can restore them.
+ * A private Channel appears only there, and only to its members. Visibility is
+ * fixed at creation: there are no delete, owner, or Channel-role controls.
  */
 export function ChannelDirectoryPage({
   session,
+  joinedChannels,
+  onRestore,
   onRefreshConversations,
   onNavigate,
   onSignedOut,
@@ -35,6 +41,8 @@ export function ChannelDirectoryPage({
   const [listError, setListError] = useState<string | null>(null);
   const [listAttempt, setListAttempt] = useState(0);
   const [joiningId, setJoiningId] = useState<string | null>(null);
+  const [restoringId, setRestoringId] = useState<string | null>(null);
+  const [restoreError, setRestoreError] = useState<string | null>(null);
   const [joinError, setJoinError] = useState<string | null>(null);
 
   const [slug, setSlug] = useState("");
@@ -160,8 +168,99 @@ export function ChannelDirectoryPage({
     }
   }
 
+  async function handleRestore(channel: ChannelSummary): Promise<void> {
+    setRestoringId(channel.id);
+    setRestoreError(await onRestore(channel.id));
+    setRestoringId(null);
+  }
+
+  const mine = new Map(joinedChannels.map((channel) => [channel.id, channel]));
+  const publicChannels = channels?.map((channel) => mine.get(channel.id) ?? channel) ?? [];
+  const active = publicChannels.filter(({ archivedAt }) => archivedAt === null);
+  const archived = [
+    ...publicChannels,
+    ...joinedChannels.filter(({ visibility }) => visibility === "private"),
+  ]
+    .filter(({ archivedAt }) => archivedAt !== null)
+    .sort((a, b) => a.slug.localeCompare(b.slug));
+
   function handleNavClick(event: React.MouseEvent<HTMLAnchorElement>, path: string): void {
     handleSpaLinkClick(event, path, onNavigate);
+  }
+
+  function renderCard(channel: ChannelSummary): React.JSX.Element {
+    const href = channel.isGeneral ? HOME_PATH : channelPath(channel.slug);
+    return (
+      <li className="channel-card" key={channel.id}>
+        <div className="channel-card-main">
+          <div className="channel-card-head">
+            <p className="channel-card-slug">#{channel.slug}</p>
+            <span
+              className={`visibility-badge visibility-badge--${channel.visibility}`}
+            >
+              {channel.isGeneral
+                ? "Default"
+                : channel.visibility === "public"
+                  ? "Public"
+                  : "Private"}
+            </span>
+            <span
+              className={
+                channel.joined
+                  ? "channel-card-state channel-card-state--joined"
+                  : "channel-card-state"
+              }
+            >
+              {channel.joined ? "Joined" : "Not joined"}
+            </span>
+          </div>
+          <p className="channel-card-meta">
+            {channel.isGeneral
+              ? `The shared Channel for everyone in ${session.workspace.name}.`
+              : channel.joined
+                ? `You are a member of this ${channel.visibility} Channel.`
+                : "Public Channel — join to see its Members and Messages."}
+          </p>
+        </div>
+        <div className="channel-card-actions">
+          {channel.joined ? (
+            <a
+              className="button button--ghost"
+              href={href}
+              aria-label={`Open #${channel.slug}`}
+              onClick={(event) => handleNavClick(event, href)}
+            >
+              Open
+            </a>
+          ) : (
+            <button
+              className="button button--ghost"
+              type="button"
+              aria-label={`Join #${channel.slug}`}
+              disabled={joiningId !== null}
+              onClick={() => {
+                void handleJoin(channel);
+              }}
+            >
+              {joiningId === channel.id ? "Joining…" : "Join"}
+            </button>
+          )}
+          {channel.joined && channel.archivedAt !== null ? (
+            <button
+              className="button button--ghost"
+              type="button"
+              aria-label={`Restore #${channel.slug}`}
+              disabled={restoringId !== null}
+              onClick={() => {
+                void handleRestore(channel);
+              }}
+            >
+              {restoringId === channel.id ? "Restoring…" : "Restore"}
+            </button>
+          ) : null}
+        </div>
+      </li>
+    );
   }
 
   return (
@@ -217,7 +316,7 @@ export function ChannelDirectoryPage({
             />
             <p className="field-hint" id="channel-slug-hint">
               Lowercase letters, digits, and hyphens only; 1–50 characters. This becomes the
-              Channel&apos;s #slug and cannot be changed after creation.
+              Channel&apos;s #slug. Its members can rename it later.
             </p>
             {slugError !== undefined ? (
               <p className="field-error" id="channel-slug-error">
@@ -304,70 +403,29 @@ export function ChannelDirectoryPage({
           <p className="muted" role="status">
             Loading Channels…
           </p>
-        ) : channels.length === 0 ? (
+        ) : active.length === 0 ? (
           <p className="muted">No public Channels yet.</p>
         ) : (
           <ul className="channel-card-list">
-            {channels.map((channel) => {
-              const href = channel.isGeneral ? HOME_PATH : channelPath(channel.slug);
-              return (
-                <li className="channel-card" key={channel.id}>
-                  <div className="channel-card-main">
-                    <div className="channel-card-head">
-                      <p className="channel-card-slug">#{channel.slug}</p>
-                      <span
-                        className={`visibility-badge visibility-badge--${channel.visibility}`}
-                      >
-                        {channel.isGeneral ? "Default" : "Public"}
-                      </span>
-                      <span
-                        className={
-                          channel.joined
-                            ? "channel-card-state channel-card-state--joined"
-                            : "channel-card-state"
-                        }
-                      >
-                        {channel.joined ? "Joined" : "Not joined"}
-                      </span>
-                    </div>
-                    <p className="channel-card-meta">
-                      {channel.isGeneral
-                        ? `The shared Channel for everyone in ${session.workspace.name}.`
-                        : channel.joined
-                          ? "You are a member of this public Channel."
-                          : "Public Channel — join to see its Members and Messages."}
-                    </p>
-                  </div>
-                  <div className="channel-card-actions">
-                    {channel.joined ? (
-                      <a
-                        className="button button--ghost"
-                        href={href}
-                        aria-label={`Open #${channel.slug}`}
-                        onClick={(event) => handleNavClick(event, href)}
-                      >
-                        Open
-                      </a>
-                    ) : (
-                      <button
-                        className="button button--ghost"
-                        type="button"
-                        aria-label={`Join #${channel.slug}`}
-                        disabled={joiningId !== null}
-                        onClick={() => {
-                          void handleJoin(channel);
-                        }}
-                      >
-                        {joiningId === channel.id ? "Joining…" : "Join"}
-                      </button>
-                    )}
-                  </div>
-                </li>
-              );
-            })}
+            {active.map(renderCard)}
           </ul>
         )}
       </section>
+
+      {archived.length > 0 ? (
+        <section className="channel-section" aria-labelledby="archived-channels-heading">
+          <h3 id="archived-channels-heading">Archived</h3>
+          <p className="muted">
+            Read-only. Any member of an archived Channel can restore it.
+          </p>
+          {restoreError !== null ? (
+            <div className="alert alert--error" role="alert">
+              {restoreError}
+            </div>
+          ) : null}
+          <ul className="channel-card-list">{archived.map(renderCard)}</ul>
+        </section>
+      ) : null}
         </div>
       </div>
     </div>

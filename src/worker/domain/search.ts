@@ -27,13 +27,17 @@
  */
 import { deriveAvatar } from "../../shared/avatar";
 import type {
-  ChannelSummary,
   DirectMessageSummary,
   MentionConversationContext,
   MessageAuthor,
   SearchResultItem,
   SearchThreadContext,
 } from "../../shared/api";
+import {
+  channelSummaryColumns,
+  joinedChannelSummary,
+  type OptionalChannelSummaryColumns,
+} from "./channel-summary";
 import { mentionRootExcerpt } from "../../shared/mentions";
 import {
   buildSearchMatchHighlights,
@@ -76,13 +80,9 @@ type SearchPageRow = {
   conversation_id: string;
   conversation_kind: string;
   root_message_id: string | null;
-  channel_slug: string | null;
-  channel_visibility: string | null;
-  channel_is_general: number | null;
-  channel_topic: string | null;
   dm_user_low_id: string | null;
   dm_user_high_id: string | null;
-};
+} & OptionalChannelSummaryColumns;
 
 type CounterpartRow = {
   id: string;
@@ -248,6 +248,31 @@ function namedConversationsMatch(
   return `conversation : (${tokens.join(" OR ")})`;
 }
 
+/**
+ * The name to filter by for `in:`: the given one, or the current name of the last Channel
+ * that had it. Like links with an old name, that works only for Channels the caller can read.
+ */
+function currentSlugFor(sql: DomainSqlStorage, actingUserId: string, slug: string): string {
+  if (countReadableConversations(sql, actingUserId, slug, 1) > 0) {
+    return slug;
+  }
+  const renamed = sql
+    .exec<{ slug: string }>(
+      `SELECT ch.slug AS slug
+         FROM channel_previous_slugs p
+         JOIN channels ch ON ch.conversation_id = p.conversation_id
+        WHERE p.slug = ? AND p.conversation_id IN (${READABLE_CONVERSATIONS})
+        ORDER BY p.until DESC
+        LIMIT 1`,
+      slug,
+      actingUserId,
+      actingUserId,
+      actingUserId,
+    )
+    .toArray()[0];
+  return renamed?.slug ?? slug;
+}
+
 function readableConversationQuery(
   actingUserId: string,
   channelSlug: string | null,
@@ -311,10 +336,7 @@ function pageSelect(from: string, key: string, clauses: readonly string[]): stri
       m.conversation_id AS conversation_id,
       c.kind AS conversation_kind,
       m.root_message_id AS root_message_id,
-      ch.slug AS channel_slug,
-      ch.visibility AS channel_visibility,
-      ch.is_general AS channel_is_general,
-      ch.topic AS channel_topic,
+      ${channelSummaryColumns("ch")},
       d.user_low_id AS dm_user_low_id,
       d.user_high_id AS dm_user_high_id
     FROM ${from}
@@ -481,10 +503,7 @@ function readFromMessages(
          m.conversation_id AS conversation_id,
          c.kind AS conversation_kind,
          m.root_message_id AS root_message_id,
-         ch.slug AS channel_slug,
-         ch.visibility AS channel_visibility,
-         ch.is_general AS channel_is_general,
-         ch.topic AS channel_topic,
+         ${channelSummaryColumns("ch")},
          d.user_low_id AS dm_user_low_id,
          d.user_high_id AS dm_user_high_id
        FROM ${from}
@@ -703,21 +722,8 @@ function buildConversationContext(
   counterparts: ReadonlyMap<string, CounterpartRow>,
 ): MentionConversationContext | null {
   if (row.conversation_kind === "channel") {
-    if (
-      row.channel_slug === null ||
-      (row.channel_visibility !== "public" && row.channel_visibility !== "private")
-    ) {
-      return null;
-    }
-    const channel: ChannelSummary = {
-      id: row.conversation_id,
-      slug: row.channel_slug,
-      visibility: row.channel_visibility,
-      isGeneral: Number(row.channel_is_general) === 1,
-      joined: true,
-      topic: row.channel_topic ?? null,
-    };
-    return { id: row.conversation_id, kind: "channel", channel, dm: null };
+    const channel = joinedChannelSummary(row.conversation_id, row);
+    return channel === null ? null : { id: row.conversation_id, kind: "channel", channel, dm: null };
   }
   if (row.conversation_kind === "dm") {
     const counterpartId =
@@ -804,7 +810,10 @@ export function searchMessages(
   const rows = readSearchPage(sql, {
     actingUserId: input.actingUserId,
     ftsQuery,
-    channelSlug: filters.channelSlug,
+    channelSlug:
+      filters.channelSlug === null
+        ? null
+        : currentSlugFor(sql, input.actingUserId, filters.channelSlug),
     authorId,
     hasAttachment: filters.hasAttachment,
     before: input.before,

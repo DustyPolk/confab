@@ -387,6 +387,7 @@ describe("DM Conversation read vs post access when a DM participant is deactivat
       conversationId: "cnv_general",
       kind: "channel",
       visibility: "public",
+      archived: false,
     });
     expect(checkConversationPostAccess(sql, "cnv_general", "usr_admin")).toEqual({
       status: "member_required",

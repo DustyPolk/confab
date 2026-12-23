@@ -4,6 +4,7 @@
 import {
   MAX_PINS_PER_CONVERSATION,
   type AddChannelMemberResponse,
+  type ArchiveChannelResponse,
   type ChannelDirectoryResponse,
   type ChannelMemberListResponse,
   type ConversationListResponse,
@@ -16,6 +17,7 @@ import {
   type MentionListResponse,
   type PinMessageResponse,
   type RemoveChannelMemberResponse,
+  type RenameChannelResponse,
   type SearchResponse,
   type ThreadReadResponse,
   type UnpinMessageResponse,
@@ -30,6 +32,7 @@ import {
   validateNotificationPreferenceInput,
   validatePinMessageInput,
   validateReadPositionInput,
+  validateRenameChannelInput,
 } from "../../shared/validation";
 import { resolveRateLimit } from "../config";
 import {
@@ -54,6 +57,14 @@ function generalFixedResponse(): Response {
     403,
     "general_channel_fixed",
     "Membership of #general is automatic and cannot be changed.",
+  );
+}
+
+function generalSettingsFixedResponse(): Response {
+  return errorResponse(
+    403,
+    "general_channel_fixed",
+    "The #general Channel cannot be renamed or archived.",
   );
 }
 
@@ -316,11 +327,96 @@ export async function handleChannelTopicPatch({
     case "forbidden":
     case "not_found":
     case "member_required":
+    case "archived":
       return conversationAccessErrorResponse(result.status);
     case "rate_limited":
       return rateLimitedResponse(
         result.retryAfterSeconds,
         "Too many Channel topic updates. Try again later.",
+      );
+  }
+}
+
+/** PATCH /api/channels/:channelId/name — renames a Channel, as any of its members. */
+export async function handleChannelNamePatch({
+  request,
+  auth,
+  workspace,
+  params,
+}: ApiAuthContext<{ readonly channelId: string }>): Promise<Response> {
+  const body = await readJsonObject(request);
+  if (!body.ok) {
+    return body.response;
+  }
+  const validation = validateRenameChannelInput(body.value);
+  if (!validation.ok) {
+    return validationErrorResponse(validation.fields);
+  }
+  const result = await workspace.renameChannel({
+    actingUserId: auth.identity.user.id,
+    channelId: params.channelId,
+    slug: validation.values.slug,
+  });
+  switch (result.status) {
+    case "renamed": {
+      const responseBody: RenameChannelResponse = { channel: result.channel };
+      return jsonResponse(responseBody);
+    }
+    case "slug_taken":
+      return slugTakenResponse();
+    case "general_fixed":
+      return generalSettingsFixedResponse();
+    case "forbidden":
+    case "not_found":
+    case "member_required":
+    case "archived":
+      return conversationAccessErrorResponse(result.status);
+    case "rate_limited":
+      return rateLimitedResponse(
+        result.retryAfterSeconds,
+        "Too many Channel name changes. Try again later.",
+      );
+  }
+}
+
+/** POST /api/channels/:channelId/archive — makes a Channel read-only, as any of its members. */
+export function handleChannelArchive(
+  context: ApiAuthContext<{ readonly channelId: string }>,
+): Promise<Response> {
+  return setChannelArchived(context, true);
+}
+
+/** POST /api/channels/:channelId/restore — brings an archived Channel back as it was. */
+export function handleChannelRestore(
+  context: ApiAuthContext<{ readonly channelId: string }>,
+): Promise<Response> {
+  return setChannelArchived(context, false);
+}
+
+async function setChannelArchived(
+  { auth, workspace, params }: ApiAuthContext<{ readonly channelId: string }>,
+  archived: boolean,
+): Promise<Response> {
+  const result = await workspace.setChannelArchived({
+    actingUserId: auth.identity.user.id,
+    channelId: params.channelId,
+    archived,
+  });
+  switch (result.status) {
+    case "ok": {
+      const responseBody: ArchiveChannelResponse = { channel: result.channel };
+      return jsonResponse(responseBody);
+    }
+    case "general_fixed":
+      return generalSettingsFixedResponse();
+    case "forbidden":
+    case "not_found":
+    case "member_required":
+      return conversationAccessErrorResponse(result.status);
+    case "rate_limited":
+      return rateLimitedResponse(
+        result.retryAfterSeconds,
+        "Too many Channel changes. Try again later.",
       );
   }
 }
@@ -673,6 +769,7 @@ export async function handleConversationPinAdd({
     case "forbidden":
     case "not_found":
     case "member_required":
+    case "archived":
       return conversationAccessErrorResponse(result.status);
     case "dm_participant_not_active":
       return dmPinParticipantNotActiveResponse();
@@ -720,6 +817,7 @@ export async function handleConversationPinRemove({
     case "forbidden":
     case "not_found":
     case "member_required":
+    case "archived":
       return conversationAccessErrorResponse(result.status);
     case "dm_participant_not_active":
       return dmPinParticipantNotActiveResponse();
