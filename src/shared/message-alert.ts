@@ -11,6 +11,7 @@ import {
   channelPath,
   dmConversationPath,
 } from "./routes";
+import { isBot } from "./bots";
 import { isWebhookAuthor } from "./webhooks";
 
 const MAX_ALERT_BODY_LENGTH = 140;
@@ -54,11 +55,12 @@ export function formatMessageAlert(
   conversation: AlertConversation,
   message: Message,
 ): { title: string; body: string } {
-  const fromWebhook = isWebhookAuthor(message.author.id);
+  const webhook = isWebhookAuthor(message.author.id);
+  const fromProgram = webhook || isBot(message.author.id);
   const bodyText =
     message.body.trim().length > 0
       ? // Tools send many links, and their addresses would fill the alert.
-        truncateExcerpt(fromWebhook ? markdownToText(message.body) : message.body)
+        truncateExcerpt(fromProgram ? markdownToText(message.body) : message.body)
       : message.attachments.length === 1
         ? `Sent ${message.attachments[0]!.filename}`
         : message.attachments.length > 1
@@ -70,7 +72,7 @@ export function formatMessageAlert(
       message.rootMessageId !== null
         ? `Reply in #${conversation.channel.slug}`
         : `#${conversation.channel.slug}`;
-    const label = fromWebhook ? " (webhook)" : "";
+    const label = webhook ? " (webhook)" : fromProgram ? " (bot)" : "";
     return {
       title,
       body: `${message.author.displayName}${label}: ${bodyText}`,

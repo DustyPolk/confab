@@ -274,6 +274,8 @@ export async function handleChannelMemberAdd({
       return generalFixedResponse();
     case "member_not_found":
       return memberNotFoundResponse();
+    case "bot_maker_not_in_channel":
+      return errorResponse(409, "bot_maker_not_in_channel", "Its maker isn't in this Channel.");
     case "member_not_active":
       return memberNotActiveResponse();
     case "rate_limited":

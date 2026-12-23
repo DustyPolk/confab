@@ -12,6 +12,7 @@
  * transaction.
  * Callers must run these inside a DO transaction.
  */
+import { isBot } from "../../shared/bots";
 import type { AdminResetNotice, MemberSummary, PasswordResetSummary } from "../../shared/api";
 import {
   computeOneTimeTokenExpiry,
@@ -157,7 +158,7 @@ export function createPasswordReset(
       input.targetUserId,
     )
     .toArray()[0];
-  if (target === undefined) {
+  if (target === undefined || isBot(target.id)) {
     return { status: "not_found" };
   }
   if (target.status !== "active") {
@@ -614,7 +615,7 @@ function readActiveMemberByEmail(
       email,
     )
     .toArray()[0];
-  if (member === undefined || member.status !== "active") {
+  if (member === undefined || member.status !== "active" || isBot(member.id)) {
     return undefined;
   }
   const workspace = sql

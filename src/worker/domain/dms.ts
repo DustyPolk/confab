@@ -27,6 +27,7 @@
  * - no emails appear in results, and Message bodies/client keys are never
  *   logged.
  */
+import { isBot } from "../../shared/bots";
 import type { ConversationSummary, Message } from "../../shared/api";
 import { groupParticipantsKey, resolveDirectMessagePair } from "../../shared/dm";
 import type { RateLimitConfig } from "../config";
@@ -178,17 +179,19 @@ export function sendDirectMessage(
     store = groupStore(sql, [actingUserId, ...recipientUserIds]);
   }
 
-  const statuses = recipientUserIds.map(
-    (recipientUserId) =>
-      sql
-        .exec<{ status: string }>(
-          `SELECT m.status
-             FROM users u
-             JOIN memberships m ON m.user_id = u.id
-            WHERE u.id = ?`,
-          recipientUserId,
-        )
-        .toArray()[0]?.status,
+  // A bot can't be in a DM, so it is as if there were no such person.
+  const statuses = recipientUserIds.map((recipientUserId) =>
+    isBot(recipientUserId)
+      ? undefined
+      : sql
+          .exec<{ status: string }>(
+            `SELECT m.status
+               FROM users u
+               JOIN memberships m ON m.user_id = u.id
+              WHERE u.id = ?`,
+            recipientUserId,
+          )
+          .toArray()[0]?.status,
   );
   if (statuses.includes(undefined)) {
     return { status: "recipient_not_found" };

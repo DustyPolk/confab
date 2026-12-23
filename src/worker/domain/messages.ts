@@ -49,6 +49,7 @@ import {
   type MessageWindowCursor,
 } from "../../shared/messages";
 import { buildReactionsByMessage } from "../../shared/reactions";
+import { isBot } from "../../shared/bots";
 import { isWebhookAuthor } from "../../shared/webhooks";
 import type { RateLimitConfig } from "../config";
 import type { AttachmentClaimError } from "./attachments";
@@ -1279,7 +1280,8 @@ export type DeleteMessageResult =
  *   they have joined it (public-Channel moderation), but Admins have no
  *   override in private Channels or DMs: there, only the author may delete,
  *   even when the Admin is a member or participant;
- * - any member of the Channel may delete a webhook's Message, which has no author who could.
+ * - any member of the Channel may delete the Message of a webhook or a bot, which has no
+ *   author who could, or one who may not notice.
  *
  * Inaccessible private Channels and DMs return the same `not_found` outcome as
  * an unknown Conversation, and non-member public Channel callers receive
@@ -1313,7 +1315,8 @@ export function deleteMessage(
     audience?.kind === "channel" && audience.visibility === "public";
 
   const allowed =
-    (access.status === "allowed" && (isAuthor || isWebhookAuthor(row.author_id))) ||
+    (access.status === "allowed" &&
+      (isAuthor || isWebhookAuthor(row.author_id) || isBot(row.author_id))) ||
     (isPublicChannelAdmin && access.status !== "forbidden");
   if (!allowed) {
     return access.status === "allowed"
