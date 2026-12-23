@@ -388,7 +388,7 @@
     inset: auto 0 0 !important;
     width: 100%;
     max-width: none;
-    max-height: 80dvh;
+    max-height: calc(80dvh + var(--screen-bottom));
     overflow-y: auto;
     margin: 0;
     padding: var(--space-3) var(--space-3) calc(var(--space-4) + var(--screen-bottom));
