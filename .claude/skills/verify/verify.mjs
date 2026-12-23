@@ -212,7 +212,11 @@ function step(run, name, argv, { cwd = path.join(run.work, "candidate"), env = {
         if (!quiet && !atOnce) process.stdout.write(chunk);
       });
     }
+    let finished = false;
+    // A command that can't start reports both an error and a close.
     const finish = (exit) => {
+      if (finished) return;
+      finished = true;
       fs.appendFileSync(ledgerPath(run), `${JSON.stringify({ ...entry, exit, ms: Date.now() - started })}\n`);
       out.end(() => {
         // Steps that run at the same time print one after the other.

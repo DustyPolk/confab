@@ -109,9 +109,13 @@ test("no list, search, or realtime event shows private content", async () => {
     // The mark has to be findable where it may be found.
     expect(seenByAlice).toEqual(expect.arrayContaining(["/api/search", "/api/conversations"]));
 
+    const opening = `/api/opening?at=${encodeURIComponent(`/channels/${MARK}-room`)}`;
+    // It opens that Channel, and does not only list it.
+    expect((await alice.client.get(opening)).bodyText).toContain(`${MARK} root`);
+
     const leaks: string[] = [];
     for (const [who, { client }] of Object.entries({ mallory, admin })) {
-      for (const url of [...lists.map(pages), `/api/opening?path=/channels/${secret.channelId}`]) {
+      for (const url of [...lists.map(pages), opening]) {
         if (await shows(client, url)) leaks.push(`${who} GET ${url}`);
       }
     }
