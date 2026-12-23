@@ -9,6 +9,8 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 
 ## [Unreleased]
 
+## [0.7.0-beta.1] - 2026-12-23
+
 ### Upgrade notes
 
 - **Take and check a backup first. You can't go back by starting the older version.** The database
