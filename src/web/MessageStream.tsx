@@ -11,6 +11,7 @@ import {
   type KeyboardEvent,
   type RefObject,
 } from "react";
+import { flushSync } from "react-dom";
 
 import type {
   AuthSessionResponse,
@@ -275,6 +276,8 @@ export function useMessageComposer({
   const [bodyError, setBodyError] = useState<string | null>(null);
   const [askedMention, setAskedMention] = useState<ChannelMention | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  /** Whether a send from this composer still has to give the focus back. */
+  const returnFocusRef = useRef(false);
 
   const attachmentDrafts = useAttachmentDrafts({
     resetKey,
@@ -285,6 +288,7 @@ export function useMessageComposer({
     showDraft(savedDraft());
     setBodyError(null);
     setAskedMention(null);
+    returnFocusRef.current = false;
     // Leaving the composer is a pause in typing too.
     return () => drafts.save();
   }, [drafts, resetKey]);
@@ -305,6 +309,19 @@ export function useMessageComposer({
       }),
     [drafts],
   );
+
+  // The browser takes focus from the text box while it is disabled for sending, and never
+  // gives it back. Somebody who focused something else in the meantime stays there, and a
+  // phone's keyboard is left as it was.
+  useEffect(() => {
+    if (sending || !returnFocusRef.current) {
+      return;
+    }
+    returnFocusRef.current = false;
+    if (!isTouchPrimary() && (document.activeElement === null || document.activeElement === document.body)) {
+      textareaRef.current?.focus({ preventScroll: true });
+    }
+  }, [sending]);
 
   const composerDisabled = sending || disabled;
   // Without the server, a Message can be written but not sent.
@@ -335,6 +352,7 @@ export function useMessageComposer({
     }
     setDraft("");
     attachmentDrafts.clear();
+    returnFocusRef.current = true;
     await onSend({ body: validation.value, attachments: uploadedAttachments });
   }, [sendDisabled, attachmentDrafts, draft, setDraft, onSend, channelAudience]);
 
@@ -355,19 +373,21 @@ export function useMessageComposer({
 
   const applyComposerEdit = useCallback(
     (edit: { value: string; selectionStart: number; selectionEnd: number }): void => {
-      setDraft(edit.value);
-      if (bodyError !== null) {
-        setBodyError(null);
-      }
-      requestAnimationFrame(() => {
-        const textarea = textareaRef.current;
-        if (textarea === null) {
-          return;
+      // The text has to be in the box before the caret is placed. Placing it a frame later would
+      // move the caret under somebody who is already typing.
+      flushSync(() => {
+        setDraft(edit.value);
+        if (bodyError !== null) {
+          setBodyError(null);
         }
-        textarea.focus();
-        textarea.setSelectionRange(edit.selectionStart, edit.selectionEnd);
-        mention.syncCaret();
       });
+      const textarea = textareaRef.current;
+      if (textarea === null) {
+        return;
+      }
+      textarea.focus();
+      textarea.setSelectionRange(edit.selectionStart, edit.selectionEnd);
+      mention.syncCaret();
     },
     [bodyError, mention, setDraft],
   );
