@@ -124,6 +124,7 @@
 
 .mentions-view,
 .admin-view,
+.custom-emoji-view,
 .directory-view {
   display: flex;
   flex-direction: column;
@@ -1927,4 +1928,92 @@
 
 .profile-notifications-scope {
   margin-top: var(--space-4);
+}
+
+/* Custom emoji: the page with all of them, and the dialog that adds one */
+
+.custom-emoji-view .page-scroll-inner {
+  gap: var(--space-4);
+}
+
+.custom-emoji-tools {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.custom-emoji-tools input {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--input-bg);
+  color: var(--text-strong);
+  font: inherit;
+}
+
+.custom-emoji-list {
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.custom-emoji-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: 52px;
+  padding-block: var(--space-1);
+  border-bottom: 1px solid var(--border);
+}
+
+.custom-emoji-item > .emoji-picture,
+.custom-emoji-item > .emoji-picture-name {
+  flex: 0 0 auto;
+  width: 32px;
+  height: 32px;
+  text-align: center;
+}
+
+.custom-emoji-copy {
+  display: grid;
+  flex: 1 1 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.custom-emoji-name {
+  color: var(--text-strong);
+  font-weight: var(--weight-semibold);
+}
+
+.custom-emoji-choose {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.custom-emoji-previews {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+}
+
+/* Always one light and one dark, whatever theme is on. */
+.custom-emoji-preview {
+  padding: var(--space-3);
+  overflow-wrap: anywhere;
+}
+
+.custom-emoji-preview--light {
+  background: #ffffff;
+  color: #1f2328;
+}
+
+.custom-emoji-preview--dark {
+  background: #17191c;
+  color: #e6e8ea;
 }

@@ -47,6 +47,11 @@ What a Member says they are up to: an emoji, a short text, or both, shown to eve
 it. It says nothing about Presence.
 _Avoid_: Status (alone), away message, mood
 
+**Custom emoji**:
+A small picture with a name, such as `:party_parrot:`, that a Member added and everyone in the Workspace can use. What
+holds one holds only its name, so the name shows once it is removed.
+_Avoid_: Emote, sticker, shortcode
+
 **Invite**:
 A single-use, expiring link bound to an email that lets the invitee create a User and active Membership.
 _Avoid_: Invitation, signup link

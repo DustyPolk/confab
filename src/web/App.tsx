@@ -71,6 +71,7 @@ function canVisitAuthenticatedRoute(
     case "mentions":
     case "threads":
     case "later":
+    case "custom_emoji":
     case "search":
     case "channel_directory":
     case "channel":

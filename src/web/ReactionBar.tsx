@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import type { Message } from "../shared/api";
+import type { Message, ReactionSummary } from "../shared/api";
 import { formatReactionReactors } from "../shared/reactions";
+import { customEmojiNameIn } from "../shared/custom-emoji";
 import { ApiRequestError } from "./api";
+import { EmojiGlyph, spokenEmoji, useCustomEmojiNamed } from "./custom-emoji";
 import { EmojiPicker } from "./EmojiPicker";
 import { SmilePlusIcon } from "./Icons";
 import { useUserIdentity } from "./user-identity";
@@ -12,7 +14,7 @@ type ReactionAction = "add" | "remove";
 /** Inline error text for a failed Reaction operation without echoing Message content. */
 function reactionErrorMessage(error: unknown): string {
   if (error instanceof ApiRequestError) {
-    return error.message;
+    return error.fields?.emoji ?? error.message;
   }
   return "Could not update the reaction. Please try again.";
 }
@@ -161,6 +163,54 @@ export interface ReactionBarProps {
   containerRef: React.RefObject<HTMLLIElement | null>;
 }
 
+function ReactionChip({
+  summary,
+  disabled,
+  readOnly,
+  onToggle,
+}: {
+  summary: ReactionSummary;
+  disabled: boolean;
+  readOnly: boolean;
+  onToggle: (emoji: string) => void;
+}): React.JSX.Element {
+  const { resolveUser } = useUserIdentity();
+  const { emoji, count, reactedByMe: mine } = summary;
+  /** Nobody can add another, but one's own can be taken back. */
+  const removed = useCustomEmojiNamed(customEmojiNameIn(emoji)) === null;
+  const reactorsText = formatReactionReactors(summary.reactors.map(resolveUser));
+  const people = count === 1 ? "person" : "people";
+  const hint = readOnly
+    ? ""
+    : mine
+      ? " You reacted. Activate to remove your reaction."
+      : removed
+        ? " This emoji was removed."
+        : " Activate to react.";
+  return (
+    <button
+      type="button"
+      className={`reaction-chip${mine ? " reaction-chip--mine" : ""}`}
+      data-testid="reaction-chip"
+      data-emoji={emoji}
+      data-count={count}
+      data-reacted-by-me={mine ? "true" : "false"}
+      aria-pressed={mine}
+      aria-label={`${spokenEmoji(emoji)} reaction, ${count} ${people}: ${reactorsText}.${hint}`}
+      title={`Reacted by ${reactorsText}`}
+      disabled={disabled || (removed && !mine)}
+      onClick={() => onToggle(emoji)}
+    >
+      <span className="reaction-emoji" aria-hidden="true">
+        <EmojiGlyph emoji={emoji} />
+      </span>
+      <span className="reaction-count" aria-hidden="true">
+        {count}
+      </span>
+    </button>
+  );
+}
+
 /**
  * Slack-style inline Reaction pills beneath a live Message. Renders nothing
  * when there are no reactions, no in-flight update, no error, and no open
@@ -175,7 +225,6 @@ export function ReactionBar({
 }: ReactionBarProps): React.JSX.Element | null {
   const { busy, pickerOpen, error, selectedEmojis, togglePicker, closePicker, toggleEmoji, chooseFromPicker, retry } =
     controller;
-  const { resolveUser } = useUserIdentity();
   const barRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -209,41 +258,16 @@ export function ReactionBar({
       {hasReactions ? (
         <>
           <ul className="reaction-list" aria-label="Reactions">
-            {message.reactions.map((summary) => {
-              const mine = summary.reactedByMe;
-              const reactorsText = formatReactionReactors(summary.reactors.map(resolveUser));
-              const people = summary.count === 1 ? "person" : "people";
-              const hint = readOnly
-                ? ""
-                : mine
-                  ? " You reacted. Activate to remove your reaction."
-                  : " Activate to react.";
-              const label = `${summary.emoji} reaction, ${summary.count} ${people}: ${reactorsText}.${hint}`;
-              return (
-                <li key={summary.emoji}>
-                  <button
-                    type="button"
-                    className={`reaction-chip${mine ? " reaction-chip--mine" : ""}`}
-                    data-testid="reaction-chip"
-                    data-emoji={summary.emoji}
-                    data-count={summary.count}
-                    data-reacted-by-me={mine ? "true" : "false"}
-                    aria-pressed={mine}
-                    aria-label={label}
-                    title={`Reacted by ${reactorsText}`}
-                    disabled={busy || disabled}
-                    onClick={() => toggleEmoji(summary.emoji)}
-                  >
-                    <span className="reaction-emoji" aria-hidden="true">
-                      {summary.emoji}
-                    </span>
-                    <span className="reaction-count" aria-hidden="true">
-                      {summary.count}
-                    </span>
-                  </button>
-                </li>
-              );
-            })}
+            {message.reactions.map((summary) => (
+              <li key={summary.emoji}>
+                <ReactionChip
+                  summary={summary}
+                  disabled={busy || disabled}
+                  readOnly={readOnly}
+                  onToggle={toggleEmoji}
+                />
+              </li>
+            ))}
           </ul>
           {readOnly ? null : (
             <button
@@ -266,6 +290,7 @@ export function ReactionBar({
         <EmojiPicker
           selectedEmojis={selectedEmojis}
           disabled={busy || disabled}
+          offerCustom
           onSelect={chooseFromPicker}
           onClose={closePicker}
         />

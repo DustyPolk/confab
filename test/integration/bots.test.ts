@@ -5,6 +5,7 @@ import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import type {
+  CustomEmojiResponse,
   ApiErrorBody,
   AuthSessionResponse,
   ChannelVisibility,
@@ -41,6 +42,7 @@ import {
   type HttpClient,
   type HttpResponse,
   type RunningApp,
+  minimalPngBytes,
 } from "../harness";
 import { createAuthenticator } from "../harness/authenticator";
 
@@ -264,6 +266,31 @@ describe("bots", () => {
     const taken = await asBot(key, "DELETE", `/messages/${root}/reactions/${encodeURIComponent("👍")}`);
     expect(taken.status).toBe(200);
     expect((await messages(alice, channelId))[0]!.reactions).toEqual([]);
+
+    // With a Custom emoji too, but adding and removing those is for people.
+    const react = (emoji: string) => asBot(key, "POST", `/messages/${root}/reactions`, { emoji });
+    expect((await react(":botmoji:")).body.error.fields).toEqual({ emoji: "No Custom emoji has this name." });
+    const added = await bob.client.post("/api/custom-emoji?name=botmoji", {
+      body: minimalPngBytes(),
+      headers: { "content-type": "image/png" },
+    });
+    expect(added.status).toBe(201);
+    expect((await react(":botmoji:")).status).toBe(200);
+    expect((await messages(alice, channelId))[0]!.reactions).toMatchObject([{ emoji: ":botmoji:" }]);
+    const { id: emojiId } = added.json<CustomEmojiResponse>().customEmoji;
+    for (const [method, path] of [
+      ["POST", "/api/custom-emoji?name=mine"],
+      ["DELETE", `/api/custom-emoji/${emojiId}`],
+      ["POST", "/api/bot/custom-emoji?name=mine"],
+      ["DELETE", `/api/bot/custom-emoji/${emojiId}`],
+    ] as const) {
+      const answer = await fetch(`${app.baseUrl}${path}`, {
+        method,
+        headers: { authorization: `Bearer ${key}`, origin: new URL(app.baseUrl).origin, "content-type": "image/png" },
+        body: method === "POST" ? Buffer.from(minimalPngBytes()) : undefined,
+      });
+      expect([method, path, answer.status]).toEqual([method, path, path.startsWith("/api/bot") ? 404 : 401]);
+    }
 
     expect((await alice.client.delete(`/api/channels/${channelId}/members/${bob.id}`)).status).toBe(200);
     expect((await say(key, channelId, "Still there?")).status).toBe(404);

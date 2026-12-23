@@ -32,6 +32,9 @@ export const ChannelWhiteboards = laterScreen(() =>
 export const CreateTaskForm = laterScreen(() =>
   import("./CreateTaskForm").then((module) => module.CreateTaskForm),
 );
+export const CustomEmojiPage = laterScreen(() =>
+  import("./CustomEmojiPage").then((module) => module.CustomEmojiPage),
+);
 export const LaterListPage = laterScreen(() =>
   import("./LaterListPage").then((module) => module.LaterListPage),
 );
@@ -88,6 +91,7 @@ export async function loadLaterScreens(
     ChannelWhiteboards,
     TwoFactorSettings,
     BotsPanel,
+    CustomEmojiPage,
     ...(manageMembers ? [AdminMembersPage] : []),
     ...(manageInvites ? [AdminInvitesPage] : []),
     ...(manageWorkspace ? [AdminWorkspacePage] : []),

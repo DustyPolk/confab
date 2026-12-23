@@ -1179,12 +1179,13 @@ from a database copy made earlier, find every file that copy refers to. What thi
   The queue row stays; when its wait ends the sweep finds the object already gone, which counts as
   deleted, and drops the row.
 - The `backup_contract` and `r2_object_references` views are what a backup reads from a copy of the
-  database (`VACUUM INTO`). `backup_contract` has one row with `version` (1) and
+  database (`VACUUM INTO`). `backup_contract` has one row with `version` (2) and
   `r2_delete_grace_seconds`; `r2_object_references` has one row per referenced object key, with its
-  `kind` (`attachment`, `avatar`, or `pending_avatar`) and `required`. `required` is 1 when the
+  `kind` (`attachment`, `avatar`, `custom_emoji`, or `pending_avatar`) and `required`. `required` is 1 when the
   file exists, so a snapshot must hold it: an Attachment whose upload finished (answered `201`) and
-  a set Avatar. It is 0 for an upload that may not have written anything yet: an Attachment upload
-  still streaming, and an Avatar upload in flight. ADR 0005 has the details.
+  a set Avatar or a Custom emoji. It is 0 for an upload that may not have written anything yet: an
+  Attachment upload still streaming, and an upload of an Avatar or a Custom emoji in flight (both are
+  `pending_avatar`). ADR 0005 has the details.
 
 ### Realtime WebSocket delivery in production
 
@@ -3532,9 +3533,21 @@ it writes anything and points here.
   | 36 | `incoming_webhooks` | Adds the empty table `webhooks`. Each webhook also gets a row in `users`, without a Membership, as the author of its Messages. |
   | 37 | `bots` | Adds the empty table `bots`, and triggers that keep each bot with its maker. Each bot also gets a row in `users` and a Membership. |
   | 38 | `bot_reads` | Adds a column to `bots` for what each one reads. Bots that exist read only what mentions them and their Threads. |
+  | 39 | `task_messages` | Adds the empty table for the Message a Task was made from. |
+  | 40 | `later_list` | Adds the empty table for each Member's Later list. |
+  | 41 | `reminders` | Adds what a Reminder on the Later list needs. |
+  | 42 | `threads_by_newest_reply` | Records the newest Reply of each Thread, for the Threads view. |
+  | 43 | `mark_unread` | Lets read positions move back. |
+  | 44 | `custom_statuses` | Adds the empty table for Custom statuses. |
+  | 45 | `alert_settings` | Adds the empty table for Quiet hours and pauses. |
+  | 46 | `custom_emoji` | Adds the empty table `custom_emoji`, a trigger that refuses a Reaction with one that doesn't exist, and the kind `custom_emoji` in `r2_object_references`. `backup_contract` goes to version 2 (below). |
+
+- Migration 46 (`custom_emoji`) needs the backup scripts of the same version. Older ones read
+  `backup_contract` version 1 only, refuse the migrated database with "Upgrade the backup scripts",
+  and make no Snapshot. The new scripts read both versions, so they can be updated first.
 
 - Migration 23 (`backup_contract_and_r2_delete_grace`) prepares online backups. It adds two views
-  that a backup reads from a copy of the database, `backup_contract` (the contract version, `1`,
+  that a backup reads from a copy of the database, `backup_contract` (the contract version, `1` until Migration 46,
   and the R2 delete grace in seconds) and `r2_object_references` (the key of every R2 object that
   an Attachment, a User Avatar, or a pending Avatar upload references, and whether a snapshot must
   hold it), a one-row table that records the grace in force, and, on the two small queue tables of
@@ -4032,7 +4045,7 @@ a syntactically valid `CONFAB_ACME_EMAIL`) and request `http://localhost/api/hea
 | A Reply shows “Failed to send” | The Reply request failed (network drop or server error). The Reply stays local to the tab; click `Retry` to resend it with the same idempotency key. A retry after a lost response returns the original Reply and current root Thread metadata. |
 | A Thread root or Reply link returns `404 thread_not_found` | The ID is not a root Message in that Conversation (unknown, a Reply, or from another Conversation) or the Conversation is inaccessible. Replies are single-level: open the root and use the Thread panel instead of replying to a Reply. |
 | A Reaction add or remove returns `409 message_deleted` | The Message was deleted (it is a Tombstone). Tombstones are inert: Reactions are cleared on deletion and rejected afterwards; the UI re-fetches so the Tombstone replaces the Message and controls disappear. |
-| A Reaction is rejected with `422 validation_failed` | The value is not one valid Unicode emoji sequence (for example text, a shortcode, multiple adjacent emoji, surrounding whitespace, an invisible/control character, or an overlong chain). Choose a single Unicode emoji; any valid emoji is accepted, not only the built-in picker grid, and the picker's `Enter any emoji` field trims surrounding whitespace before validating. Custom emoji and images do not exist. |
+| A Reaction is rejected with `422 validation_failed` | The value is not one valid Unicode emoji sequence (for example text, a shortcode, multiple adjacent emoji, surrounding whitespace, an invisible/control character, or an overlong chain). Choose a single Unicode emoji; any valid emoji is accepted, not only the built-in picker grid, and the picker's field trims surrounding whitespace before validating. A Custom emoji is `:name:`, and one with that name must exist: "No Custom emoji has this name." means that it was removed or never added. |
 | A Member cannot remove someone else's Reaction, or an Admin cannot remove another Member's Reaction | Reactions are own-only by design: every Member toggles only their own `(Message, Member, emoji)` tuple, and Admins have no reaction-removal override in any Conversation. A Member can remove only the Reaction they added. |
 | A `@handle` in a Message stays plain text instead of becoming a chip | Mentions resolve only for active Members who currently have access to the Conversation: Channel members for Channels, the two active participants for DMs. Unknown, deactivated, non-member, and non-participant tokens stay plain text; so do `@channel`/`@here`/`@everyone` in Threads and DMs, when added by an edit, and when nobody was there to alert; email-like text, tokens inside code spans/fences/links/HTML tags, overlong runs, and `\@handle` are also not Mentions. Add the Member to the Channel (or check they are active) and edit the Message if needed; the author must save an edit to reconcile. |
 | Raw HTML, scripts, iframes, or images appear as literal text in a Message | This is the intended safe behavior: Messages render a Markdown subset and never interpret raw HTML, embeds, images, or iframes. Bold, italic, strikethrough, inline/fenced code, blockquotes, and safe `http:`/`https:`/`mailto:` links render; unsafe schemes such as `javascript:` and `data:` show only their label text. |
