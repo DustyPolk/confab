@@ -16,6 +16,10 @@ import {
   withApp,
 } from "./support";
 
+// Playwright can miss a page's requests while the service worker takes the page over, and then
+// `page.route` doesn't block what a test wants to fail.
+test.use({ serviceWorkers: "block" });
+
 function channelsNav(page: Page) {
   return page.getByRole("navigation", { name: "Channels" });
 }
