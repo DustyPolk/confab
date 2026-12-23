@@ -22,6 +22,7 @@ export interface MessageMenuContext {
     copyText: () => void;
     copyLink: () => void;
     togglePin: () => void;
+    createTask: () => void;
     edit: () => void;
     remove: () => void;
   };
@@ -65,6 +66,8 @@ export function buildMessageMenu(context: MessageMenuContext): ContextMenuItem[]
         actions.togglePin,
         { icon: "pin" },
       ),
+    capabilities.canCreateTask &&
+      action("create-task", "Create task", actions.createTask, { icon: "project" }),
     SEPARATOR,
     capabilities.canEdit && action("edit", "Edit message", actions.edit, { icon: "pencil" }),
     capabilities.canDelete &&

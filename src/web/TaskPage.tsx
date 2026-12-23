@@ -9,12 +9,25 @@ import {
 } from "../shared/projects";
 import { useIsArchived } from "./archived";
 import { AutosaveText } from "./AutosaveText";
-import { CalendarIcon, CloseIcon, PriorityIcon, StatusIcon, TrashIcon, UsersIcon } from "./Icons";
+import {
+  CalendarIcon,
+  CloseIcon,
+  MessageSquareIcon,
+  PriorityIcon,
+  StatusIcon,
+  TrashIcon,
+  UsersIcon,
+} from "./Icons";
+import { messageJumpPath } from "./message-links";
+import { handleSpaLinkClick } from "./router";
 import { AssigneeField, DueDateField, PriorityField, StatusField } from "./TaskFieldControls";
 
 export interface TaskPageProps {
   task: Task;
   members: readonly MessageAuthor[];
+  /** Where the Channel's Messages are, to open the one this Task was made from. */
+  conversationPath: string;
+  onNavigate: (path: string) => void;
   /** Saves a change. Resolves false, with the reason shown elsewhere, when it fails. */
   onEdit: (input: UpdateTaskInput) => Promise<boolean>;
   onDelete: () => Promise<boolean>;
@@ -28,6 +41,8 @@ export interface TaskPageProps {
 export function TaskPage({
   task,
   members,
+  conversationPath,
+  onNavigate,
   onEdit,
   onDelete,
   onClose,
@@ -48,6 +63,10 @@ export function TaskPage({
       }
     };
   }, [opener]);
+
+  const { message } = task;
+  const messagePath =
+    message === null || message.deleted ? null : messageJumpPath(conversationPath, message);
 
   function save(input: UpdateTaskInput): Promise<boolean> {
     return deleted.current ? Promise.resolve(true) : onEdit(input);
@@ -156,6 +175,21 @@ export function TaskPage({
               onChange={(priority) => void save({ priority })}
             />
           </PropertyRow>
+          {message !== null ? (
+            <PropertyRow icon={<MessageSquareIcon size={16} />} name="Source">
+              {messagePath !== null ? (
+                <a
+                  className="property task-source"
+                  href={messagePath}
+                  onClick={(event) => handleSpaLinkClick(event, messagePath, onNavigate)}
+                >
+                  From a message
+                </a>
+              ) : (
+                <span className="property task-source">From a message that was deleted</span>
+              )}
+            </PropertyRow>
+          ) : null}
         </div>
         <AutosaveText
           className="task-page-text"
@@ -170,7 +204,7 @@ export function TaskPage({
   );
 }
 
-function PropertyRow({
+export function PropertyRow({
   icon,
   name,
   children,

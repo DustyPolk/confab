@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { deriveAvatar } from "../../src/shared/avatar";
 import type { Project, Task } from "../../src/shared/projects";
 import { channelProjectsPath, parseAppRoute } from "../../src/shared/routes";
-import { parseRealtimeEventJson } from "../../src/shared/realtime";
+import { parseRealtimeEventJson, type RealtimeEvent } from "../../src/shared/realtime";
 import {
   applyOptimisticUpdate,
   applyProjectEvent,
@@ -48,6 +48,7 @@ function task(id: string, position: number, over: Partial<Task> = {}): Task {
     createdAt: "2026-12-01T00:00:00.000Z",
     updatedAt: "2026-12-01T00:00:00.000Z",
     completedAt: null,
+    message: null,
     version: 2,
     ...over,
   };
@@ -123,6 +124,22 @@ describe("project state", () => {
     expect(shiftMonth("2026-01", -1)).toBe("2025-12");
   });
 
+  it("marks the Message of a Task as deleted at once", () => {
+    const message = {
+      id: "msg_1",
+      sequence: 4,
+      rootMessageId: null,
+      rootSequence: null,
+      deleted: false,
+    };
+    const linked = { project, tasks: [task("a", 1, { message }), task("b", 2)] };
+    const deleted = (id: string) =>
+      ({ type: "message.deleted", payload: { message: { id } } }) as RealtimeEvent;
+    const after = applyProjectEvent(linked, deleted("msg_1"))!;
+    expect(after.tasks[0]!.message).toEqual({ ...message, deleted: true });
+    expect(applyProjectEvent(linked, deleted("msg_2"))).toBe(linked);
+  });
+
   it("parses realtime frames strictly", () => {
     const payload = {
       conversationId: "cnv_1",
@@ -135,6 +152,11 @@ describe("project state", () => {
       JSON.stringify({ type: "task.updated", payload: value });
     expect(parseRealtimeEventJson(frame(payload))?.type).toBe("task.updated");
     expect(parseRealtimeEventJson(frame({ ...payload, extra: 1 }))).toBeNull();
+    const reply = { id: "m", sequence: 2, rootMessageId: "r", rootSequence: 1, deleted: false };
+    const from = (message: unknown) => frame({ ...payload, task: { ...payload.task, message } });
+    expect(parseRealtimeEventJson(from(reply))?.type).toBe("task.updated");
+    expect(parseRealtimeEventJson(from({ ...reply, rootSequence: null }))).toBeNull();
+    expect(parseRealtimeEventJson(from({ ...reply, body: "text" }))).toBeNull();
     expect(parseRealtimeEventJson(frame({ ...payload, projectId: "prj_2" }))).toBeNull();
   });
 });
@@ -146,6 +168,7 @@ describe("project routes", () => {
       slug: "general",
       projectId: null,
       view: "table",
+      taskId: null,
     });
     expect(channelProjectsPath("ops", "prj_1", "board")).toBe(
       "/channels/ops/projects/prj_1?view=board",
@@ -153,6 +176,12 @@ describe("project routes", () => {
     expect(parseAppRoute("/channels/ops/projects/prj_1", "?view=board")).toMatchObject({
       projectId: "prj_1",
       view: "board",
+    });
+    const openTask = channelProjectsPath("ops", "prj_1", "board", "tsk_1");
+    expect(openTask).toBe("/channels/ops/projects/prj_1?view=board&task=tsk_1");
+    expect(parseAppRoute(...(openTask.split(/(?=\?)/) as [string, string]))).toMatchObject({
+      view: "board",
+      taskId: "tsk_1",
     });
     expect(parseAppRoute("/channels/ops/other")).toEqual({ kind: "unknown" });
   });

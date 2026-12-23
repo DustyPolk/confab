@@ -73,6 +73,19 @@ export function applyProjectEvent(state: ProjectState, event: RealtimeEvent): Pr
       ? null
       : applyProjectChange(state, event.payload.project);
   }
+  if (event.type === "message.deleted") {
+    const { id } = event.payload.message;
+    return state.tasks.some(({ message }) => message?.id === id && !message.deleted)
+      ? {
+          ...state,
+          tasks: state.tasks.map((task) =>
+            task.message?.id === id
+              ? { ...task, message: { ...task.message, deleted: true } }
+              : task,
+          ),
+        }
+      : state;
+  }
   return state;
 }
 

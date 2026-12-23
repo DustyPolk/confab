@@ -43,6 +43,7 @@ function task(over: Partial<Task> = {}): Task {
     createdAt,
     updatedAt: createdAt,
     completedAt: null,
+    message: null,
     version: 1,
     ...over,
   };

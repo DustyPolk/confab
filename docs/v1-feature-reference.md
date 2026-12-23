@@ -2463,7 +2463,7 @@ caller cannot see both answer the same `404`, with no Admin override. DMs have n
 | `GET /api/projects/:projectId` | Returns `{ project, tasks }`. |
 | `PATCH /api/projects/:projectId` | Renames the Project. |
 | `DELETE /api/projects/:projectId` | Deletes the Project and its Tasks. Allowed for its creator, for an Admin in a public Channel, and for any Channel member once the creator has left the Channel (`403 project_delete_forbidden` otherwise). |
-| `POST /api/projects/:projectId/tasks` | Body `title` (1 to 200 characters) and optionally `description` (up to 2,000), `status`, `priority`, `assigneeId`, and `dueDate` (`YYYY-MM-DD`). Returns `201 { task, project }`. At most 500 Tasks per Project (`422 task_limit_reached`). |
+| `POST /api/projects/:projectId/tasks` | Body `title` (1 to 200 characters) and optionally `description` (up to 2,000), `status`, `priority`, `assigneeId`, `dueDate` (`YYYY-MM-DD`), and `messageId`, the Message it is made from. Returns `201 { task, project }`. At most 500 Tasks per Project (`422 task_limit_reached`). |
 | `POST /api/projects/:projectId/charts` | Adds a chart. Body exactly `{ type, groupBy, splitBy }` (below). Returns `201 { project }`. At most 12 per Project (`422 chart_limit_reached`). |
 | `PATCH /api/projects/:projectId/charts/:chartId` | Replaces the chart's settings, with the same body. `404 chart_not_found` if it was deleted. |
 | `DELETE /api/projects/:projectId/charts/:chartId` | Deletes the chart. Any Channel member can. |
@@ -2473,6 +2473,10 @@ caller cannot see both answer the same `404`, with no Admin override. DMs have n
 - `status` is `todo`, `in_progress`, `blocked`, or `done`; `priority` is `none`, `low`, `medium`, or
   `high`. Only a current Channel member can be assigned; an assignee who leaves the Channel stays on
   the Task until someone changes it.
+- A Task made from a Message carries `message`: `{ id, sequence, rootMessageId, rootSequence, deleted }`,
+  and otherwise null. It must be a live Message or Reply in the Project's own Channel. Any other ID gets
+  the same `422 validation_failed`, whether it exists or not. The link holds no text, can't be changed,
+  and stays with `deleted: true` when the Message is deleted.
 - Charts: every Project carries `charts`, the settings of its charts, and starts with three. A
   `column` or `bar` chart counts Tasks by `groupBy` (`status`, `assignee`, `priority`, or `due`) and
   can split each bar by `splitBy` (`status` or `priority`, but not the one it groups by, or null). A
@@ -2482,7 +2486,8 @@ caller cannot see both answer the same `404`, with no Admin override. DMs have n
 - Changes are throttled per Member by `PROJECT_WRITE_RATE_LIMIT_*` (default `120 / 60s`).
 - Realtime: `project.updated` and `task.updated` go to the Channel's members only.
 - Web: `/channels/:slug/projects` and `/channels/:slug/projects/:projectId`, with
-  `?view=board` for the board and `?view=charts` for the charts. A Task opens as a page beside its Project and saves as it is edited.
+  `?view=board` for the board, `?view=charts` for the charts, and `?task=:taskId` for an open Task. A Task opens as a page beside its Project and saves as it is edited.
+  "Create task" in the menu of a Message in a Channel opens a dialog filled in from that Message.
   Cards move with a mouse, or by touch after a short press; on a keyboard, change the status in the
   table or on the Task page instead.
 

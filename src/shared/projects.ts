@@ -55,6 +55,16 @@ export interface Project {
   version: number;
 }
 
+/** The Message a Task was made from, with what opening it takes. */
+export interface TaskMessage {
+  id: string;
+  sequence: number;
+  /** The Thread it is in, when it is a Reply. */
+  rootMessageId: string | null;
+  rootSequence: number | null;
+  deleted: boolean;
+}
+
 /** One Task. `position` orders Tasks within one status, smallest first. */
 export interface Task {
   id: string;
@@ -72,6 +82,8 @@ export interface Task {
   updatedAt: string;
   /** When the Task last became `done`; null in every other status. */
   completedAt: string | null;
+  /** Null for a Task that was not made from a Message. */
+  message: TaskMessage | null;
   version: number;
 }
 
@@ -210,7 +222,11 @@ export interface TaskFields {
   dueDate: string | null;
 }
 
-export type CreateTaskInput = Pick<TaskFields, "title"> & Partial<TaskFields>;
+export type CreateTaskInput = Pick<TaskFields, "title"> &
+  Partial<TaskFields> & {
+    /** The Message the Task is made from. Only a new Task takes one. */
+    messageId?: string;
+  };
 
 /**
  * A partial Task update. `beforeTaskId` places the Task directly before
@@ -278,9 +294,17 @@ export function validateCreateTaskInput(
   raw: Record<string, unknown>,
 ): ProjectInputResult<CreateTaskInput> {
   const fields: Fields = {};
-  rejectUnknownFields(raw, TASK_FIELD_NAMES, fields);
-  const values = readTaskFields({ ...raw, title: raw.title ?? "" }, fields);
-  return finish(fields, { ...values, title: values.title ?? "" });
+  rejectUnknownFields(raw, [...TASK_FIELD_NAMES, "messageId"], fields);
+  const values: CreateTaskInput = {
+    title: "",
+    ...readTaskFields({ ...raw, title: raw.title ?? "" }, fields),
+  };
+  if (isText(raw.messageId)) {
+    values.messageId = raw.messageId;
+  } else if (raw.messageId !== undefined) {
+    fields.messageId = "Choose a Message.";
+  }
+  return finish(fields, values);
 }
 
 export function validateUpdateTaskInput(
@@ -325,6 +349,7 @@ const TASK_KEYS = [
   "description",
   "dueDate",
   "id",
+  "message",
   "position",
   "priority",
   "projectId",
@@ -374,6 +399,19 @@ export function isProject(value: unknown): value is Project {
   );
 }
 
+function isTaskMessage(value: unknown): value is TaskMessage {
+  return (
+    isRecord(value) &&
+    hasExactKeys(value, ["deleted", "id", "rootMessageId", "rootSequence", "sequence"]) &&
+    isText(value.id) &&
+    isCount(value.sequence) &&
+    typeof value.deleted === "boolean" &&
+    (value.rootMessageId === null
+      ? value.rootSequence === null
+      : isText(value.rootMessageId) && isCount(value.rootSequence))
+  );
+}
+
 export function isTask(value: unknown): value is Task {
   return (
     isRecord(value) &&
@@ -392,6 +430,7 @@ export function isTask(value: unknown): value is Task {
     isText(value.createdAt) &&
     isText(value.updatedAt) &&
     (value.completedAt === null || isText(value.completedAt)) &&
+    (value.message === null || isTaskMessage(value.message)) &&
     isCount(value.version)
   );
 }

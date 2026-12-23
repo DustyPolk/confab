@@ -9,6 +9,19 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- **Take and check a backup first. You can't go back by starting the older version.** The database
+  migrates from schema 38 to 39 (Migration 39: the Message a Task was made from).
+- A tab that was open during the upgrade doesn't show others' changes to Tasks live until it is reloaded.
+
+### Added
+
+- **Make a Task from a Message.** "Create task" in the menu of any Message or Reply in a Channel fills in
+  the title and description, and asks for the Project, Assignee, and due date. The Task links back to
+  the Message.
+- An open Task has its own address, so you can share a link to it.
+
 ### Changed
 
 - **Everyone is back sooner after a restart.** In a test with 2,000 people connected, reconnecting them all took

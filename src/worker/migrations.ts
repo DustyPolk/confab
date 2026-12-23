@@ -2122,6 +2122,31 @@ export const MIGRATIONS: readonly Migration[] = [
         CHECK (reads IN ('mentions', 'all'))`,
     ],
   },
+  {
+    version: 39,
+    name: "task_messages",
+    statements: [
+      // The Message a Task was made from, in the same Channel. It never changes,
+      // and stays when the Message becomes a Tombstone.
+      `ALTER TABLE tasks ADD COLUMN message_id TEXT REFERENCES messages(id)`,
+      `CREATE TRIGGER tasks_message_in_channel
+      BEFORE INSERT ON tasks
+      WHEN NEW.message_id IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM messages m
+          JOIN projects p ON p.conversation_id = m.conversation_id
+         WHERE m.id = NEW.message_id AND m.deleted_at IS NULL AND p.id = NEW.project_id
+      )
+      BEGIN
+        SELECT RAISE(ABORT, 'a Task can only come from a live Message in its own Channel');
+      END`,
+      `CREATE TRIGGER tasks_message_fixed
+      BEFORE UPDATE OF message_id ON tasks
+      WHEN NEW.message_id IS NOT OLD.message_id
+      BEGIN
+        SELECT RAISE(ABORT, 'the Message of a Task cannot change');
+      END`,
+    ],
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

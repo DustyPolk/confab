@@ -32,7 +32,7 @@ import { isPhoneLayout, usePhoneLayout } from "./phone-layout";
 import { ProjectCharts } from "./ProjectCharts";
 import { isSamePlace, type ProjectState } from "./project-state";
 import { deleteProject } from "./projects-api";
-import { channelProjectsPath, handleSpaLinkClick } from "./router";
+import { HOME_PATH, channelPath, channelProjectsPath, handleSpaLinkClick } from "./router";
 import {
   AssigneeField,
   DueDateField,
@@ -54,6 +54,8 @@ export interface ProjectViewProps extends AccessEndHandlers {
   session: AuthSessionResponse;
   projectId: string;
   view: ProjectViewMode;
+  /** The Task open beside the Project. The address holds it, so that it can be linked to. */
+  openTaskId: string | null;
   /** The Channel's members, or null while they are not known. */
   members: readonly MemberDirectoryEntry[] | null;
   onNavigate: (path: string, options?: { replace?: boolean }) => void;
@@ -73,6 +75,7 @@ export function ProjectView({
   session,
   projectId,
   view,
+  openTaskId,
   members,
   onNavigate,
   onSignedOut,
@@ -82,10 +85,13 @@ export function ProjectView({
   const assignees = members ?? NO_MEMBERS;
   const open = useOpenProject(projectId, assignees, { onSignedOut, onAccessLost });
   const [actionError, setActionError] = useState<string | null>(null);
-  const [openTaskId, setOpenTaskId] = useState<string | null>(null);
   const [editingChartId, setEditingChartId] = useState<string | null>(null);
   const newTask = useRef<HTMLInputElement>(null);
   const listPath = channelProjectsPath(channel.slug);
+
+  function show(mode: ProjectViewMode, taskId: string | null): void {
+    onNavigate(channelProjectsPath(channel.slug, projectId, mode, taskId), { replace: true });
+  }
 
   /** Runs a change outside a dialog. Resolves false, with the reason shown, when it fails. */
   async function attempt(work: () => Promise<void>): Promise<boolean> {
@@ -181,7 +187,7 @@ export function ProjectView({
       void attempt(() => open.editTask(taskId, input));
     },
     onAdd: (title, status) => attempt(() => open.addTask({ title, status })),
-    onOpenTask: setOpenTaskId,
+    onOpenTask: (taskId) => show(view, taskId),
   };
 
   return (
@@ -218,9 +224,7 @@ export function ProjectView({
               type="button"
               className="project-view-option"
               aria-pressed={view === mode}
-              onClick={() =>
-                onNavigate(channelProjectsPath(channel.slug, project.id, mode), { replace: true })
-              }
+              onClick={() => show(mode, openTaskId)}
             >
               {icon}
               <span>{label}</span>
@@ -270,9 +274,11 @@ export function ProjectView({
           key={openTask.id}
           task={openTask}
           members={assignees}
+          conversationPath={channel.isGeneral ? HOME_PATH : channelPath(channel.slug)}
+          onNavigate={onNavigate}
           onEdit={(input) => attempt(() => open.editTask(openTask.id, input))}
           onDelete={() => attempt(() => open.removeTask(openTask.id))}
-          onClose={() => setOpenTaskId(null)}
+          onClose={() => show(view, null)}
         />
       ) : null}
     </section>

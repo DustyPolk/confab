@@ -27,6 +27,8 @@ export interface MessageRegionDeps {
   openThread?: (rootMessageId: string) => void;
   /** Opens a DM with a Member; absent outside the shell. */
   openDirectMessage?: (userId: string) => void;
+  /** Makes a Task from a Message; only a Channel has them. */
+  createTask?: (message: Message) => void;
   /** Replaces the pin toggle where the row has no local state (the Pins panel). */
   togglePin?: (message: Message) => void;
   /** Navigates the SPA; adds "Jump to message" in lists that are not the timeline. */
@@ -145,6 +147,7 @@ function menuForMessage(
           dispatchMessageCommand(row, { type: "toggle-pin" });
         }
       },
+      createTask: () => deps.createTask?.(message),
       edit: () => dispatchMessageCommand(row, { type: "edit" }),
       remove: () => dispatchMessageCommand(row, { type: "delete" }),
     },

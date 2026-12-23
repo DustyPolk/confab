@@ -29,6 +29,9 @@ export const ChannelProjects = laterScreen(() =>
 export const ChannelWhiteboards = laterScreen(() =>
   import("./ChannelWhiteboards").then((module) => module.ChannelWhiteboards),
 );
+export const CreateTaskForm = laterScreen(() =>
+  import("./CreateTaskForm").then((module) => module.CreateTaskForm),
+);
 export const MentionsPage = laterScreen(() =>
   import("./MentionsPage").then((module) => module.MentionsPage),
 );
@@ -69,6 +72,7 @@ export async function loadLaterScreens(
     NewDirectMessagePage,
     ChannelDirectoryPage,
     ChannelProjects,
+    CreateTaskForm,
     ChannelNotes,
     ChannelWhiteboards,
     TwoFactorSettings,

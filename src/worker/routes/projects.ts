@@ -55,6 +55,10 @@ function taskWriteResponse(
       return validationErrorResponse({
         assigneeId: "Only a member of this Channel can be assigned.",
       });
+    case "message_not_found":
+      return validationErrorResponse({
+        messageId: "That Message was deleted, or isn't in this Channel.",
+      });
     case "place_not_found":
       return errorResponse(
         409,

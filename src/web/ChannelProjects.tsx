@@ -12,6 +12,7 @@ import { useProjectList } from "./use-projects";
 export interface ProjectsRoute {
   projectId: string | null;
   view: ProjectViewMode;
+  taskId: string | null;
 }
 
 export interface ChannelProjectsProps extends AccessEndHandlers {
@@ -36,6 +37,7 @@ export function ChannelProjects(props: ChannelProjectsProps): React.JSX.Element 
       session={props.session}
       projectId={route.projectId}
       view={route.view}
+      openTaskId={route.taskId}
       members={props.members}
       onNavigate={props.onNavigate}
       onSignedOut={onSignedOut}

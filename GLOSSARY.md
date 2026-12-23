@@ -185,7 +185,8 @@ A named list of Tasks that belongs to one Channel and is open to exactly that Ch
 _Avoid_: Board, list, tracker
 
 **Task**:
-One piece of work in a Project, with a Task status and optionally an Assignee, a priority, and a due date.
+One piece of work in a Project, with a Task status and optionally an Assignee, a priority, a due date, and
+the Message it was made from.
 _Avoid_: Card, ticket, issue, to-do
 
 **Chart**:
