@@ -20,6 +20,7 @@ import { openPhoneHome, signInThroughUi, signOutThroughUi, waitForRealtimeConnec
  * Chromium and in Safari's engine, whose storage behaves differently.
  */
 
+test.use({ serviceWorkers: "allow" });
 test.describe.configure({ timeout: 60_000 });
 
 const ADA = {

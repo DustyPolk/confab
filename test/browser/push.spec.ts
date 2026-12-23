@@ -19,6 +19,8 @@ interface WorkerScope {
   dispatchEvent(event: Event): boolean;
 }
 
+test.use({ serviceWorkers: "allow" });
+
 /**
  * A test browser cannot reach a vendor's push service, so `PushManager` hands
  * out a subscription to the fake one. The service worker is the real one.

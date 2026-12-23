@@ -19,6 +19,9 @@ export default defineConfig({
     headless: true,
     trace: "retain-on-failure",
     screenshot: "only-on-failure",
+    // Playwright can miss a page's requests while the service worker takes the page over, and then
+    // `page.route` doesn't see them. Tests that need the worker allow it.
+    serviceWorkers: "block",
   },
   projects: [
     {
