@@ -2,12 +2,12 @@
 
 ## Supported versions
 
-Confab is in beta. Only the latest release on the 0.5.x line receives security fixes.
+Confab is in beta. Only the latest release on the 0.6.x line receives security fixes.
 
 | Version | Supported |
 | --- | --- |
-| 0.5.x (beta) | Yes |
-| Earlier than 0.5 | No |
+| 0.6.x (beta) | Yes |
+| Earlier than 0.6 | No |
 
 ## Reporting a vulnerability
 

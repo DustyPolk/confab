@@ -3,7 +3,7 @@
 A self-hosted Slack-style chat for a small team, running as one workerd Worker, one SQLite
 Durable Object, and a React app, with no external database or services.
 
-**Status:** beta, `0.5.0-beta.1`. Expect rough edges and read [SECURITY.md](SECURITY.md) before
+**Status:** beta, `0.6.0-beta.1`. Expect rough edges and read [SECURITY.md](SECURITY.md) before
 you expose an instance to the internet.
 
 [![Confab demo: sending messages, threads, reactions, search, and dark theme](docs/media/demo.gif)](docs/media/demo.mp4)
@@ -19,11 +19,11 @@ A one-minute walkthrough. Select the preview for the full-quality video, or reco
   settings; without it Admins copy the link and share it themselves. Email is off by default and
   needs an opt-in Compose override, because workerd has no route out otherwise.
 - **Channels and DMs:** public and private Channels (`#general` by default), editable Channel
-  topics, and direct messages with one person or a group of up to nine. Private Channels and DMs are invisible to non-members, Admins
-  included.
+  names and topics, archiving, and direct messages with one person or a group of up to nine. Private
+  Channels and DMs are invisible to non-members, Admins included.
 - **Messages:** Threads and Replies, inline edits, deletes that leave a Tombstone, Unicode
-  Reactions, and a safe Markdown subset (no raw HTML or embeds).
-- **Mentions and unread state:** structured `@handle` Mentions, per-Conversation and per-Thread
+  Reactions, Drafts kept on the device, and a safe Markdown subset (no raw HTML or embeds).
+- **Mentions and unread state:** structured `@handle`, `@channel`, and `@here` Mentions, per-Conversation and per-Thread
   unread indicators, and a `/mentions` view.
 - **Attachments:** up to 10 files per Message and 25 MB each, with clipboard image paste,
   drag-and-drop, inline image previews, and a Lightbox.
@@ -59,7 +59,7 @@ You need Docker with Compose. Nothing else has to be on the machine, and nothing
 image is downloaded ready to run, for x86-64 and arm64.
 
 ```sh
-git clone --branch v0.5.0-beta.1 https://github.com/DustyPolk/confab.git
+git clone --branch v0.6.0-beta.1 https://github.com/DustyPolk/confab.git
 cd confab
 scripts/setup.sh chat.example.com you@example.com   # your domain, and an email for the TLS certificate
 docker compose up -d
