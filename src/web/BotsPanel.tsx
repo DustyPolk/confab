@@ -221,19 +221,23 @@ export function BotsPanel({ onSignedOut, onHoldOpen }: BotsPanelProps): React.JS
     );
   }
 
-  const cancel = (
-    <button
-      type="button"
-      className="button button--ghost"
-      disabled={busy}
-      onClick={() => {
-        ask(null);
-        heading.current?.focus();
-      }}
-    >
-      Cancel
-    </button>
-  );
+  /** It takes the focus where the button that asked is gone and no field follows. */
+  function cancelButton(autoFocus?: boolean): React.JSX.Element {
+    return (
+      <button
+        type="button"
+        className="button button--ghost"
+        autoFocus={autoFocus}
+        disabled={busy}
+        onClick={() => {
+          ask(null);
+          heading.current?.focus();
+        }}
+      >
+        Cancel
+      </button>
+    );
+  }
 
   function actionsFor(bot: Bot, name: string): React.JSX.Element {
     if (question?.botId !== bot.id) {
@@ -270,18 +274,7 @@ export function BotsPanel({ onSignedOut, onHoldOpen }: BotsPanelProps): React.JS
             Stop it? This is final. Its handle can&apos;t be used again, and its messages stay.
           </p>
           <div className="webhook-actions">
-            <button
-              type="button"
-              className="button button--ghost"
-              autoFocus
-              disabled={busy}
-              onClick={() => {
-                ask(null);
-                heading.current?.focus();
-              }}
-            >
-              Cancel
-            </button>
+            {cancelButton(true)}
             <button
               type="button"
               className="button button--danger"
@@ -316,7 +309,7 @@ export function BotsPanel({ onSignedOut, onHoldOpen }: BotsPanelProps): React.JS
           <button type="submit" className="button button--primary" disabled={busy}>
             {busy ? "Checking…" : "Make new key"}
           </button>
-          {cancel}
+          {cancelButton()}
         </div>
       </form>
     );

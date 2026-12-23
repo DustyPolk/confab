@@ -764,14 +764,21 @@
   }
 }
 
-/* Five tabs on the narrowest phones */
-@media (max-width: 359px) {
+/* Five tabs on a phone */
+@media (max-width: 420px) {
   .profile-tabs {
     gap: 6px;
   }
 
   .profile-tab {
     font-size: var(--text-sm);
+  }
+}
+
+@media (max-width: 359px) {
+  .profile-tabs {
+    gap: 2px;
+    padding-inline: 12px;
   }
 }
 
