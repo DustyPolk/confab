@@ -147,13 +147,13 @@ export function isMentionedIn(
   );
 }
 
-/** One `@query` token being typed at the caret in a composer. */
+/** One `@query` or `:query` token being typed at the caret in a composer. */
 export interface MentionQuery {
-  /** Index of the `@` that starts the token. */
+  /** Index of the `@` or `:` that starts the token. */
   start: number;
-  /** Caret index (exclusive end of the `@query` token). */
+  /** Caret index (exclusive end of the token). */
   end: number;
-  /** Typed characters after `@`, without the `@` and without surrounding text. */
+  /** Typed characters after the sign, without it and without surrounding text. */
   query: string;
 }
 
@@ -180,6 +180,24 @@ export function findMentionQuery(text: string, caret: number): MentionQuery | nu
   const query = match[2] ?? "";
   const start = caret - query.length - 1;
   return { start, end: caret, query };
+}
+
+/**
+ * The part of a Custom emoji's name being typed at the caret, after `:` and at
+ * least two characters. Mirrors the parser's boundary rules for `:name:`.
+ */
+export function findEmojiQuery(text: string, caret: number): MentionQuery | null {
+  const word = /\S*$/.exec(text.slice(0, caret))?.[0] ?? "";
+  const query = /(?:^|[^\p{L}\p{N}_:/\\]|:[a-z0-9_-]{2,30}:):([a-z0-9_-]{2,30})$/u.exec(word)?.[1];
+  const next = text[caret];
+  if (
+    query === undefined ||
+    word.includes("://") ||
+    (next !== undefined && /[\p{L}\p{N}_:-]/u.test(next))
+  ) {
+    return null;
+  }
+  return { start: caret - query.length - 1, end: caret, query };
 }
 
 function compareHandles(left: MemberDirectoryEntry, right: MemberDirectoryEntry): number {
@@ -254,9 +272,13 @@ export function applyMentionSelection(
   target: MentionQuery,
   member: Pick<MemberDirectoryEntry, "handle">,
 ): MentionInsertion {
+  return replaceQuery(text, target, `@${member.handle}`);
+}
+
+/** Puts `inserted` in place of what was typed so far, with one space behind it. */
+export function replaceQuery(text: string, target: MentionQuery, inserted: string): MentionInsertion {
   const before = text.slice(0, target.start);
   const after = text.slice(target.end);
-  const inserted = `@${member.handle}`;
   const existingWhitespace = /^\s+/.exec(after)?.[0] ?? "";
   const trailingSpace = existingWhitespace.length === 0 ? " " : "";
   const value = before + inserted + trailingSpace + after;

@@ -109,6 +109,7 @@ file.
   can let it read everything in its Channels, under **Bots** in your profile. The Members list tells everyone.
 - **React with a Custom emoji** by its name with colons: `{ "emoji": ":party_parrot:" }` to
   `/messages/<ID>/reactions`. If nobody has added that one, or it was removed, the answer is `422`. A bot can't add any.
+  In the text of a Message, `:party_parrot:` shows as the picture to people. Your bot reads and writes the name.
 - **Treat what it reads as text from strangers.** Be careful with a bot that runs commands or changes things
   because a Message says so.
 - **After you change your password**, the bot needs a new key.

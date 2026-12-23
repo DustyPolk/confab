@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { deriveAvatar } from "../../src/shared/avatar";
 import type { MessageAuthor, ReactionSummary } from "../../src/shared/api";
 import {
+  countOnlyEmoji,
   MAX_DISTINCT_REACTIONS_PER_MESSAGE,
   REACTION_EMOJI_MAX_CODE_POINTS,
   REACTION_PICKER_EMOJIS,
@@ -691,4 +692,14 @@ describe("Reaction domain cap and per-Member toggle rate limit", () => {
     );
     expect(afterWindow.status).toBe("ok");
   });
+});
+
+it("counts the emoji of a text that holds nothing else", () => {
+  expect(countOnlyEmoji("🎉")).toBe(1);
+  expect(countOnlyEmoji(" 👩‍👩‍👧‍👦👍🏽\n🇳🇱 ")).toBe(3);
+  expect(countOnlyEmoji("❤️1️⃣")).toBe(2);
+  expect(countOnlyEmoji(" ")).toBe(0);
+  for (const text of ["🎉!", "3", "ok", "🎉 ok", "🇳"]) {
+    expect(countOnlyEmoji(text), text).toBeNull();
+  }
 });

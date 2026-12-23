@@ -64,7 +64,7 @@ A one-minute walkthrough. Select the preview for the full-quality video, or reco
 - **Realtime:** live updates over WebSockets and online Presence.
 - **Custom status:** an emoji, a short text, or both beside your name, such as "In a meeting", which can end by
   itself. Set it in your own menu, at the bottom of the sidebar.
-- **Custom emoji:** pictures with a name, such as `:party_parrot:`, that any Member can add and everyone can react with.
+- **Custom emoji:** pictures with a name, such as `:party_parrot:`, that any Member can add, for Reactions and in Messages.
 - **Operations:** Caddy with automatic TLS, hardened production containers, JSON logs, a health
   endpoint, and quiesced backups with verified restores.
 

@@ -1112,6 +1112,24 @@ ul.markdown-list ul.markdown-list {
   visibility: hidden;
 }
 
+.emoji-in-text {
+  white-space: nowrap;
+}
+
+/* Copied with the text around it, and read out, but not seen. Hidden in any other way it isn't copied. */
+.emoji-in-text-name {
+  font-size: 0;
+}
+
+.large-emoji {
+  font-size: 2rem;
+  line-height: 1.3;
+}
+
+.large-emoji > .markdown-paragraph {
+  margin: 0;
+}
+
 .reaction-picker-emoji .emoji-picture-name {
   display: block;
   max-width: 100%;
@@ -1991,6 +2009,12 @@ ul.markdown-list ul.markdown-list {
   height: 24px;
   border-radius: var(--radius-sm);
   font-size: 10px;
+}
+
+.mention-option > .emoji-picture {
+  flex: none;
+  width: 24px;
+  height: 24px;
 }
 
 .mention-option-icon {

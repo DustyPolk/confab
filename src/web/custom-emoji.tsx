@@ -76,7 +76,10 @@ export const useCustomEmojiNamed = (name: string | null): CustomEmoji | null | u
     name === null || set === null ? undefined : (set.byName.get(name) ?? null),
   );
 
-const lessMotion = (): MediaQueryList => window.matchMedia("(prefers-reduced-motion: reduce)");
+// One for all pictures: asking anew for each makes a Conversation full of them slow to open.
+let lessMotionQuery: MediaQueryList | null = null;
+const lessMotion = (): MediaQueryList =>
+  (lessMotionQuery ??= window.matchMedia("(prefers-reduced-motion: reduce)"));
 function onLessMotionChange(listener: () => void): () => void {
   const query = lessMotion();
   query.addEventListener("change", listener);
@@ -106,13 +109,10 @@ function whenSeen(element: Element, callback: () => void): () => void {
  * Tries again behind the scenes to load what didn't load, at first soon and then
  * less and less often, so that a short trouble doesn't leave names until a reload.
  */
-function useLoadLater(src: string | null, onLoaded: () => void): void {
+function useLoadLater(src: string, onLoaded: () => void): void {
   const loaded = useRef(onLoaded);
   loaded.current = onLoaded;
   useEffect(() => {
-    if (src === null) {
-      return;
-    }
     let delay = 2_000;
     let timer = 0;
     const image = new Image();
@@ -133,11 +133,28 @@ function useLoadLater(src: string | null, onLoaded: () => void): void {
   }, [src]);
 }
 
+/** What stands in for a picture that didn't load, until it does. */
+function FailedPicture({
+  src,
+  text,
+  onLoaded,
+}: {
+  src: string;
+  text: string;
+  onLoaded: () => void;
+}): React.JSX.Element {
+  useLoadLater(src, onLoaded);
+  return <span className="emoji-picture-name">{text}</span>;
+}
+
 /**
  * A picture in a square that has its size from the start, so nothing moves when
  * it loads. `text` stands in for one that doesn't load. For people who asked for
  * less motion it stays on its first frame. Screen readers get nothing from it:
  * whatever holds it says the name.
+ *
+ * `inText` is for one in a Message: there it also has its name for screen readers,
+ * and its text for what is copied.
  *
  * `inLongList` loads it only once it is in view. The browser's own `lazy` loads
  * everything within thousands of pixels, which is most of a list of 500.
@@ -145,16 +162,17 @@ function useLoadLater(src: string | null, onLoaded: () => void): void {
 export function EmojiPicture({
   src,
   text,
+  inText = false,
   inLongList = false,
 }: {
   src: string;
   text: string;
+  inText?: boolean;
   inLongList?: boolean;
 }): React.JSX.Element {
   const still = useSyncExternalStore(onLessMotionChange, () => lessMotion().matches);
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
   const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
-  useLoadLater(failedSrc === src ? src : null, () => setFailedSrc(null));
   const [seen, setSeen] = useState(!inLongList);
   const slot = useRef<HTMLSpanElement>(null);
   const image = useRef<HTMLImageElement>(null);
@@ -178,9 +196,9 @@ export function EmojiPicture({
   }, [still, loadedSrc, src]);
 
   if (failedSrc === src) {
-    return <span className="emoji-picture-name">{text}</span>;
+    return <FailedPicture src={src} text={text} onLoaded={() => setFailedSrc(null)} />;
   }
-  return (
+  const picture = (
     <span
       ref={slot}
       className={`emoji-picture${still ? " emoji-picture--still" : ""}`}
@@ -201,7 +219,25 @@ export function EmojiPicture({
       {still ? <canvas ref={canvas} width={1} height={1} /> : null}
     </span>
   );
+  return inText ? (
+    <span className="emoji-in-text" title={text} data-testid="message-emoji">
+      <span className="emoji-in-text-name">{text}</span>
+      {picture}
+    </span>
+  ) : (
+    picture
+  );
 }
+
+/** `:name:` in a Message: its picture while there is one, and otherwise what was typed. */
+export function MessageEmoji({ name, text }: { name: string; text: string }): React.JSX.Element {
+  const emoji = useCustomEmojiNamed(name);
+  return emoji ? <EmojiPicture src={customEmojiImagePath(emoji.id)} text={text} inText /> : <>{text}</>;
+}
+
+/** Whether there is a Custom emoji of each of these names. */
+export const useAllCustomEmojiExist = (names: readonly string[]): boolean =>
+  useFromCustomEmoji((set) => names.every((name) => set?.byName.has(name) === true));
 
 /** What a Reaction or a picker shows: a Unicode emoji, or a Custom one as its picture or its name. */
 export function EmojiGlyph({ emoji }: { emoji: string }): React.JSX.Element {

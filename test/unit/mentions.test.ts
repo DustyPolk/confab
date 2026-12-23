@@ -10,7 +10,9 @@ import {
   isPartOfChannelMention,
   requestedChannelMention,
   filterMentionCandidates,
+  findEmojiQuery,
   findMentionQuery,
+  replaceQuery,
   isReservedMentionHandle,
 } from "../../src/shared/mentions";
 
@@ -260,5 +262,32 @@ describe("composer mention candidates and insertion", () => {
       value: "@ada !",
       caret: 5,
     });
+  });
+});
+
+describe("a Custom emoji being typed", () => {
+  const typed = (text: string) => findEmojiQuery(text, text.length);
+
+  it("is what follows a colon, from two characters on", () => {
+    expect(typed("so :pa")).toEqual({ start: 3, end: 6, query: "pa" });
+    expect(typed(":party_parrot")?.query).toBe("party_parrot");
+    expect(typed(":one::tw")).toEqual({ start: 5, end: 8, query: "tw" });
+    expect(findEmojiQuery("(:pa) rest", 4)?.query).toBe("pa");
+  });
+
+  it("is nothing else that has a colon", () => {
+    for (const text of ["", ":", ":p", "10:30", "note:this", "a::bc", "https://x.test/:ab", "https://x.test?:ab", ":Pa", "\\:pa", ":one:"]) {
+      expect(typed(text), text).toBeNull();
+    }
+    expect(findEmojiQuery(":party", 3)).toBeNull();
+    expect(findEmojiQuery(":pa:", 3)).toBeNull();
+  });
+
+  it("is replaced by the whole name and one space", () => {
+    expect(replaceQuery("so :pa", { start: 3, end: 6, query: "pa" }, ":parrot:")).toEqual({
+      value: "so :parrot: ",
+      caret: 12,
+    });
+    expect(replaceQuery(":pa now", { start: 0, end: 3, query: "pa" }, ":parrot:").value).toBe(":parrot: now");
   });
 });

@@ -28,7 +28,13 @@
  * destinations, raw HTML tags, and backslash-escaped `@` never produce
  * candidates. Token boundaries are documented on `tryParseMention` below and
  * mirrored by the composer's query detection in `src/shared/mentions.ts`.
+ *
+ * Custom emoji: `:name:` becomes an `emoji` candidate in the same way, also in a
+ * link's label. Only the renderer knows which ones exist, and shows any other as
+ * it was typed. See `tryParseEmoji`.
  */
+import { customEmojiNameIn } from "./custom-emoji";
+
 /** Maximum nesting accepted for blockquotes; deeper markers render as text. */
 const MAX_BLOCKQUOTE_DEPTH = 8;
 /** Maximum nesting accepted for lists; deeper items join the deepest list. */
@@ -69,7 +75,9 @@ export type InlineNode =
   | { type: "strike"; children: InlineNode[] }
   | { type: "link"; url: string; children: InlineNode[] }
   /** Direct `@handle` candidate token; the renderer resolves it against structured mentions. */
-  | { type: "mention"; handle: string; text: string };
+  | { type: "mention"; handle: string; text: string }
+  /** `:name:` in the form of a Custom emoji's; the renderer resolves it against those that exist. */
+  | { type: "emoji"; name: string; text: string };
 
 export type BlockNode =
   | { type: "paragraph"; children: InlineNode[] }
@@ -718,6 +726,31 @@ function tryParseMention(source: string, start: number): ParsedMention | null {
   return { handle: raw.toLowerCase(), text: source.slice(start, end), end };
 }
 
+const EMOJI_TOKEN = /:[a-z0-9_-]{2,30}:/y;
+/** Characters that must not precede a `:name:`, unless they end another one. */
+const EMOJI_PREVIOUS_FORBIDDEN = /[\p{L}\p{N}_:/]/u;
+const EMOJI_NEXT_FORBIDDEN = /[\p{L}\p{N}]/u;
+
+/**
+ * Parses one `:name:` token starting at `start`. It must not touch a letter or
+ * digit, or follow `:` or `/`, which keeps times, ratios, and `a::b` out.
+ * `afterEmoji` says that the character before ends another token, so several can
+ * stand side by side.
+ */
+function tryParseEmoji(source: string, start: number, afterEmoji: boolean): string | null {
+  EMOJI_TOKEN.lastIndex = start;
+  const token = EMOJI_TOKEN.exec(source)?.[0];
+  if (token === undefined || customEmojiNameIn(token) === null) {
+    return null;
+  }
+  const previous = source[start - 1];
+  if (!afterEmoji && previous !== undefined && EMOJI_PREVIOUS_FORBIDDEN.test(previous)) {
+    return null;
+  }
+  const next = source[start + token.length];
+  return next !== undefined && EMOJI_NEXT_FORBIDDEN.test(next) ? null : token;
+}
+
 function canOpenEmphasis(
   source: string,
   start: number,
@@ -872,8 +905,25 @@ function parseInline(source: string, options: InlineOptions): InlineNode[] {
   };
 
   let index = 0;
+  let emojiEnd = -1;
+  /** In a web address that was typed as it is, up to the next space. */
+  let inAddress = false;
   while (index < source.length) {
     const char = source[index] ?? "";
+
+    if (char === ":" && !inAddress) {
+      const token = tryParseEmoji(source, index, index === emojiEnd);
+      if (token !== null) {
+        flushText();
+        nodes.push({ type: "emoji", name: token.slice(1, -1), text: token });
+        index += token.length;
+        emojiEnd = index;
+        continue;
+      }
+      inAddress = source.startsWith("://", index);
+    } else if (inAddress && isWhitespaceChar(char)) {
+      inAddress = false;
+    }
 
     if (char === "\\" && isAsciiPunctuation(source[index + 1])) {
       text += source[index + 1] ?? "";

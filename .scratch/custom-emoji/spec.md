@@ -1,6 +1,6 @@
 # Custom emoji
 
-**Status:** ready-for-agent
+**Status:** done
 
 Teams like emoji of their own. Confab takes only Unicode ones. This ships in two pull requests:
 

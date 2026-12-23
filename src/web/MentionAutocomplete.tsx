@@ -10,14 +10,19 @@ import {
   type RefObject,
 } from "react";
 
-import type { AuthSessionResponse, MemberDirectoryEntry } from "../shared/api";
+import type { AuthSessionResponse, CustomEmoji, MemberDirectoryEntry } from "../shared/api";
+import { customEmojiImagePath, customEmojiText } from "../shared/custom-emoji";
+import { EmojiPicture, useCustomEmojiSet } from "./custom-emoji";
+import { findCustomEmoji } from "./custom-emoji-state";
 import { UsersIcon } from "./Icons";
 import { UserAvatar } from "./UserAvatar";
 import {
   applyMentionSelection,
   filterChannelMentionWords,
   filterMentionCandidates,
+  findEmojiQuery,
   findMentionQuery,
+  replaceQuery,
   type MentionQuery,
 } from "../shared/mentions";
 import { useOpenedConversations } from "./opened-conversations-context";
@@ -121,10 +126,28 @@ export interface UseMentionAutocompleteParams {
   onChange: (value: string) => void;
 }
 
-/** One suggestion: a Member, or a word that mentions the whole Channel. */
+/** One suggestion: a Member, a word that mentions the whole Channel, or a Custom emoji. */
 export type MentionOption =
   | { readonly kind: "member"; readonly id: string; readonly handle: string; readonly member: MemberDirectoryEntry }
-  | { readonly kind: "channel"; readonly id: string; readonly handle: string };
+  | { readonly kind: "channel"; readonly id: string; readonly handle: string }
+  | { readonly kind: "emoji"; readonly id: string; readonly handle: string; readonly emoji: CustomEmoji };
+
+/** More would not help anyone who can type another letter. */
+const EMOJI_SUGGESTIONS_MAX = 20;
+
+/** What is being typed at the caret, with the sign that starts it. */
+interface Trigger extends MentionQuery {
+  readonly sign: "@" | ":";
+}
+
+function findTrigger(text: string, caret: number): Trigger | null {
+  const person = findMentionQuery(text, caret);
+  if (person !== null) {
+    return { ...person, sign: "@" };
+  }
+  const emoji = findEmojiQuery(text, caret);
+  return emoji === null ? null : { ...emoji, sign: ":" };
+}
 
 export interface MentionAutocompleteController {
   open: boolean;
@@ -141,7 +164,8 @@ export interface MentionAutocompleteController {
 }
 
 /**
- * Handle autocomplete state for one plain-text composer. It watches the `@`
+ * Autocomplete of Handles, and of Custom emoji after `:` and two letters, for one
+ * plain-text composer. It watches the `@`
  * token at the caret (using the same boundary rules as the Markdown mention
  * parser), filters active Conversation Members by Handle or display name,
  * exposes an accessible listbox, and replaces the typed token with
@@ -161,7 +185,8 @@ export function useMentionAutocomplete(
     textareaRef,
     onChange,
   } = params;
-  const [trigger, setTrigger] = useState<MentionQuery | null>(null);
+  const [trigger, setTrigger] = useState<Trigger | null>(null);
+  const customEmoji = useCustomEmojiSet();
   /** The option picked with the arrow keys or the pointer, or null for the default one. */
   const [pickedIndex, setPickedIndex] = useState<number | null>(null);
   const [pendingCaret, setPendingCaret] = useState<number | null>(null);
@@ -176,6 +201,11 @@ export function useMentionAutocomplete(
     if (trigger === null) {
       return [];
     }
+    if (trigger.sign === ":") {
+      return findCustomEmoji(customEmoji, trigger.query)
+        .slice(0, EMOJI_SUGGESTIONS_MAX)
+        .map((emoji): MentionOption => ({ kind: "emoji", id: emoji.id, handle: emoji.name, emoji }));
+    }
     const words = channelMentions ? filterChannelMentionWords(trigger.query) : [];
     return [
       ...words.map((word): MentionOption => ({ kind: "channel", id: word, handle: word })),
@@ -183,7 +213,7 @@ export function useMentionAutocomplete(
         (member): MentionOption => ({ kind: "member", id: member.id, handle: member.handle, member }),
       ),
     ];
-  }, [candidates, channelMentions, trigger]);
+  }, [candidates, channelMentions, customEmoji, trigger]);
   // Alerting a whole Channel has to be meant: a person comes first unless the word is complete.
   const defaultIndex = useMemo(() => {
     const complete = options.findIndex(({ handle }) => handle === trigger?.query.toLowerCase());
@@ -203,7 +233,7 @@ export function useMentionAutocomplete(
       return;
     }
     const token = value.slice(trigger.start, trigger.end);
-    if (trigger.end > value.length || token !== `@${trigger.query}`) {
+    if (trigger.end > value.length || token !== `${trigger.sign}${trigger.query}`) {
       setTrigger(null);
       setPickedIndex(null);
     }
@@ -239,7 +269,7 @@ export function useMentionAutocomplete(
       return;
     }
     const caret = textarea.selectionStart ?? textarea.value.length;
-    const next = findMentionQuery(textarea.value, caret);
+    const next = findTrigger(textarea.value, caret);
     if (next !== null && dismissedRef.current !== null) {
       const dismissed = dismissedRef.current;
       if (
@@ -260,7 +290,7 @@ export function useMentionAutocomplete(
       const caret = event.target.selectionStart ?? next.length;
       dismissedRef.current = null;
       onChange(next);
-      setTrigger(findMentionQuery(next, caret));
+      setTrigger(findTrigger(next, caret));
       setPickedIndex(null);
     },
     [onChange],
@@ -283,7 +313,10 @@ export function useMentionAutocomplete(
       if (trigger === null) {
         return;
       }
-      const insertion = applyMentionSelection(value, trigger, option);
+      const insertion =
+        option.kind === "emoji"
+          ? replaceQuery(value, trigger, customEmojiText(option.handle))
+          : applyMentionSelection(value, trigger, option);
       dismissedRef.current = null;
       setTrigger(null);
       setPickedIndex(null);
@@ -380,7 +413,7 @@ export function MentionSuggestions({
       className="mention-suggestions"
       id={listboxId}
       role="listbox"
-      aria-label="Mention suggestions"
+      aria-label={options[0]?.kind === "emoji" ? "Emoji suggestions" : "Mention suggestions"}
     >
       {options.map((option, index) => {
         const optionId = `${listboxId}-option-${option.id}`;
@@ -393,7 +426,8 @@ export function MentionSuggestions({
             aria-selected={active}
             className={`mention-option${active ? " mention-option--active" : ""}`}
             onMouseDown={(event) => event.preventDefault()}
-            onMouseEnter={() => onActive(index)}
+            // Not on enter, which also happens when the list opens under a mouse that rests there.
+            onMouseMove={() => onActive(index)}
             onClick={() => onChoose(option)}
           >
             {option.kind === "member" ? (
@@ -404,6 +438,13 @@ export function MentionSuggestions({
                     {option.member.displayName} <AuthorBadge authorId={option.id} />
                   </span>
                   <span className="mention-option-handle">@{option.handle}</span>
+                </span>
+              </>
+            ) : option.kind === "emoji" ? (
+              <>
+                <EmojiPicture src={customEmojiImagePath(option.id)} text="?" />
+                <span className="mention-option-copy">
+                  <span className="mention-option-name">{customEmojiText(option.handle)}</span>
                 </span>
               </>
             ) : (
