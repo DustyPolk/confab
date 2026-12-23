@@ -148,6 +148,9 @@ export function formatUnreadReplyCount(count: number): string {
  */
 export const UNREAD_COUNT_CAP = 100;
 
+/** The most Threads that `ConversationSummary.unreadThreads` names. */
+export const UNREAD_THREADS_CAP = UNREAD_COUNT_CAP;
+
 /** "0 unread messages", "1 unread message", "2 unread messages", "99+ unread messages" — sidebar accessibility labels. */
 export function formatUnreadMessageCount(count: number): string {
   const value = normalizeUnreadCount(count);

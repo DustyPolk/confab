@@ -12,6 +12,7 @@ const changing = [
     ({ method, path }) =>
       !isSafeHttpMethod(method) ||
       path.split("/").includes("search") ||
+      path === "/api/threads" ||
       path.startsWith("/api/later"),
   ).map(({ method, path }) => `${method} ${path}`),
   // Handled ahead of the route table (`handleRequest` in src/worker/app.ts).

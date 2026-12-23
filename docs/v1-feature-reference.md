@@ -130,6 +130,7 @@ non-participants, with both fields always `false`/`0` on Replies). Tombstoned ro
 | `POST /api/conversations/:conversationId/threads/:rootMessageId/replies` | Conversation member (Channel member or DM participant) | Requires a same-origin `Origin`; accepts `{ "body", "clientMessageId", "attachmentIds" }` with the same body, ordered 0–10 pending Attachment ID, and 1–128 character key rules as root Messages (including Attachment-only Replies); a body `rootMessageId` is rejected (`422`). The root must be a root Message in this Conversation (`404 thread_not_found` for an unknown root, a Reply, or a root from another Conversation). A Tombstoned root keeps its Thread readable but rejects new Replies with `409 message_deleted`; an idempotent replay of a Reply that already exists still returns that Reply. Attachment claim failures return the same `422 validation_failed` `fields.attachmentIds` errors as root sends and commit nothing. Validates/claims Attachments atomically with the Reply, assigns the next shared per-Conversation sequence, advances the root's `thread.version`, and returns `201 { "message": Reply, "thread": ThreadSummary }`, where `message` is the canonical Reply (`rootMessageId` set, `thread: null`) and `thread` is the root's current metadata. A compatible retry returns the original Reply plus current root metadata with `200`; reusing a key for another Conversation, body, root, or ordered Attachment list (including a root key reused for a Reply or vice versa) returns `409 client_message_id_conflict`. Conversation access outcomes match Message sends; bodies and client keys are never logged or echoed in errors. |
 | `POST /api/conversations/:conversationId/read` | Conversation member (Channel member or DM participant) | Requires a same-origin `Origin`; advances the acting Member's Conversation read position monotonically, capped at the newest Message (`conversations.last_sequence`). The body is `{}` (advance to the newest Message) or `{ "sequence": <non-negative safe integer> }`; older or already-read submissions are safe no-ops, and every other field is rejected with `422 validation_failed`. Conversation access follows Message rules (`403 channel_member_required`, byte-identical `404 channel_not_found`, no Admin override). Returns `200 { "readState": { "conversationId", "readSequence", "latestSequence", "unreadCount", "unreadMentionCount" } }` where `unreadMentionCount` counts root Mentions after the read position plus Reply Mentions after their Thread participant read positions. Reading the Conversation clears root Mentions only (Reply Mentions and Thread unread Replies remain until the Thread is read). Only the requesting Member's position changes, no emails or Message bodies appear, and the Member's other tabs receive `read-state.updated`. |
 | `POST /api/conversations/:conversationId/threads/:rootMessageId/read` | Conversation member; Thread participants advance, non-participants no-op | Requires a same-origin `Origin`; advances the acting Member's Thread read position monotonically, capped at the Thread's newest Message (newest Reply, or the root when there are no Replies). The body rules match Conversation reads. Conversation access and Thread-root validation follow Thread reads (`404 thread_not_found` for an unknown root, a Reply ID, or a root from another Conversation; `403 channel_member_required`; byte-identical `404 channel_not_found`). Participants receive `200 { "threadState": { "conversationId", "rootMessageId", "participant", "readSequence", "latestSequence", "unreadReplyCount", "unreadMentionCount" } }` where `unreadMentionCount` counts Reply Mentions after the Thread read position (root Mentions belong to the Conversation); their other tabs receive `read-state.updated`, and when the Thread read also clears Reply Mention unread from the Conversation count that event carries both `conversationReadState` and `threadReadState`. A Conversation member who is not a Thread participant gets `participant: false`, `readSequence: null`, `unreadReplyCount: 0`, `unreadMentionCount: 0`, and no state change (or event). Reading a Thread clears Reply Mentions only; root Mentions stay unread until the Conversation is read. No other Member's state changes. |
+| `GET /api/threads` | Active session | The Threads that the acting Member takes part in: `{ "threads": [{ "conversation", "root", "newestReply", "firstUnreadReplyId" }], "nextCursor" }`, 50 at a time and at most 100 (`?limit=`). `?unread=true` keeps only those with unread Replies, `?before=<nextCursor>` gives the next page, and anything else in them answers `422 validation_failed`. See [Threads view](#threads-view). |
 | `GET /api/later` | Active session | The acting Member's Later list: `{ "entries": [{ "savedAt", "reminder", "conversation", "thread", "message" }], "nextCursor" }`, 50 at a time. See [Later list](#later-list). |
 | `GET /api/later/ids` | Active session | `{ "messageIds": string[], "reminders": [{ "messageId", "at", "due" }] }`: the Messages on that list that the caller can open now, and their Reminders. |
 | `PUT /api/later/:messageId` | Active session | Saves a Message for later, and sets, changes, or removes its Reminder. |
@@ -2455,6 +2456,31 @@ guide to writing one.
   - Web UI: docked `ConversationPinsPanel` in the Conversation header (mutually exclusive with
     `ThreadPanel` and `ChannelMembersPanel`), Pin/Unpin hover action on live Messages, and
     click-to-jump navigation to root Messages or Thread Replies.
+
+## Threads view
+
+The Threads that a Member takes part in, on one page. The domain code is `src/worker/domain/thread-list.ts`.
+
+- **What is in it:** Threads that the Member started, replied in, or was mentioned in, while they have a live Reply. A
+  Thread whose root was deleted shows its Tombstone. Threads in archived Channels are in it, because they can be read.
+- **Order:** the newest live Reply first, then the root's ID. Sequences count within one Conversation, so they can't
+  order Threads of several. Each `thread_participants` row holds the newest live Reply of its Thread
+  (`newest_reply_sequence`, `newest_reply_at`, Migration 42), and triggers keep it right when a Reply is sent or
+  deleted and when somebody joins the Thread. It is on every participant's row, and not once on the root, so that one
+  index gives a Member's Threads in order without reading the Threads of others.
+- **Access:** the query checks current access before the page limit, also for an Admin. A Thread out of reach is left
+  out, and nothing says that there is one.
+- **Unread:** a Thread is unread while it has a live Reply by somebody else after the Member's read position there.
+  `root.unreadReplyCount` counts them, and `firstUnreadReplyId` is the first.
+- **The badge:** each Conversation summary has `unreadThreads`, the root IDs of its unread Threads, at most 100. They
+  come with `GET /api/opening`, so the badge costs no extra request, and are IDs so that the app can follow
+  `read-state.updated` without asking. The badge leaves out muted Conversations and archived Channels.
+- **Cost:** `THREAD_LIST_RATE_LIMIT_MAX` limits how often a Member reads it. A page for a Member with 5,000 Threads of 10
+  Replies each reads about 3,000 rows, not all 55,000 Messages. With the unread filter it also walks past the Threads that
+  were read, one index entry each.
+- **Web UI:** "Threads" in the sidebar at `/threads`, with "All" and "Unread". Opening an entry leads to the first unread
+  Reply, or the newest one. New Replies, edits, deletions, reading elsewhere, and lost access show without a reload, and a
+  reconnect loads the list again. The list is not part of the Device copy, but the IDs in `unreadThreads` are.
 
 ## Later list
 

@@ -947,6 +947,77 @@
   color: var(--text-muted);
 }
 
+/* Threads view */
+
+.thread-filter {
+  display: flex;
+  gap: 2px;
+  margin: var(--space-2) 0 0 -10px;
+}
+
+.thread-filter-option {
+  appearance: none;
+  height: 30px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-full);
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: var(--text-base);
+  font-weight: var(--weight-medium);
+  cursor: pointer;
+}
+
+.thread-filter-option:hover {
+  background: var(--surface-hover);
+}
+
+.thread-filter-option[aria-pressed="true"] {
+  background: var(--surface-subtle);
+  color: var(--text-strong);
+}
+
+.thread-place {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
+.thread-unread {
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+}
+
+.thread-message {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.thread-message--reply {
+  margin-left: 44px;
+  padding-left: var(--space-3);
+  border-left: 2px solid var(--border);
+}
+
+.thread-message--reply .mention-avatar {
+  width: 24px;
+  height: 24px;
+}
+
+.thread-message--reply .mention-body {
+  margin-left: 34px;
+}
+
 .mentions-header h2:focus,
 .mention-item:focus {
   outline: none;
@@ -1627,6 +1698,8 @@
   .mention-thread-context,
   .mention-body,
   .mention-actions,
+  .thread-message--reply,
+  .thread-message--reply .mention-body,
   .later-reminder,
   .search-result-snippet,
   .search-result-attachments {

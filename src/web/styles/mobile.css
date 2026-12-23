@@ -1171,6 +1171,15 @@
     min-height: 40px;
   }
 
+  .thread-filter {
+    margin: 0;
+  }
+
+  .thread-filter-option {
+    height: 40px;
+    padding: 0 14px;
+  }
+
   .channel-member-row > .button,
   .webhooks-body .button,
   .profile-bots-panel .button,

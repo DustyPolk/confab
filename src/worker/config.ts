@@ -277,6 +277,10 @@ export interface ConfigEnv extends MailEnv {
   LATER_READ_RATE_LIMIT_MAX?: string;
   /** Later list read throttling: window length in seconds (positive integer). */
   LATER_READ_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** Threads view throttling: maximum attempts per window, per Member (positive integer). */
+  THREAD_LIST_RATE_LIMIT_MAX?: string;
+  /** Threads view throttling: window length in seconds (positive integer). */
+  THREAD_LIST_RATE_LIMIT_WINDOW_SECONDS?: string;
   /** Channel join, leave, member add, and member remove throttling: maximum attempts per window, per Member (positive integer). */
   CHANNEL_MEMBERSHIP_RATE_LIMIT_MAX?: string;
   /** Channel join, leave, member add, and member remove throttling: window length in seconds (positive integer). */
@@ -694,6 +698,15 @@ export const RATE_LIMIT_POLICIES = {
   laterRead: {
     maxEnvVar: "LATER_READ_RATE_LIMIT_MAX",
     windowEnvVar: "LATER_READ_RATE_LIMIT_WINDOW_SECONDS",
+    defaultMaxAttempts: 300,
+    defaultWindowSeconds: 60,
+    partition: "user",
+    resetOnSuccess: false,
+  },
+  // An open Threads view loads again after some changes.
+  threadList: {
+    maxEnvVar: "THREAD_LIST_RATE_LIMIT_MAX",
+    windowEnvVar: "THREAD_LIST_RATE_LIMIT_WINDOW_SECONDS",
     defaultMaxAttempts: 300,
     defaultWindowSeconds: 60,
     partition: "user",

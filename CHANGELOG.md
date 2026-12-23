@@ -12,8 +12,8 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 ### Upgrade notes
 
 - **Take and check a backup first. You can't go back by starting the older version.** The database
-  migrates from schema 38 to 41 (Migration 39: the Message a Task was made from; Migration 40: the Later list;
-  Migration 41: Reminders).
+  migrates from schema 38 to 42 (Migration 39: the Message a Task was made from; Migration 40: the Later list;
+  Migration 41: Reminders; Migration 42: the newest Reply of each Thread, for the Threads view).
 - A tab that was open during the upgrade doesn't show others' changes to Tasks live until it is reloaded.
 
 ### Added
@@ -31,8 +31,13 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   open app, and as a desktop or push notification if the device has those on, also from a muted Conversation. The
   sidebar counts the Reminders that are due until you deal with them.
 
+- **Threads view.** "Threads" in the sidebar lists every Thread you started, replied in, or were mentioned in,
+  the newest Reply first. A badge counts the ones with unread Replies, except in muted Conversations, and you can show
+  only those. Opening one takes you to the first Reply you haven't read.
+
 ### Changed
 
+- **Opening a Conversation does less work** for people who take part in very many Threads.
 - **Everyone is back sooner after a restart.** In a test with 2,000 people connected, reconnecting them all took
   2 seconds in place of 35. When many people come and go at once, the green dots may change up to a quarter of a
   second later.

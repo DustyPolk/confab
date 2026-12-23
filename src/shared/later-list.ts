@@ -1,7 +1,6 @@
 /** Paging and input of the Later list (`/api/later`). */
 
-export const LATER_PAGE_DEFAULT_LIMIT = 50;
-export const LATER_PAGE_MAX_LIMIT = 100;
+import { isInstant, parsePageLimit } from "./page-query";
 
 /** The furthest ahead a Reminder can be: a year, also when it has a leap day. */
 export const REMINDER_MAX_AHEAD_MS = 366 * 24 * 60 * 60 * 1000;
@@ -15,15 +14,6 @@ export interface LaterCursor {
   due: boolean;
   at: string;
   messageId: string;
-}
-
-/** Whether `value` is an instant as the server writes it. Entries sort by this text. */
-function isInstant(value: unknown): value is string {
-  if (typeof value !== "string") {
-    return false;
-  }
-  const ms = Date.parse(value);
-  return Number.isFinite(ms) && new Date(ms).toISOString() === value;
 }
 
 export function formatLaterCursor({ due, at, messageId }: LaterCursor): string {
@@ -51,17 +41,17 @@ export function parseLaterPageQuery(raw: {
   limit: string | null;
 }): LaterPageQueryResult {
   const before = raw.before === null ? null : parseLaterCursor(raw.before);
-  const limit = raw.limit === null ? LATER_PAGE_DEFAULT_LIMIT : Number(raw.limit);
+  const limit = parsePageLimit(raw.limit);
   const fields: Partial<Record<"before" | "limit", string>> = {};
   if (raw.before !== null && before === null) {
     fields.before = "Cursor must be a valid Later list cursor.";
   }
-  if ((raw.limit !== null && !/^[1-9]\d*$/.test(raw.limit)) || !Number.isSafeInteger(limit)) {
+  if (limit === null) {
     fields.limit = "Limit must be a positive integer.";
   }
-  return Object.keys(fields).length > 0
+  return limit === null || Object.keys(fields).length > 0
     ? { ok: false, fields }
-    : { ok: true, values: { before, limit: Math.min(limit, LATER_PAGE_MAX_LIMIT) } };
+    : { ok: true, values: { before, limit } };
 }
 
 export interface SaveForLaterValues {

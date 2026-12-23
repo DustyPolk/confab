@@ -198,6 +198,11 @@ import {
   type ListMentionsResult,
 } from "./domain/mention-view";
 import {
+  listThreads as listThreadsInTransaction,
+  type ListThreadsInput,
+  type ListThreadsResult,
+} from "./domain/thread-list";
+import {
   listLater as listLaterInTransaction,
   listLaterIds as listLaterIdsInTransaction,
   removeFromLater as removeFromLaterInTransaction,
@@ -2166,6 +2171,17 @@ export class Workspace extends DurableObject<Env> {
       (sql, nowMs) =>
         this.limited(sql, "laterRead", input.actingUserId, nowMs, () =>
           listLaterInTransaction(sql, input),
+        ),
+      () => PRUNE_RATE_LIMIT_BUCKETS,
+    );
+  }
+
+  /** One page of the Threads that the acting Member takes part in, newest Reply first. */
+  async listThreads(input: ListThreadsInput): Promise<ListThreadsResult | RateLimited> {
+    return this.runner.run(
+      (sql, nowMs) =>
+        this.limited(sql, "threadList", input.actingUserId, nowMs, () =>
+          listThreadsInTransaction(sql, input),
         ),
       () => PRUNE_RATE_LIMIT_BUCKETS,
     );

@@ -177,6 +177,7 @@ function sampleDmSummary(): ConversationSummary {
     unreadCount: 0,
     unreadMentionCount: 0,
     unreadThreadReplyCount: 0,
+    unreadThreads: [],
     notificationPreference: "all",
   };
 }
@@ -200,6 +201,7 @@ function sampleChannelSummary(): ConversationSummary {
     unreadCount: 0,
     unreadMentionCount: 0,
     unreadThreadReplyCount: 0,
+    unreadThreads: [],
     notificationPreference: "mentions",
   };
 }

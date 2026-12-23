@@ -162,6 +162,12 @@ export interface ConversationSummary {
    */
   unreadThreadReplyCount: number;
   /**
+   * The root IDs of the Threads here in which the acting Member has unread
+   * Replies (`unreadReplyCount` over 0), at most `UNREAD_THREADS_CAP`. IDs and
+   * not a number, so that a later event about one Thread can be counted.
+   */
+  unreadThreads: string[];
+  /**
    * Acting Member's effective Notification preference for this Conversation
    * (`all`, `mentions`, or `muted`), defaulting to `all` for DMs and
    * `mentions` for Channels when no explicit preference is stored.
@@ -459,6 +465,27 @@ export interface LaterEntry {
   conversation: MentionConversationContext;
   thread: SearchThreadContext | null;
   message: Message;
+}
+
+/**
+ * One Thread in the Threads view. `root` is a Tombstone when it was deleted; its
+ * `thread` has the number of Replies, and its `unreadReplyCount` the unread ones.
+ */
+export interface ThreadListItem {
+  conversation: MentionConversationContext;
+  root: Message;
+  newestReply: Message;
+  firstUnreadReplyId: string | null;
+}
+
+/**
+ * Response of GET /api/threads: the Threads that the Member takes part in and
+ * can open now, the one with the newest live Reply first. `nextCursor` goes back
+ * as `?before=` for the next page.
+ */
+export interface ThreadListResponse {
+  threads: ThreadListItem[];
+  nextCursor: string | null;
 }
 
 /**

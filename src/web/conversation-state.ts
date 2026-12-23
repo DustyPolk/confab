@@ -12,8 +12,10 @@ import type {
   ConversationReadState,
   ConversationSummary,
   NotificationPreferenceLevel,
+  ThreadReadState,
 } from "../shared/api";
 import { directMessagePeople } from "../shared/dm";
+import { UNREAD_THREADS_CAP } from "../shared/read-state";
 import type {
   ConversationUpdatedEvent,
   ConversationUpdatedPayload,
@@ -174,6 +176,51 @@ export function applyConversationReadStateToSummaries(
   return { conversations: matched ? next : [...conversations], matched };
 }
 
+/**
+ * Applies the read state of one Thread to the `unreadThreads` of its
+ * Conversation. `matched` is false when only the server can tell the new set:
+ * a full one may have left Threads out, so one less there calls for a refresh.
+ */
+export function applyThreadReadStateToSummaries(
+  conversations: readonly ConversationSummary[],
+  state: ThreadReadState,
+): ConversationReadStateUpdate {
+  const unread = state.participant && state.unreadReplyCount > 0;
+  let matched = true;
+  const next = conversations.map((conversation) => {
+    const { unreadThreads } = conversation;
+    if (
+      conversation.id !== state.conversationId ||
+      unreadThreads.includes(state.rootMessageId) === unread
+    ) {
+      return conversation;
+    }
+    const full = unreadThreads.length >= UNREAD_THREADS_CAP;
+    if (unread) {
+      return full
+        ? conversation
+        : { ...conversation, unreadThreads: [...unreadThreads, state.rootMessageId] };
+    }
+    matched = !full;
+    return {
+      ...conversation,
+      unreadThreads: unreadThreads.filter((id) => id !== state.rootMessageId),
+    };
+  });
+  return { conversations: next, matched };
+}
+
+/** The Threads with unread Replies, for the badge: not those in muted Conversations or archived Channels. */
+export function countUnreadThreads(conversations: readonly ConversationSummary[] | null): number {
+  return (conversations ?? []).reduce(
+    (total, { notificationPreference, channel, unreadThreads }) =>
+      notificationPreference === "muted" || (channel?.archivedAt ?? null) !== null
+        ? total
+        : total + unreadThreads.length,
+    0,
+  );
+}
+
 export interface NotificationPreferenceUpdate {
   conversations: ConversationSummary[];
   /** False when the Conversation is not in the current sidebar state. */
@@ -309,11 +356,19 @@ function applySidebarEventWithMatch(
     };
   }
   if (event.type === "read-state.updated") {
-    const readState = event.payload.conversationReadState;
-    if (readState === null) {
-      return { conversations: [...conversations], matched: true };
+    const { conversationReadState, threadReadState } = event.payload;
+    const threads =
+      threadReadState === null
+        ? { conversations: [...conversations], matched: true }
+        : applyThreadReadStateToSummaries(conversations, threadReadState);
+    if (conversationReadState === null) {
+      return threads;
     }
-    return applyConversationReadStateToSummaries(conversations, readState);
+    const update = applyConversationReadStateToSummaries(
+      threads.conversations,
+      conversationReadState,
+    );
+    return { ...update, matched: update.matched && threads.matched };
   }
   if (event.type === "notification-preference.updated") {
     return applyNotificationPreferenceToSummaries(conversations, event.payload);

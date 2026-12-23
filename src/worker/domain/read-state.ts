@@ -42,7 +42,11 @@
  *   count, and marking their Thread read is a no-op.
  */
 import type { ConversationReadState, ThreadReadState } from "../../shared/api";
-import { resolveReadAdvance, UNREAD_COUNT_CAP } from "../../shared/read-state";
+import {
+  resolveReadAdvance,
+  UNREAD_COUNT_CAP,
+  UNREAD_THREADS_CAP,
+} from "../../shared/read-state";
 import { checkConversationAccess } from "./conversation-access";
 import { queryInBatches } from "./sql-batch";
 import type { DomainSqlStorage } from "./sql-storage";
@@ -200,6 +204,47 @@ export function readConversationReadState(
 }
 
 /**
+ * Whether the participant `tp` has an unread Reply: a live one by somebody else
+ * after their read position. The first test is that of the partial index
+ * `thread_participants_unread_idx`, so no Thread that was read to its newest
+ * Reply is looked at.
+ */
+export const UNREAD_THREAD = `tp.newest_reply_sequence > tp.read_sequence
+          AND EXISTS (
+            SELECT 1
+              FROM messages m
+             WHERE m.conversation_id = tp.conversation_id
+               AND m.root_message_id = tp.root_message_id
+               AND m.sequence > tp.read_sequence
+               AND m.deleted_at IS NULL
+               AND m.author_id != tp.user_id
+          )`;
+
+/**
+ * The root IDs of the Threads in one Conversation where the Member has unread
+ * Replies, at most `UNREAD_THREADS_CAP` of them.
+ */
+export function listUnreadThreads(
+  sql: DomainSqlStorage,
+  conversationId: string,
+  userId: string,
+): string[] {
+  return sql
+    .exec<{ root_message_id: string }>(
+      `SELECT tp.root_message_id
+         FROM thread_participants tp
+        WHERE tp.conversation_id = ?
+          AND tp.user_id = ?
+          AND ${UNREAD_THREAD}
+        LIMIT ${UNREAD_THREADS_CAP}`,
+      conversationId,
+      userId,
+    )
+    .toArray()
+    .map((row) => row.root_message_id);
+}
+
+/**
  * Counts unread non-Mention Replies across all Threads the acting Member
  * participates in within one Conversation: non-Tombstone Replies by others
  * after each participated Thread's read position, excluding Replies that
@@ -213,10 +258,9 @@ export function countUnreadConversationThreadReplies(
 ): number {
   const row = sql
     .exec<CountRow>(
-      // CROSS JOIN fixes the join order: walk the Member's participated
-      // Threads first, then each Thread's Replies after its read position.
-      // Without statistics SQLite otherwise scans every Message in the
-      // Conversation.
+      // CROSS JOIN fixes the join order: walk the Member's Threads with a Reply
+      // after their read position first, then those Replies. Without statistics
+      // SQLite otherwise scans every Message in the Conversation.
       `SELECT COUNT(*) AS count
          FROM thread_participants tp
          CROSS JOIN messages m
@@ -224,6 +268,7 @@ export function countUnreadConversationThreadReplies(
           AND m.root_message_id = tp.root_message_id
         WHERE tp.conversation_id = ?
           AND tp.user_id = ?
+          AND tp.newest_reply_sequence > tp.read_sequence
           AND m.deleted_at IS NULL
           AND m.author_id != ?
           AND m.sequence > tp.read_sequence
@@ -414,8 +459,10 @@ export function readThreadViewerStates(
     sql,
     uniqueIds,
     (placeholders, batch) => ({
+      // The primary key's own index. Left to choose, SQLite reads every Thread the
+      // Member takes part in.
       query: `SELECT root_message_id, read_sequence
-                FROM thread_participants
+                FROM thread_participants INDEXED BY sqlite_autoindex_thread_participants_1
                WHERE user_id = ? AND root_message_id IN (${placeholders})`,
       params: [viewerUserId, ...batch],
     }),

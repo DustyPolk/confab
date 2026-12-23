@@ -370,6 +370,7 @@ describe("createConversationSyncEngine", () => {
       unreadCount: 0,
       unreadMentionCount: 0,
       unreadThreadReplyCount: 0,
+      unreadThreads: [],
       notificationPreference: "all",
     };
     const sentMsg = makeMessage({ id: "msg_dm_1", conversationId: "cnv_dm_bob", body: "Hi Bob" });

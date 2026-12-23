@@ -54,6 +54,7 @@ import {
   MonitorIcon,
   MoonIcon,
   PlusIcon,
+  ReplyThreadIcon,
   SearchIcon,
   ShieldIcon,
   SlidersIcon,
@@ -74,6 +75,7 @@ import {
   MentionsPage,
   NewDirectMessagePage,
   SearchPage,
+  ThreadsPage,
 } from "./later-screens";
 import {
   LaterDueBadge,
@@ -99,6 +101,7 @@ import { QuickSwitcher } from "./QuickSwitcher";
 import { usePhoneLayout } from "./phone-layout";
 import { usePresence } from "./presence";
 import { useRealtime, useWebTransport } from "./realtime";
+import { countUnreadThreads } from "./conversation-state";
 import { createSidebarSyncStore } from "./sidebar-sync";
 import { signOutOfDevice } from "./sign-out";
 import { useDeviceCopy } from "./use-device-copy";
@@ -113,6 +116,7 @@ import {
   DM_RECIPIENT_QUERY_PARAM,
   HOME_PATH,
   LATER_PATH,
+  THREADS_PATH,
   MENTIONS_PATH,
   SEARCH_PATH,
   buildConversationMessagePath,
@@ -215,7 +219,7 @@ const MENU_ERROR_VISIBLE_MS = 5000;
 
 /**
  * Two-column authenticated shell:
- * - Workspace sidebar: Workspace `<h1>`, Quick Switcher trigger, Message search, Mentions, Later,
+ * - Workspace sidebar: Workspace `<h1>`, Quick Switcher trigger, Message search, Threads, Mentions, Later,
  *   Channels, Direct messages, Admin links, and the Account and Theme footer.
  * - Main Conversation / view canvas (`<main className="shell-main">`).
  *
@@ -260,6 +264,7 @@ export function AppShell({
   const phoneLayout = usePhoneLayout();
   const isListView = route.kind === "conversation_list";
   const isMentionsView = route.kind === "mentions";
+  const isThreadsView = route.kind === "threads";
   const isLaterView = route.kind === "later";
   const isSearchView = route.kind === "search";
   const searchQuery = route.kind === "search" ? route.query : "";
@@ -270,6 +275,7 @@ export function AppShell({
     isInvitesView ||
     isWorkspaceView ||
     isDirectoryView ||
+    isThreadsView ||
     isMentionsView ||
     isLaterView ||
     isSearchView ||
@@ -887,6 +893,8 @@ export function AppShell({
       title = `Channels · ${workspace.name} · Confab`;
     } else if (isMentionsView) {
       title = `Mentions · ${workspace.name} · Confab`;
+    } else if (isThreadsView) {
+      title = `Threads · ${workspace.name} · Confab`;
     } else if (isLaterView) {
       title = `Later · ${workspace.name} · Confab`;
     } else if (isSearchView) {
@@ -912,6 +920,7 @@ export function AppShell({
     isWorkspaceView,
     isDirectoryView,
     isMentionsView,
+    isThreadsView,
     isLaterView,
     isSearchView,
     isNewDmView,
@@ -1007,6 +1016,11 @@ export function AppShell({
     (total, conversation) => total + conversation.unreadMentionCount,
     0,
   );
+
+  const unreadThreads = countUnreadThreads(conversations);
+  const unreadThreadsLabel = `${formatUnreadBadgeCount(unreadThreads)} ${
+    unreadThreads === 1 ? "thread" : "threads"
+  } with unread replies`;
 
   function navigateAndClose(path: string): void {
     setQuickSwitcherOpen(false);
@@ -1170,8 +1184,31 @@ export function AppShell({
                 </div>
               </div>
 
-              <nav className="sidebar-section" aria-label="Mentions and Later" inert={!serverReached}>
+              <nav className="sidebar-section" aria-label="Threads, Mentions, and Later" inert={!serverReached}>
                 <ul className="channel-list">
+                  <li className={`channel-item${isThreadsView ? " channel-item--active" : ""}`}>
+                    <a
+                      className="channel-link"
+                      href={THREADS_PATH}
+                      aria-current={isThreadsView ? "page" : undefined}
+                      onClick={(event) => handleNavClick(event, THREADS_PATH)}
+                    >
+                      <span className="channel-link-icon">
+                        <ReplyThreadIcon size={15} />
+                      </span>
+                      <span className="channel-link-label">Threads</span>
+                    </a>
+                    {unreadThreads > 0 ? (
+                      <span
+                        className="unread-badge"
+                        data-testid="threads-nav-badge"
+                        aria-label={unreadThreadsLabel}
+                        title={unreadThreadsLabel}
+                      >
+                        {formatUnreadBadgeCount(unreadThreads)}
+                      </span>
+                    ) : null}
+                  </li>
                   <li
                     className={`channel-item mention-nav-item${isMentionsView ? " channel-item--active" : ""}`}
                   >
@@ -1599,6 +1636,14 @@ export function AppShell({
                   joinedChannels={joinedChannels}
                   onRestore={handleRestoreChannel}
                   onRefreshConversations={refreshConversations}
+                  onNavigate={onNavigate}
+                  onSignedOut={onSignedOut}
+                />
+              ) : isThreadsView ? (
+                <ThreadsPage
+                  session={session}
+                  conversations={conversationsRefreshedAt === null ? null : conversations}
+                  joinedChannels={joinedChannels}
                   onNavigate={onNavigate}
                   onSignedOut={onSignedOut}
                 />

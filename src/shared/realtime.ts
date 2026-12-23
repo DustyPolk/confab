@@ -979,6 +979,8 @@ function isConversationSummary(value: unknown): value is ConversationSummary {
     isNonNegativeInteger(value.unreadCount) &&
     isNonNegativeInteger(value.unreadMentionCount) &&
     isNonNegativeInteger(value.unreadThreadReplyCount) &&
+    Array.isArray(value.unreadThreads) &&
+    value.unreadThreads.every((id) => typeof id === "string") &&
     isNotificationPreferenceLevel(value.notificationPreference)
   );
 }

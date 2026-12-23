@@ -69,6 +69,7 @@ function canVisitAuthenticatedRoute(
     case "conversation_list":
     case "reset":
     case "mentions":
+    case "threads":
     case "later":
     case "search":
     case "channel_directory":

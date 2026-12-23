@@ -25,6 +25,8 @@ A one-minute walkthrough. Select the preview for the full-quality video, or reco
   Reactions, Drafts kept on the device, and a safe Markdown subset (no raw HTML or embeds).
 - **Mentions and unread state:** structured `@handle`, `@channel`, and `@here` Mentions, per-Conversation and per-Thread
   unread indicators, and a `/mentions` view.
+- **Threads view:** every Thread you take part in on one page at `/threads`, the newest Reply first, with a badge for
+  the ones that have unread Replies.
 - **Attachments:** up to 10 files per Message and 25 MB each, with clipboard image paste,
   drag-and-drop, inline image previews, and a Lightbox.
 - **Search and navigation:** full-text Message search with `in:`, `from:`, and `has:attachment`
@@ -404,6 +406,7 @@ the logs name the setting, because sending nothing silently would be worse.
 | `BOT_READ_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `300` / `60` | How often one bot asks for new Messages or a Thread. |
 | `LATER_WRITE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `120` / `60` | Adding a Message to the Later list or taking it off, per Member. |
 | `LATER_READ_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `300` / `60` | Reading the Later list, per Member, across their devices. The app reads it by itself, so keep this high. |
+| `THREAD_LIST_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `300` / `60` | Reading the Threads view, per Member, across their devices. The app reads it by itself, so keep this high. |
 | `CHANNEL_MEMBERSHIP_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `60` | Channel joins, leaves, and adding or removing a member, together, per Member. |
 | `READ_MARK_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `1200` / `60` | Conversation and Thread read marks per Member, across their devices. The app marks as read by itself, so keep this high. |
 | `NOTIFICATION_PREFERENCE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `60` | Conversation Notification preference changes per Member. |
