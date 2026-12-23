@@ -2173,6 +2173,80 @@ ul.markdown-list ul.markdown-list {
   gap: var(--space-2);
 }
 
+/* A Channel's incoming webhooks */
+
+.webhooks-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: var(--space-3) var(--space-6) var(--space-6);
+  overflow-y: auto;
+  outline: none;
+}
+
+.webhooks-body p {
+  margin: 0;
+}
+
+.webhooks-body code {
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
+.webhook-list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.webhook-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.webhook-copy {
+  display: flex;
+  flex: 1 1 200px;
+  flex-direction: column;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.webhook-copy span {
+  font-size: var(--text-sm);
+}
+
+.webhook-stopped {
+  color: var(--warning);
+}
+
+.webhook-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.webhook-question {
+  flex: 1 1 100%;
+}
+
+.webhook-add {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.webhook-add input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
 /* Pins header trigger, pinned Message indicator & docked Pins pane */
 
 .pins-count-badge {

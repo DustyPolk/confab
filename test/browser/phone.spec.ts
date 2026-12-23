@@ -392,6 +392,55 @@ test("renames, archives, and restores a Channel by touch", async ({ page }) => {
   });
 });
 
+test("adds a webhook by touch, and copies its address", async ({ page }) => {
+  await withApp(async (app) => {
+    const password = uniquePassword("phone-admin");
+    const setup = await completeFirstRunSetup(app, {
+      workspaceName: "Phone",
+      email: "phone-admin@example.test",
+      handle: "dana",
+      displayName: "Dana Admin",
+      password,
+    });
+    const { channel } = await createChannel(setup.client, { slug: "plans" });
+    const long = "Nightly-backups-of-the-main-database-".repeat(2);
+    await setup.client.post(`/api/channels/${channel.id}/webhooks`, { json: { name: long } });
+    await signInThroughUi(page, app, "phone-admin@example.test", password);
+    await page.goto(`${app.baseUrl}/channels/plans`);
+    await waitForRealtimeConnected(page);
+
+    await tap(page, page.getByTestId("channel-members-toggle"));
+    await tap(page, page.getByRole("button", { name: "Webhooks" }));
+    const dialog = page.getByRole("dialog", { name: "Webhooks in #plans" });
+    await expect(dialog.getByRole("listitem")).toContainText(long);
+    await dialog.getByLabel("Name of a new webhook").fill("Monitoring");
+    await tap(page, dialog.getByRole("button", { name: "Add webhook" }));
+    const address = await dialog
+      .getByRole("textbox", { name: "Address of Monitoring" })
+      .inputValue();
+    await expectFullWidth(page);
+    const copy = dialog.getByRole("button", { name: "Copy address" });
+    expect((await copy.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    await tap(page, copy);
+    await expect(dialog.getByText("Copied to clipboard.")).toBeVisible();
+
+    await tap(page, dialog.getByRole("button", { name: `Delete ${long}` }));
+    await tap(page, dialog.getByRole("button", { name: "Delete webhook" }));
+    await expect(dialog.getByRole("listitem")).toHaveCount(1);
+    await expectFullWidth(page);
+    await tap(page, dialog.getByRole("button", { name: "Close" }));
+    await tap(page, page.getByRole("button", { name: "Close members" }));
+
+    await fetch(app.baseUrl + new URL(address).pathname, {
+      method: "POST",
+      body: JSON.stringify({ text: "Disk almost full" }),
+    });
+    const row = page.locator("li.message-item").filter({ hasText: "Disk almost full" });
+    await expect(row.locator(".message-head")).toContainText("MonitoringWebhook");
+    await expectFullWidth(page);
+  });
+});
+
 test("starts a group DM by touch", async ({ page }) => {
   await withApp(async (app) => {
     const password = uniquePassword("phone-admin");

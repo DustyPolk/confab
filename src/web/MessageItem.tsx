@@ -4,6 +4,7 @@ import type { LocalEntry, TimelineEntry } from "./timeline-state";
 import { formatUnreadReplyCount } from "../shared/read-state";
 import { formatThreadReplyCount } from "../shared/threads";
 import { validateMessageComposition } from "../shared/validation";
+import { isWebhookAuthor } from "../shared/webhooks";
 import { ApiRequestError } from "./api";
 import { useConnection } from "./connection";
 import { dateText } from "./date-text";
@@ -24,6 +25,7 @@ import { QUICK_REACTIONS } from "./quick-reactions";
 import { ReactionBar, useMessageReactions } from "./ReactionBar";
 import { useUserIdentity } from "./user-identity";
 import { UserAvatar } from "./UserAvatar";
+import { WebhookBadge } from "./WebhookBadge";
 
 const dayAndTimeText = dateText({ month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 const timeText = dateText({ hour: "numeric", minute: "2-digit" });
@@ -229,6 +231,7 @@ export const MessageItem = memo(function MessageItem({
         };
 
   const author = resolveUser(view.author);
+  const isWebhook = isWebhookAuthor(author.id);
 
   const canOpenThread =
     entry.kind === "sent" && entry.message.rootMessageId === null && onOpenThread !== undefined;
@@ -565,7 +568,7 @@ export const MessageItem = memo(function MessageItem({
 
       <div
         className="message-gutter"
-        data-context-user-id={!isTombstone && !isCompactRow ? author.id : undefined}
+        data-context-user-id={!isTombstone && !isCompactRow && !isWebhook ? author.id : undefined}
       >
         {isTombstone ? (
           <span className="message-tombstone-icon" aria-hidden="true">
@@ -594,11 +597,12 @@ export const MessageItem = memo(function MessageItem({
           <div className="message-head">
             <span
               className="message-author"
-              title={`@${author.handle}`}
-              data-context-user-id={isTombstone ? undefined : author.id}
+              title={isWebhook ? undefined : `@${author.handle}`}
+              data-context-user-id={isTombstone || isWebhook ? undefined : author.id}
             >
               {author.displayName}
             </span>
+            <WebhookBadge authorId={author.id} />
             <time
               className="message-time"
               dateTime={view.createdAt}

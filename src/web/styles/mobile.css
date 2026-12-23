@@ -1171,7 +1171,8 @@
     min-height: 40px;
   }
 
-  .channel-member-row > .button {
+  .channel-member-row > .button,
+  .webhooks-body .button {
     min-height: 44px;
   }
 
@@ -1281,6 +1282,7 @@
 .slack-sidebar-scroll,
 .task-page-body,
 .profile-dialog-body,
+.webhooks-body,
 .quick-switcher-list,
 .context-menu {
   overscroll-behavior: contain;

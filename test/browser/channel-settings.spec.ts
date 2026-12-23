@@ -252,6 +252,7 @@ test("#general can be neither renamed nor archived", async ({ page }) => {
   await withApp(async (app) => {
     await startTeam(page, app);
     await expect(page.getByPlaceholder("Message #general")).toBeVisible();
-    await expect(page.getByRole("button", { name: "Channel options" })).toHaveCount(0);
+    await page.getByRole("button", { name: "Channel options" }).click();
+    await expect(page.getByRole("menuitem")).toHaveText(["Webhooks"]);
   });
 });

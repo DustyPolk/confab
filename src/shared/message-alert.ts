@@ -10,6 +10,7 @@ import {
   channelPath,
   dmConversationPath,
 } from "./routes";
+import { isWebhookAuthor } from "./webhooks";
 
 const MAX_ALERT_BODY_LENGTH = 140;
 
@@ -66,9 +67,10 @@ export function formatMessageAlert(
       message.rootMessageId !== null
         ? `Reply in #${conversation.channel.slug}`
         : `#${conversation.channel.slug}`;
+    const label = isWebhookAuthor(message.author.id) ? " (webhook)" : "";
     return {
       title,
-      body: `${message.author.displayName}: ${bodyText}`,
+      body: `${message.author.displayName}${label}: ${bodyText}`,
     };
   }
 

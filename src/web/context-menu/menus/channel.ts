@@ -16,6 +16,7 @@ export interface ChannelMenuContext {
     setNotificationPreference: (level: NotificationPreferenceLevel) => void;
     copyLink: () => void;
     rename: () => void;
+    webhooks: () => void;
     archive: () => void;
     restore: () => void;
     leave: () => void;
@@ -24,16 +25,23 @@ export interface ChannelMenuContext {
 
 /** What any member may do to a Channel itself, shared by its menus. */
 export function channelSettingsItems({
+  isGeneral,
   isArchived,
   actions,
 }: {
+  isGeneral: boolean;
   isArchived: boolean;
-  actions: Pick<ChannelMenuContext["actions"], "rename" | "archive" | "restore">;
+  actions: Pick<ChannelMenuContext["actions"], "rename" | "webhooks" | "archive" | "restore">;
 }): ContextMenuItem[] {
-  return isArchived
-    ? [action("restore", "Restore channel", actions.restore, { icon: "archive" })]
+  if (isArchived) {
+    return [action("restore", "Restore channel", actions.restore, { icon: "archive" })];
+  }
+  const webhooks = action("webhooks", "Webhooks", actions.webhooks, { icon: "link" });
+  return isGeneral
+    ? [webhooks]
     : [
         action("rename", "Rename channel", actions.rename, { icon: "pencil" }),
+        webhooks,
         action("archive", "Archive channel", actions.archive, { icon: "archive" }),
       ];
 }
@@ -49,8 +57,8 @@ export function buildChannelMenu(context: ChannelMenuContext): ContextMenuItem[]
     }),
     notificationPreferenceSubmenu(context.notificationPreference, actions.setNotificationPreference),
     action("copy-link", "Copy link", actions.copyLink, { icon: "link" }),
-    context.isMember && !context.isGeneral && SEPARATOR,
-    ...(context.isMember && !context.isGeneral ? channelSettingsItems(context) : []),
+    context.isMember && SEPARATOR,
+    ...(context.isMember ? channelSettingsItems(context) : []),
     context.isMember &&
       !context.isGeneral &&
       action("leave", "Leave channel", actions.leave, { icon: "log-out", danger: true }),

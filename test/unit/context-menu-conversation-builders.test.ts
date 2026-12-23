@@ -21,6 +21,7 @@ function channelContext(overrides: Partial<ChannelMenuContext> = {}): ChannelMen
       setNotificationPreference: noop,
       copyLink: noop,
       rename: noop,
+      webhooks: noop,
       archive: noop,
       restore: noop,
       leave: noop,
@@ -40,26 +41,29 @@ describe("buildChannelMenu", () => {
       "notifications>notify-muted",
       "copy-link",
       "rename",
+      "webhooks",
       "archive",
       "leave",
     ]);
   });
 
-  it("offers only Restore in place of Rename and Archive once archived", () => {
+  it("offers only Restore in place of Rename, Webhooks, and Archive once archived", () => {
     const ids = itemIds(buildChannelMenu(channelContext({ isArchived: true })));
     expect(ids).toContain("restore");
     expect(ids).toContain("leave");
     expect(ids).not.toContain("rename");
+    expect(ids).not.toContain("webhooks");
     expect(ids).not.toContain("archive");
   });
 
-  it("offers none of the three for #general, or to someone who is not a member", () => {
-    for (const isArchived of [false, true]) {
-      for (const who of [{ isGeneral: true }, { isMember: false }]) {
-        const ids = itemIds(buildChannelMenu(channelContext({ isArchived, ...who })));
-        expect(ids.filter((id) => ["rename", "archive", "restore"].includes(id))).toEqual([]);
-      }
-    }
+  it("offers only Webhooks for #general, and nothing to someone who is not a member", () => {
+    const settings = (context: Partial<ChannelMenuContext>) =>
+      itemIds(buildChannelMenu(channelContext(context))).filter((id) =>
+        ["rename", "webhooks", "archive", "restore"].includes(id),
+      );
+    expect(settings({ isGeneral: true })).toEqual(["webhooks"]);
+    expect(settings({ isMember: false })).toEqual([]);
+    expect(settings({ isMember: false, isArchived: true })).toEqual([]);
   });
 
   it("never offers Leave for #general", () => {
