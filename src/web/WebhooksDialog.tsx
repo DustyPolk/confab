@@ -251,8 +251,8 @@ export function WebhooksDialog({
               </button>
             </div>
             <p className="field-hint">
-              To post, send it a POST request with JSON such as{" "}
-              <code>{'{"text": "Backup finished"}'}</code>
+              GitHub, and tools that can post to Slack, take this address as it is. A script sends a
+              POST request with JSON such as <code>{'{"text": "Backup finished"}'}</code>
             </p>
             {copied !== null ? (
               <p

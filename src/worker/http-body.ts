@@ -171,12 +171,13 @@ export async function readBoundedBytes(
 }
 
 /**
- * Reads and parses a bounded UTF-8 JSON object body using `readBoundedBytes`.
+ * Reads and parses a bounded UTF-8 JSON object body using `readBoundedBytes`. With `allowForm`, the
+ * JSON may also be the `payload` field of a form, as GitHub's and Slack's webhooks send it.
  */
 export async function readBoundedJsonObject(
   request: Request,
   maxBytes: number = MAX_JSON_BODY_BYTES,
-  options: { allowEmpty?: boolean } = {},
+  options: { allowEmpty?: boolean; allowForm?: boolean } = {},
 ): Promise<ReadBoundedJsonObjectResult> {
   const read = await readBoundedBytes(request, maxBytes);
   if (read.status === "too_large") {
@@ -207,7 +208,10 @@ export async function readBoundedJsonObject(
     };
   }
 
-  const text = new TextDecoder("utf-8").decode(read.bytes);
+  let text = new TextDecoder("utf-8").decode(read.bytes);
+  if (options.allowForm === true && text.startsWith("payload=")) {
+    text = new URLSearchParams(text).get("payload") ?? "";
+  }
   if (options.allowEmpty === true && text.trim().length === 0) {
     return { ok: true, value: {} };
   }

@@ -246,6 +246,8 @@ Coverage in these tickets:
   compatibility including the ordered Attachment list.
 - `test/unit/group-dm.test.ts` — the same people always getting the same group DM, who may be in one, that
   nobody can be added or removed, and posting while others are deactivated.
+- `test/unit/webhook-formats.test.ts` — what scripts, Alertmanager, Grafana, Uptime Kuma, and GitHub send,
+  as the text of a Message, and which GitHub events are ignored.
 - `test/unit/password.test.ts` — PBKDF2-HMAC-SHA-256 published vectors, hash encoding/decoding,
   random salting, verification, and recorded parameters.
 - `test/unit/tokens.test.ts` — base64url, token/ID formats, SHA-256 vectors, constant-time compare.

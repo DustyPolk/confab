@@ -2329,7 +2329,7 @@ says why its secret is in the address. Migration 36 adds the table `webhooks`.
 
 | Method and path | Access | Behavior |
 | --- | --- | --- |
-| `POST /api/hooks/:token` | The address itself | Body `{ "text" }`, other fields are ignored. Posts a Message and returns `200` with the plain text `ok`. |
+| `POST /api/hooks/:token` | The address itself | Body `{ "text" }`, or what a tool sends to Slack or GitHub sends to a webhook (below), as JSON or in a form's `payload` field. Posts a Message and returns `200` with the plain text `ok`. |
 | `GET /api/channels/:channelId/webhooks` | Channel member | Returns `{ webhooks }`, oldest first, without addresses. |
 | `POST /api/channels/:channelId/webhooks` | Channel member | Body `{ name }` (1 to 80 characters). Returns `201 { webhook, address }`. At most 10 per Channel (`422 webhook_limit_reached`). |
 | `POST /api/webhooks/:webhookId/address` | Channel member | Ends the old address and returns `{ webhook, address }`. |
@@ -2342,10 +2342,20 @@ says why its secret is in the address. Migration 36 adds the table `webhooks`.
 - Limits: 1 MiB per request (`413`), 60 Messages a minute per webhook, and 60 posts a minute per IP address
   to addresses that lead nowhere (`429` with `Retry-After`). An archived Channel answers
   `409 channel_archived`.
+- **Slack's format:** a body with `attachments`, `blocks`, `channel`, `username`, `icon_emoji`, `icon_url`, or
+  `mrkdwn` is read as Slack's. Confab shows its text, and the title, link, text, and fields of attachments and
+  blocks. It leaves out colors, buttons, images, footers, and the name and icon that the tool asks for.
+- **GitHub's events:** a request with `X-GitHub-Event` becomes one short Message for pushes to a branch; pull
+  requests opened, closed, merged, reopened, or ready for review; reviews; issues opened, closed, or
+  reopened; new comments; published releases; and Actions runs that failed. Every other event answers `ok`
+  and posts nothing. A delivery that GitHub sends again posts nothing either: its `X-GitHub-Delivery` is the
+  Message's client key.
+- `src/worker/webhook-formats/` reads both. An alert for a webhook's Message shows its words without links.
 - Its Messages have an author ID that starts with `whk_`. They count as unread for everyone, and notify
   like any other. Any member of the Channel can delete them, and nobody can edit them.
 - The Content-Type isn't checked, so `curl -d` works without a header.
-- `test/integration/webhooks.test.ts` and `test/browser/webhooks.spec.ts` cover them.
+- `test/unit/webhook-formats.test.ts`, `test/integration/webhooks.test.ts`, and
+  `test/browser/webhooks.spec.ts` cover them.
 
 ## Channel topics and Conversation Pins (v0.2)
 

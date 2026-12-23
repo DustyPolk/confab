@@ -269,10 +269,14 @@ export interface PostWebhookMessageInput {
   tokenHash: string;
   messageId: string;
   body: string;
+  /** What the tool calls this delivery, or null when it has no name for it. */
+  deliveryId: string | null;
 }
 
 export type PostWebhookMessageResult =
   | { status: "created"; message: Message }
+  /** The tool sent this delivery before, and its Message was posted then. */
+  | { status: "duplicate" }
   | { status: "not_found" }
   | Archived;
 
@@ -295,11 +299,15 @@ export function postWebhookMessage(
       messageId: input.messageId,
       body: input.body,
       attachmentIds: [],
-      clientMessageId: input.messageId,
+      clientMessageId: input.deliveryId ?? input.messageId,
       fromWebhook: true,
     },
     nowMs,
   );
+  if (inserted.status === "replayed" || inserted.status === "conflict") {
+    // A conflict is the same delivery too: its Message was deleted since, or Confab now words it differently.
+    return { status: "duplicate" };
+  }
   if (inserted.status !== "created") {
     throw new Error(`A webhook's Message was unexpectedly ${inserted.status}.`);
   }

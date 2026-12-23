@@ -1,6 +1,5 @@
 /** Incoming webhooks: secret addresses that let something outside Confab post into one Channel. */
 import type { MessageAuthor } from "./api";
-import { MESSAGE_BODY_MAX_LENGTH } from "./validation";
 
 export const WEBHOOK_NAME_MAX_LENGTH = 80;
 export const MAX_WEBHOOKS_PER_CHANNEL = 10;
@@ -41,12 +40,12 @@ export interface DeleteWebhookResponse {
   webhookId: string;
 }
 
-export type WebhookInputResult<T> =
-  | { ok: true; value: T }
+export type WebhookInputResult =
+  | { ok: true; value: string }
   | { ok: false; fields: Record<string, string> };
 
 /** Validates `{ name }` for a new webhook. */
-export function validateWebhookInput(raw: Record<string, unknown>): WebhookInputResult<string> {
+export function validateWebhookInput(raw: Record<string, unknown>): WebhookInputResult {
   const fields: Record<string, string> = {};
   for (const key of Object.keys(raw)) {
     if (key !== "name") {
@@ -63,22 +62,4 @@ export function validateWebhookInput(raw: Record<string, unknown>): WebhookInput
     fields.name = "The name must not contain control characters.";
   }
   return Object.keys(fields).length > 0 ? { ok: false, fields } : { ok: true, value: name };
-}
-
-/**
- * The Message text in what a tool sent: its `text`. Other fields are ignored, because tools send
- * many. Text that is too long is cut, since a tool can't be asked to shorten it.
- */
-export function readWebhookText(raw: Record<string, unknown>): WebhookInputResult<string> {
-  if (typeof raw.text !== "string" || raw.text.trim().length === 0) {
-    return { ok: false, fields: { text: "Send the message as text." } };
-  }
-  const characters = Array.from(raw.text);
-  return {
-    ok: true,
-    value:
-      characters.length > MESSAGE_BODY_MAX_LENGTH
-        ? `${characters.slice(0, MESSAGE_BODY_MAX_LENGTH - 1).join("")}…`
-        : raw.text,
-  };
 }

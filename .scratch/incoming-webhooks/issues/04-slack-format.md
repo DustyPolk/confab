@@ -4,6 +4,6 @@
 
 **Blocked by:** 01
 
-**Status:** ready
+**Status:** done
 
-- [ ] `attachments` and `blocks` show as text, with title links and fields. Colors, buttons, and images are left out.
+- [x] `attachments` and `blocks` show as text, with title links and fields. Colors, buttons, and images are left out.

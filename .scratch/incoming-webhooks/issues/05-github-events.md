@@ -4,7 +4,7 @@
 
 **Blocked by:** 01
 
-**Status:** ready
+**Status:** done
 
-- [ ] Pushes, pull requests, reviews, issues, comments, releases, and failed Actions runs show as one short Message each.
-- [ ] Other events are accepted and ignored. The same delivery sent twice shows once.
+- [x] Pushes, pull requests, reviews, issues, comments, releases, and failed Actions runs show as one short Message each.
+- [x] Other events are accepted and ignored. The same delivery sent twice shows once.
