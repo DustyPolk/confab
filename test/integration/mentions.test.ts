@@ -7,6 +7,7 @@ import {
   createChannel,
   deleteMessage,
   editMessage,
+  fetchMentions,
   fetchThread,
   joinViaInvite,
   postMessage,
@@ -40,6 +41,7 @@ const MESSAGE_KEYS = [
   "attachments",
   "author",
   "body",
+  "channelMention",
   "clientMessageId",
   "conversationId",
   "createdAt",
@@ -194,36 +196,17 @@ function expectNoEmail(bodyText: string, emails: readonly string[]): void {
 }
 
 describe("direct mention resolution", () => {
-  it("resolves active Channel members only, applies token boundaries, and keeps reserved words plain", async () => {
+  it("resolves active Channel members only, and applies token boundaries", async () => {
     await withApp(async (app) => {
       const admin = await setupAdmin(app);
       const bob = await inviteMember(app, admin.client, "bob");
       const carol = await inviteMember(app, admin.client, "carol");
       const dave = await inviteMember(app, admin.client, "dave");
-      // Active Members whose Handles match reserved channel-wide words.
-      const channelPerson = await inviteMember(app, admin.client, "reserved-channel", {
-        handle: "channel",
-        displayName: "Channel Person",
-        email: "reserved-channel@example.test",
-      });
-      const herePerson = await inviteMember(app, admin.client, "reserved-here", {
-        handle: "here",
-        displayName: "Here Person",
-        email: "reserved-here@example.test",
-      });
-      const everyonePerson = await inviteMember(app, admin.client, "reserved-everyone", {
-        handle: "everyone",
-        displayName: "Everyone Person",
-        email: "reserved-everyone@example.test",
-      });
       const emails = [
         ADMIN_INPUT.email,
         bob.email,
         carol.email,
         dave.email,
-        channelPerson.email,
-        herePerson.email,
-        everyonePerson.email,
       ];
 
       const room = await createChannel(admin.client, {
@@ -231,13 +214,10 @@ describe("direct mention resolution", () => {
         visibility: "public",
       });
       await addToChannel(admin.client, room.channel.id, bob.user.id);
-      // `here` is explicitly a member of this Channel too, plus #general
-      // auto-joins all active Members; reserved words still never resolve.
-      await addToChannel(admin.client, room.channel.id, herePerson.user.id);
 
       // Active Member (bob) resolves; duplicates collapse; case-insensitive
       // matching resolves to the canonical lowercase Handle; non-member carol,
-      // inactive dave, unknown Handles, emails, and reserved words stay plain.
+      // unknown Handles, and emails stay plain, and reserved words mention nobody by Handle.
       const sent = await sendMessage(admin.client, room.channel.id, {
         body: [
           "Hi @bob-mentions, @Bob-Mentions and @bob-mentions!",
@@ -249,6 +229,7 @@ describe("direct mention resolution", () => {
       expectMessageKeys(sent.message);
       expect(mentionHandles(sent.message)).toEqual(["bob-mentions"]);
       expect(sent.message.mentions).toEqual([bob.author]);
+      expect(sent.message.channelMention).toBe("channel");
       expect(sent.message.body).toContain("@Bob-Mentions");
       for (const mention of sent.message.mentions) {
         expectMentionShape(mention, sent.response.bodyText);
@@ -261,8 +242,7 @@ describe("direct mention resolution", () => {
       });
       expect(self.message.mentions).toEqual([publicMember(admin.session.user)]);
 
-      // `#general` auto-joins every active Member, so bob resolves there too,
-      // while reserved words never do even though those Members have access.
+      // `#general` auto-joins every active Member, so bob resolves there too.
       const general = await sendMessage(admin.client, admin.session.generalChannel.id, {
         body: "@channel @here @everyone and @bob-mentions",
       });
@@ -425,6 +405,42 @@ describe("direct mention resolution", () => {
       expect(editedAfterDeactivation.message.mentions).toEqual([publicMember(admin.session.user)]);
     });
   }, 30_000);
+});
+
+describe("mentioning a whole Channel", () => {
+  it("alerts who is online with @here and everyone with @channel, live and in the Mentions view", async () => {
+    await withApp(async (app) => {
+      const admin = await setupAdmin(app);
+      const bob = await inviteMember(app, admin.client, "bob");
+      const carol = await inviteMember(app, admin.client, "carol");
+      const general = admin.session.generalChannel.id;
+      const socket = await connectRealtime(app, bob.client);
+
+      const here = await sendMessage(admin.client, general, { body: "@here lunch?" });
+      expect(here.message).toMatchObject({ channelMention: "here", mentions: [] });
+      const readState = await waitForRealtimeEvent(socket, "read-state.updated");
+      expect(readState.payload.conversationReadState).toMatchObject({ unreadMentionCount: 1 });
+      const everyone = await sendMessage(admin.client, general, { body: "@channel dinner?" });
+
+      const seenBy = async (client: HttpClient) =>
+        (await fetchMentions(client)).mentions.map((item) => item.messageId);
+      expect(await seenBy(bob.client)).toEqual([everyone.message.id, here.message.id]);
+      expect(await seenBy(carol.client)).toEqual([everyone.message.id]);
+      expect(await seenBy(admin.client)).toEqual([]);
+      await socket.close();
+    });
+  });
+
+  it("refuses the words as Handles for new Members", async () => {
+    await withApp(async (app) => {
+      const admin = await setupAdmin(app);
+      for (const handle of ["channel", "here", "everyone"]) {
+        await expect(inviteMember(app, admin.client, `reserved-${handle}`, { handle })).rejects.toThrow(
+          /mentions a whole channel/,
+        );
+      }
+    });
+  });
 });
 
 describe("mention reconciliation on edit and deletion", () => {

@@ -220,6 +220,20 @@ export function ConversationTimeline({
     onAdvanced: engine.recordConversationReadSequence,
   });
 
+  const mentionsChannel = mentionScope?.kind === "channel";
+  const channelMembers = mentionScope?.kind === "channel" ? mentionScope.members : null;
+  const channelAudience = useMemo(
+    () =>
+      mentionsChannel
+        ? {
+            otherMemberIds:
+              channelMembers
+                ?.map((member) => member.id)
+                .filter((userId) => userId !== session.user.id) ?? null,
+          }
+        : null,
+    [mentionsChannel, channelMembers, session.user.id],
+  );
   const composer = useMessageComposer({
     resetKey,
     draftPlace: conversationId === null ? null : { conversationId, threadRootId: null },
@@ -227,6 +241,7 @@ export function ConversationTimeline({
     disabled: !timeline.loaded,
     mentionCandidates,
     mentionListboxId: "message-mention-listbox",
+    channelAudience,
     onUnauthorized: onSignedOut,
     onSend: engine.send,
   });

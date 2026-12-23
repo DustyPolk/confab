@@ -14,6 +14,7 @@ import {
   ATTACHMENT_ID_PATTERN,
   MAX_ATTACHMENTS_PER_MESSAGE,
 } from "./attachments";
+import { isReservedMentionHandle } from "./mentions";
 import { parseSecondStepCode, type SecondStepCode } from "./two-factor";
 
 export const WORKSPACE_NAME_MIN_LENGTH = 1;
@@ -167,6 +168,17 @@ export function validateHandle(raw: string): ValidationResult<string> {
   return { ok: true, value };
 }
 
+/**
+ * A Handle for a new User: also not a word that mentions a whole Channel.
+ * Someone who took one before keeps it.
+ */
+export function validateNewHandle(raw: string): ValidationResult<string> {
+  const handle = validateHandle(raw);
+  return handle.ok && isReservedMentionHandle(handle.value)
+    ? invalid(`@${handle.value} mentions a whole channel. Choose another handle.`)
+    : handle;
+}
+
 /** Password: 12-256 characters, no composition rules, never trimmed. */
 export function validatePassword(raw: string): ValidationResult<string> {
   if (raw.length === 0) {
@@ -228,7 +240,7 @@ export function validateSetupInput(
     fields.email = email.message;
   }
 
-  const handle = validateHandle(readStringField(record, "handle"));
+  const handle = validateNewHandle(readStringField(record, "handle"));
   if (!handle.ok) {
     fields.handle = handle.message;
   }
@@ -527,7 +539,7 @@ export function validateInviteAcceptInput(
     fields.token = "Invite token is required.";
   }
 
-  const handle = validateHandle(readStringField(record, "handle"));
+  const handle = validateNewHandle(readStringField(record, "handle"));
   if (!handle.ok) {
     fields.handle = handle.message;
   }

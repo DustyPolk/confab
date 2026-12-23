@@ -7,6 +7,7 @@
  * strict SPA Content-Security-Policy (`img-src 'self' blob: data:`) stays untouched.
  */
 import type { ConversationSummary, Message } from "../shared/api";
+import { isMentionedIn } from "../shared/mentions";
 import { buildMessageTargetPath, formatMessageAlert, messageAlertTag } from "../shared/message-alert";
 import { formatUnreadBadgeCount } from "../shared/read-state";
 import type { MessageCreatedPayload, RealtimeEvent } from "../shared/realtime";
@@ -238,8 +239,7 @@ export function createBrowserAlertController(
     }
 
     // level === "mentions"
-    const directlyMentioned = message.mentions.some((mention) => mention.id === currentUserId);
-    if (directlyMentioned) {
+    if (isMentionedIn(message, currentUserId)) {
       if (message.rootMessageId !== null) {
         knownParticipatedRoots.add(message.rootMessageId);
       }

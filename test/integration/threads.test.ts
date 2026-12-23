@@ -50,6 +50,7 @@ const MESSAGE_KEYS = [
   "attachments",
   "author",
   "body",
+  "channelMention",
   "clientMessageId",
   "conversationId",
   "createdAt",

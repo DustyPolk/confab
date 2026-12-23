@@ -62,6 +62,7 @@ const MESSAGE_KEYS = [
   "attachments",
   "author",
   "body",
+  "channelMention",
   "clientMessageId",
   "conversationId",
   "createdAt",
@@ -410,6 +411,15 @@ export function assertMessageSummary(response: ContractResponse, value: unknown)
     }
     mentionIds.add(mention.id);
     mentionHandles.add(mention.handle);
+  }
+  if (!["channel", "here", null].includes(record.channelMention as string | null)) {
+    fail(response, "Message carries an unknown Channel-wide Mention");
+  }
+  if (
+    record.channelMention !== null &&
+    (record.rootMessageId !== null || record.deletedAt !== null)
+  ) {
+    fail(response, "Only a live root Message carries a Channel-wide Mention");
   }
   if (
     record.deletedAt !== null &&

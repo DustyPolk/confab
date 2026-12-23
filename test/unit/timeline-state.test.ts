@@ -74,6 +74,7 @@ function message(
     body: `Message ${sequence}`,
     attachments: [],
     mentions: [],
+    channelMention: null,
     clientMessageId: `client-${id}`,
     rootMessageId: null,
     thread: EMPTY_THREAD,
@@ -527,6 +528,7 @@ describe("Mention reconciliation", () => {
       body: "No mentions",
       editedAt: "2026-12-16T12:03:00.000Z",
       mentions: [],
+      channelMention: null,
     });
     const added = message("msg_1", 1, {
       body: "Hi @me and @other",
@@ -574,6 +576,7 @@ describe("Mention reconciliation", () => {
       body: "",
       deletedAt: "2026-12-16T12:05:00.000Z",
       mentions: [],
+      channelMention: null,
     });
     expect(reconcileMessage([sentEntry(live)], tombstone, CURRENT_USER_ID)).toEqual([
       sentEntry(tombstone),

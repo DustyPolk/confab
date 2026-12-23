@@ -29,7 +29,7 @@ import {
   checkConversationAccess,
   checkConversationPostAccess,
 } from "./conversation-access";
-import { toMessages, type MessageRow } from "./messages";
+import { MESSAGE_COLUMNS, toMessages, type MessageRow } from "./messages";
 import { consumeRateLimit, pinToggleRateLimitBucket } from "./rate-limit";
 import type { DomainSqlStorage } from "./sql-storage";
 
@@ -42,21 +42,7 @@ type PinRow = MessageRow & {
   root_sequence: number | null;
 };
 
-const PIN_JOIN_SELECT = `SELECT
-    m.id,
-    m.conversation_id,
-    m.author_id,
-    m.sequence,
-    m.body,
-    m.client_message_id,
-    m.root_message_id,
-    m.created_at,
-    m.edited_at,
-    m.deleted_at,
-    m.reactions_version,
-    u.handle AS author_handle,
-    u.display_name AS author_display_name,
-    u.avatar_id AS author_avatar_id,
+const PIN_JOIN_SELECT = `SELECT ${MESSAGE_COLUMNS},
     cp.pinned_at,
     pb.id AS pinned_by_id,
     pb.handle AS pinned_by_handle,

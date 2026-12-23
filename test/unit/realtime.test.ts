@@ -67,6 +67,7 @@ function sampleMessage(overrides: Partial<Message> = {}): Message {
     body: "Hello world",
     attachments: [],
     mentions: [],
+    channelMention: null,
     clientMessageId: "client-key-1",
     rootMessageId: null,
     thread: EMPTY_THREAD,
@@ -578,6 +579,7 @@ describe("parseRealtimeEvent", () => {
     const cleared = sampleMessage({
       body: "No mentions",
       mentions: [],
+      channelMention: null,
       editedAt: "2026-12-16T12:04:00.000Z",
     });
     expect(parseRealtimeEvent(buildMessageUpdatedEvent(cleared))).toEqual(
@@ -632,6 +634,25 @@ describe("parseRealtimeEvent", () => {
           },
         },
       }),
+    ).toBeNull();
+  });
+
+  it("carries a Channel-wide Mention only on a live root Message", () => {
+    const root = sampleMessage({ body: "@here lunch", channelMention: "here" });
+    const created = buildMessageCreatedEvent(root);
+    expect(parseRealtimeEvent(JSON.parse(JSON.stringify(created)))).toEqual(created);
+    for (const channelMention of [undefined, "everyone", true, ["here"]]) {
+      expect(
+        parseRealtimeEvent({ ...created, payload: { ...created.payload, message: { ...root, channelMention } } }),
+      ).toBeNull();
+    }
+    expect(
+      parseRealtimeEvent(
+        buildMessageCreatedEvent(sampleReply({ channelMention: "channel" }), sampleRootThread()),
+      ),
+    ).toBeNull();
+    expect(
+      parseRealtimeEvent(buildMessageDeletedEvent(tombstoneMessage({ channelMention: "channel" }))),
     ).toBeNull();
   });
 

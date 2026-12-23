@@ -649,6 +649,7 @@ export function SearchPage({
                             body={item.message.body}
                             terms={submittedTerms}
                             mentions={item.message.mentions}
+                            channelMention={item.message.channelMention}
                             currentUserId={session.user.id}
                             renderText={renderMatchedText}
                           />

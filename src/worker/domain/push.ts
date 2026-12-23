@@ -20,6 +20,7 @@ import type { PushPayload, PushSubscriptionInput } from "../../shared/push";
 import type { VapidKeys } from "../push/crypto";
 import type { PushTarget } from "../push/send";
 import { readConversationMembers } from "./conversation-access";
+import { readMentionedUserIds } from "./mentions";
 import { findMessageById } from "./messages";
 import { readConversationReadStates, readThreadReadStates } from "./read-state";
 import { queryInBatches } from "./sql-batch";
@@ -141,7 +142,7 @@ function readAlertConversation(
  * Resolves which devices a new Message should reach, or null for none. The
  * rules match the page's own alerts (`src/web/browser-alerts.ts`): never the
  * author, nothing from a muted Conversation, everything at `all`, and at
- * `mentions` only a direct Mention or a Reply in a Thread the Member takes
+ * `mentions` only a Mention (by Handle or of the whole Channel) or a Reply in a Thread the Member takes
  * part in. A Member who has already read the Message is left alone.
  *
  * It runs some seconds after the send and reads current state, so a Message
@@ -203,7 +204,7 @@ export function planMessagePush(
   )) {
     levels.set(row.user_id, row.level);
   }
-  const mentioned = new Set(message.mentions.map((mention) => mention.id));
+  const mentioned = readMentionedUserIds(sql, messageId);
   const readStates = readConversationReadStates(sql, conversationId, userIds);
   const threadStates =
     rootMessageId === null

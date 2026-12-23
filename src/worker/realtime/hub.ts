@@ -66,6 +66,7 @@ import { checkConversationAccess } from "../domain/conversation-access";
 import { buildConversationSummaryForUser } from "../domain/conversations";
 import { readMessageViews } from "../domain/messages";
 import { readConversationReadStates, readThreadReadStates } from "../domain/read-state";
+import type { DomainSqlStorage } from "../domain/sql-storage";
 import type { Env } from "../env";
 import { errorResponse, rateLimitedResponse, unauthenticatedResponse } from "../http";
 import { hashSessionToken } from "../security/tokens";
@@ -241,6 +242,16 @@ function listSockets(
     });
   }
   return entries;
+}
+
+/** The Users who have Confab open right now. The caller holds the transaction. */
+export function readOnlineUserIds(
+  state: DurableObjectState,
+  sql: DomainSqlStorage,
+  nowMs: number,
+): ReadonlySet<string> {
+  return partitionAuthorizedSockets(sql, listSockets(state, state.getWebSockets()), nowMs)
+    .onlineUserIds;
 }
 
 /**

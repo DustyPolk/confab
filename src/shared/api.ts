@@ -296,11 +296,17 @@ export interface UploadAttachmentResponse {
 /**
  * Email-free reference to one Member addressed by a direct `@handle` Mention
  * in a Message. Mentions resolve only to active Members with access to the
- * Message's Conversation at write time; unknown, inactive, non-member, and
- * reserved channel-wide handle text stays plain text and creates no Mention.
+ * Message's Conversation at write time; unknown, inactive, and non-member
+ * handle text stays plain text and creates no Mention.
  * `mentions` is ordered by Handle ascending and never contains email addresses.
  */
 export type MessageMention = MessageAuthor;
+
+/**
+ * A Mention of many Members at once: every member of the Channel (`@channel` or
+ * `@everyone`), or those who had Confab open when it was sent (`@here`).
+ */
+export type ChannelMention = "channel" | "here";
 
 /**
  * Canonical Message DTO, used for root Messages and Replies. Root Messages
@@ -353,6 +359,12 @@ export interface Message {
   attachments: Attachment[];
   /** Structured direct Mentions resolved from the body; `[]` on a Tombstone. */
   mentions: MessageMention[];
+  /**
+   * The Channel-wide Mention this Message alerted people with, or null. Always
+   * null on a Tombstone, on a Reply, in a DM, and when it alerted nobody. It
+   * does not say who was alerted.
+   */
+  channelMention: ChannelMention | null;
   clientMessageId: string;
   rootMessageId: string | null;
   /** Derived Thread metadata for root Messages; null for Replies. */

@@ -4,6 +4,7 @@ import { useContextMenuTargets } from "./context-menu/use-context-menu-targets";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { AuthSessionResponse, MentionItem } from "../shared/api";
+import { isMentionedIn } from "../shared/mentions";
 import { ApiRequestError, fetchMentions } from "./api";
 import { MarkdownBody } from "./MarkdownBody";
 import { formatMessageTimestamp } from "./MessageItem";
@@ -238,7 +239,7 @@ export function MentionsPage({
   useEffect(() => {
     return subscribe((event) => {
       if (event.type === "message.created") {
-        if (event.payload.message.mentions.some((mention) => mention.id === userId)) {
+        if (isMentionedIn(event.payload.message, userId)) {
           scheduleReload();
         }
         return;
@@ -250,7 +251,7 @@ export function MentionsPage({
           return;
         }
         const relevant =
-          message.mentions.some((mention) => mention.id === userId) ||
+          isMentionedIn(message, userId) ||
           current.some(
             (item) =>
               item.messageId === message.id ||
@@ -343,7 +344,7 @@ export function MentionsPage({
       <header className="conversation-header conversation-header--stacked mentions-header">
         <h2>Mentions</h2>
         <p className="conversation-subtitle">
-          Direct @mentions across your Channels and direct messages, newest first.
+          @mentions across your Channels and direct messages, newest first.
         </p>
       </header>
 
@@ -394,8 +395,8 @@ export function MentionsPage({
             <div className="conversation-empty mentions-empty">
               <p className="empty-title">No mentions yet</p>
               <p className="muted">
-                When someone mentions you with @handle in a Channel or direct message, it will
-                appear here.
+                When someone mentions you with @handle, or a whole Channel with @channel or @here, it
+                will appear here.
               </p>
             </div>
           ) : (
@@ -471,6 +472,7 @@ export function MentionsPage({
                       <MarkdownBody
                         body={item.message.body}
                         mentions={item.message.mentions}
+                        channelMention={item.message.channelMention}
                         currentUserId={userId}
                       />
                     </div>

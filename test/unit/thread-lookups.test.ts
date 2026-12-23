@@ -191,8 +191,11 @@ describe("indexed Thread lookups match the OR definitions", () => {
       // Mention positions, so load the Workspace there and migrate it.
       const db = openAt(MENTION_POSITIONS_VERSION - 1);
       load(db, workspace.steps);
-      for (const statement of MIGRATIONS.find((migration) => migration.version === MENTION_POSITIONS_VERSION)!.statements) {
-        db.exec(statement);
+      // The lookups also read the columns of `channel_mentions`.
+      for (const migration of MIGRATIONS.filter(
+        ({ version, name }) => version === MENTION_POSITIONS_VERSION || name === "channel_mentions",
+      )) {
+        for (const statement of migration.statements) db.exec(statement);
       }
       const sql = sqlFor(db);
       const participants = db

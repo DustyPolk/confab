@@ -113,7 +113,18 @@ describe("push notifications", () => {
     expect(carol.device.received).toHaveLength(2);
     expect(dan.device.received).toHaveLength(0);
     expect(erin.device.received).toHaveLength(0);
-  }, 40_000);
+
+    // @here skips Erin, who has no open page; @channel reaches her phone. Dan stays muted.
+    await sendMessage(admin, room.channel.id, { body: "@here quick one" });
+    await sendMessage(admin, room.channel.id, { body: "@channel all of you" });
+    await received(erin.device, 1);
+    await received(carol.device, 3);
+    await quiet();
+    expect(erin.device.received).toHaveLength(1);
+    expect(erin.device.received[0]).toMatchObject({ title: "#push-room", body: "Ada Admin: @channel all of you" });
+    expect(carol.device.received).toHaveLength(3);
+    expect(dan.device.received).toHaveLength(0);
+  }, 60_000);
 
   it("stops when the session ends and survives a password change", async () => {
     const [fay, gus] = [await member("fay"), await member("gus")];

@@ -25,6 +25,7 @@ const plan: Message = {
   body: "the plan",
   attachments: [],
   mentions: [],
+  channelMention: null,
   clientMessageId: "client_1",
   rootMessageId: null,
   thread: { replyCount: 0, lastReplyAt: null, lastReplyAuthor: null, version: 0 },

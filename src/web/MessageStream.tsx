@@ -12,7 +12,13 @@ import {
   type RefObject,
 } from "react";
 
-import type { AuthSessionResponse, MemberDirectoryEntry, MessageAuthor } from "../shared/api";
+import type {
+  AuthSessionResponse,
+  ChannelMention,
+  MemberDirectoryEntry,
+  MessageAuthor,
+} from "../shared/api";
+import { extractMentions, requestedChannelMention } from "../shared/mentions";
 import { validateMessageComposition } from "../shared/validation";
 import { useConnection } from "./connection";
 import { AttachmentDraftList, AttachmentPickerButton } from "./AttachmentComposer";
@@ -54,6 +60,8 @@ import {
   StrikethroughIcon,
   TitleIcon,
 } from "./Icons";
+import { asksBeforeAlerting, type ChannelAudience } from "./channel-alert";
+import { ChannelMentionDialog } from "./ChannelMentionDialog";
 import { MentionSuggestions, useMentionAutocomplete } from "./MentionAutocomplete";
 import type { OpenedConversation } from "./opened-conversations";
 import { useOpenedConversations } from "./opened-conversations-context";
@@ -198,6 +206,8 @@ export interface UseMessageComposerOptions {
   disabled: boolean;
   mentionCandidates: readonly MemberDirectoryEntry[];
   mentionListboxId: string;
+  /** The Channel that `@channel` and `@here` alert; null where they do nothing. */
+  channelAudience?: ChannelAudience | null;
   onUnauthorized: () => void;
   onSend: (input: SendMessageCommand) => Promise<void>;
 }
@@ -214,6 +224,10 @@ export interface MessageStreamComposerController {
   attachmentDrafts: AttachmentDraftController;
   mention: ReturnType<typeof useMentionAutocomplete>;
   submit: () => void;
+  /** The Channel-wide Mention that waits for a yes before the Message is sent. */
+  channelAlert: { mention: ChannelMention; audience: ChannelAudience } | null;
+  confirmChannelAlert: () => void;
+  cancelChannelAlert: () => void;
   applyFormat: (action: MarkdownFormatAction) => void;
   insertMention: () => void;
   handleChange: (event: ChangeEvent<HTMLTextAreaElement>) => void;
@@ -233,6 +247,7 @@ export function useMessageComposer({
   disabled,
   mentionCandidates,
   mentionListboxId,
+  channelAudience = null,
   onUnauthorized,
   onSend,
 }: UseMessageComposerOptions): MessageStreamComposerController {
@@ -251,6 +266,7 @@ export function useMessageComposer({
     [drafts],
   );
   const [bodyError, setBodyError] = useState<string | null>(null);
+  const [askedMention, setAskedMention] = useState<ChannelMention | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   const attachmentDrafts = useAttachmentDrafts({
@@ -261,9 +277,12 @@ export function useMessageComposer({
   useEffect(() => {
     showDraft(savedDraft());
     setBodyError(null);
+    setAskedMention(null);
     // Leaving the composer is a pause in typing too.
     return () => drafts.save();
   }, [drafts, resetKey]);
+  // The question is about the text it was asked for. Other text needs its own.
+  useEffect(() => setAskedMention(null), [draft]);
   // The Draft was sent, or changed, in another tab.
   useEffect(
     () =>
@@ -285,7 +304,8 @@ export function useMessageComposer({
   const { serverReached } = useConnection();
   const sendDisabled = composerDisabled || !serverReached || attachmentDrafts.uploading || attachmentDrafts.hasFailed;
 
-  const handleSend = useCallback(async (): Promise<void> => {
+  const handleSend = useCallback(async (confirmed = false): Promise<void> => {
+    setAskedMention(null);
     if (sendDisabled) {
       return;
     }
@@ -299,15 +319,23 @@ export function useMessageComposer({
       return;
     }
     setBodyError(null);
+    if (!confirmed && channelAudience !== null && asksBeforeAlerting(channelAudience)) {
+      const channelMention = requestedChannelMention(extractMentions(validation.value));
+      if (channelMention !== null) {
+        setAskedMention(channelMention);
+        return;
+      }
+    }
     setDraft("");
     attachmentDrafts.clear();
     await onSend({ body: validation.value, attachments: uploadedAttachments });
-  }, [sendDisabled, attachmentDrafts, draft, setDraft, onSend]);
+  }, [sendDisabled, attachmentDrafts, draft, setDraft, onSend, channelAudience]);
 
   const mention = useMentionAutocomplete({
     listboxId: mentionListboxId,
     value: draft,
     candidates: mentionCandidates,
+    channelMentions: channelAudience !== null,
     disabled: composerDisabled,
     textareaRef,
     onChange: (next) => {
@@ -443,6 +471,11 @@ export function useMessageComposer({
     void handleSend();
   }, [handleSend]);
 
+  const confirmChannelAlert = useCallback((): void => {
+    void handleSend(true);
+  }, [handleSend]);
+  const cancelChannelAlert = useCallback((): void => setAskedMention(null), []);
+
   return {
     draft,
     keepsDraft: draftPlace !== null,
@@ -454,6 +487,12 @@ export function useMessageComposer({
     attachmentDrafts,
     mention,
     submit,
+    channelAlert:
+      askedMention === null || channelAudience === null
+        ? null
+        : { mention: askedMention, audience: channelAudience },
+    confirmChannelAlert,
+    cancelChannelAlert,
     applyFormat,
     insertMention,
     handleChange,
@@ -594,6 +633,9 @@ export function MessageStreamComposer({
     attachmentDrafts,
     mention,
     submit,
+    channelAlert,
+    confirmChannelAlert,
+    cancelChannelAlert,
     applyFormat,
     insertMention,
     handleChange,
@@ -688,6 +730,13 @@ export function MessageStreamComposer({
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
     >
+      {channelAlert !== null ? (
+        <ChannelMentionDialog
+          {...channelAlert}
+          onConfirm={confirmChannelAlert}
+          onCancel={cancelChannelAlert}
+        />
+      ) : null}
       <form
         className={className}
         noValidate

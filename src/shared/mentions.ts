@@ -4,9 +4,10 @@
  *
  * A Mention is a structured link between a Message and one active Member who
  * was addressed by a direct `@handle` token and has access to the Message's
- * Conversation. Only direct handles resolve:
- * - reserved channel-wide words (`@channel`, `@here`, `@everyone`) never become
- *   Mentions, even if a User happens to own that Handle;
+ * Conversation. A Channel-wide Mention is one word that alerts many Members at
+ * once.
+ * - reserved words (`@channel`, `@here`, `@everyone`) are Channel-wide
+ *   Mentions, and never mean a User who happens to own that Handle;
  * - unknown, inactive, and non-member Handles remain plain text;
  * - mention-like text inside inline code, fenced code, links, raw HTML tags,
  *   and backslash-escaped `@` is not a candidate (the Markdown parser decides
@@ -19,17 +20,38 @@
  * surrounding text. They mirror the parser boundaries so suggestions appear
  * exactly where a Mention can resolve.
  */
-import type { MemberDirectoryEntry } from "./api";
+import type { ChannelMention, MemberDirectoryEntry, Message } from "./api";
 import { parseMarkdown, type BlockNode, type InlineNode } from "./markdown";
 
-/** Channel-wide mention words that are never structured Mentions in v1. */
+/** Words for Channel-wide Mentions. No new User can take one as a Handle. */
 export const RESERVED_MENTION_HANDLES = ["channel", "here", "everyone"] as const;
 
 const RESERVED_HANDLES: ReadonlySet<string> = new Set(RESERVED_MENTION_HANDLES);
 
-/** Whether a Handle is one of the reserved channel-wide mention words. */
+/** Whether a Handle is one of the reserved words for Channel-wide Mentions. */
 export function isReservedMentionHandle(handle: string): boolean {
   return RESERVED_HANDLES.has(handle.toLowerCase());
+}
+
+/**
+ * The Channel-wide Mention that a word stands for, or null for any other word:
+ * `@everyone` is the same as `@channel`.
+ */
+function channelMentionOf(handle: string): ChannelMention | null {
+  const word = handle.toLowerCase();
+  if (word === "here") {
+    return "here";
+  }
+  return isReservedMentionHandle(word) ? "channel" : null;
+}
+
+/**
+ * Whether `@handle` in a Message shows as the Channel-wide Mention that the
+ * Message was sent with. `@channel` reached everyone that `@here` would have.
+ */
+export function isPartOfChannelMention(sent: ChannelMention | null, handle: string): boolean {
+  const word = channelMentionOf(handle);
+  return word !== null && sent !== null && (word === sent || sent === "channel");
 }
 
 function visitInline(
@@ -70,23 +92,59 @@ function visitBlocks(
   }
 }
 
+export interface MentionTokens {
+  /** Unique direct-mention Handles, lowercased, in first-occurrence order. Never a reserved word. */
+  handles: string[];
+  /** The Channel-wide Mentions that the body asks for. */
+  channelMentions: ReadonlySet<ChannelMention>;
+}
+
 /**
- * Extracts the unique direct-mention Handles in a Message body, lowercased and
- * in first-occurrence order. Reserved words are excluded; whether a candidate
- * resolves to an active Member with Conversation access is decided by the
- * Worker inside the Message transaction.
+ * Finds the Mentions that a Message body asks for. Whether a Handle resolves to
+ * an active Member with Conversation access, and whom a Channel-wide Mention
+ * alerts, is decided by the Worker inside the Message transaction.
  */
-export function extractMentionHandles(body: string): string[] {
-  const handles: string[] = [];
-  const seen = new Set<string>();
+export function extractMentions(body: string): MentionTokens {
+  const handles = new Set<string>();
+  const channelMentions = new Set<ChannelMention>();
   visitBlocks(parseMarkdown(body), (handle) => {
-    if (isReservedMentionHandle(handle) || seen.has(handle)) {
-      return;
+    const channelMention = channelMentionOf(handle);
+    if (channelMention === null) {
+      handles.add(handle);
+    } else {
+      channelMentions.add(channelMention);
     }
-    seen.add(handle);
-    handles.push(handle);
   });
-  return handles;
+  return { handles: [...handles], channelMentions };
+}
+
+/** The Handles that `extractMentions` finds. */
+export function extractMentionHandles(body: string): string[] {
+  return extractMentions(body).handles;
+}
+
+/** The Channel-wide Mention that sending `body` asks for: `channel` includes `here`. */
+export function requestedChannelMention({
+  channelMentions,
+}: Pick<MentionTokens, "channelMentions">): ChannelMention | null {
+  if (channelMentions.has("channel")) {
+    return "channel";
+  }
+  return channelMentions.has("here") ? "here" : null;
+}
+
+/**
+ * Whether a new Message alerts `userId` as a Mention, directly or as part of
+ * the Channel. A tab that receives a new Message is open, so `@here` includes it.
+ */
+export function isMentionedIn(
+  message: Pick<Message, "author" | "mentions" | "channelMention">,
+  userId: string,
+): boolean {
+  return (
+    message.mentions.some((mention) => mention.id === userId) ||
+    (message.channelMention !== null && message.author.id !== userId)
+  );
 }
 
 /** One `@query` token being typed at the caret in a composer. */
@@ -133,8 +191,8 @@ function compareHandles(left: MemberDirectoryEntry, right: MemberDirectoryEntry)
 }
 
 /**
- * Filters eligible Conversation Members for the typed query. Reserved
- * channel-wide words are always excluded; an empty query lists every eligible
+ * Filters eligible Conversation Members for the typed query. A Member whose
+ * Handle is a reserved word is always excluded; an empty query lists every eligible
  * Member ordered by Handle. Otherwise matches are ordered: Handle prefix,
  * display-name prefix, Handle substring, display-name substring, then Handle.
  */
@@ -167,6 +225,15 @@ export function filterMentionCandidates(
   }
   ranked.sort((left, right) => left.rank - right.rank || compareHandles(left.member, right.member));
   return ranked.map((entry) => entry.member);
+}
+
+/** The words for Channel-wide Mentions that start with the typed query, `channel` first. */
+export function filterChannelMentionWords(query: string): string[] {
+  const normalized = query.toLowerCase();
+  return RESERVED_MENTION_HANDLES.filter((word) =>
+    // `everyone` means the same as `channel`, so it shows only to someone typing it.
+    word === "everyone" ? normalized !== "" && word.startsWith(normalized) : word.startsWith(normalized),
+  );
 }
 
 export interface MentionInsertion {

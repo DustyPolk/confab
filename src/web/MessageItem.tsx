@@ -696,6 +696,7 @@ export const MessageItem = memo(function MessageItem({
             <MarkdownBody
               body={view.body}
               mentions={mentions}
+              channelMention={sentMessage?.channelMention ?? null}
               currentUserId={currentUserId}
             />
             {isCompactRow && view.editedAt !== null ? (

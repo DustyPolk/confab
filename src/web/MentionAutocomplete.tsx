@@ -11,9 +11,11 @@ import {
 } from "react";
 
 import type { AuthSessionResponse, MemberDirectoryEntry } from "../shared/api";
+import { UsersIcon } from "./Icons";
 import { UserAvatar } from "./UserAvatar";
 import {
   applyMentionSelection,
+  filterChannelMentionWords,
   filterMentionCandidates,
   findMentionQuery,
   type MentionQuery,
@@ -52,8 +54,7 @@ function selfEntry(session: AuthSessionResponse): MemberDirectoryEntry {
  * participants for DMs, and recipient plus self for a new DM. Non-members,
  * Members deactivated when the list was loaded, and inactive neighbors are never candidates. A failed
  * directory request leaves autocomplete empty instead of interrupting the
- * composer; a 401 still signs the tab out. Reserved channel-wide words are
- * filtered out by `filterMentionCandidates`.
+ * composer; a 401 still signs the tab out.
  */
 export function useMentionCandidates(params: UseMentionCandidatesParams): MemberDirectoryEntry[] {
   const {
@@ -115,15 +116,22 @@ export interface UseMentionAutocompleteParams {
   value: string;
   /** Eligible Members for this Conversation. */
   candidates: readonly MemberDirectoryEntry[];
+  /** Whether a Message from this composer can mention a whole Channel. */
+  channelMentions: boolean;
   disabled?: boolean;
   textareaRef: RefObject<HTMLTextAreaElement | null>;
   /** Applies a plain-text replacement to the composer draft. */
   onChange: (value: string) => void;
 }
 
+/** One suggestion: a Member, or a word that mentions the whole Channel. */
+export type MentionOption =
+  | { readonly kind: "member"; readonly id: string; readonly handle: string; readonly member: MemberDirectoryEntry }
+  | { readonly kind: "channel"; readonly id: string; readonly handle: string };
+
 export interface MentionAutocompleteController {
   open: boolean;
-  options: MemberDirectoryEntry[];
+  options: MentionOption[];
   activeIndex: number;
   activeOptionId: string | undefined;
   listboxId: string;
@@ -131,7 +139,7 @@ export interface MentionAutocompleteController {
   handleKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => boolean;
   handleBlur: () => void;
   syncCaret: () => void;
-  choose: (member: MemberDirectoryEntry) => void;
+  choose: (option: MentionOption) => void;
   setActiveIndex: (index: number) => void;
 }
 
@@ -151,12 +159,14 @@ export function useMentionAutocomplete(
     listboxId,
     value,
     candidates,
+    channelMentions,
     disabled = false,
     textareaRef,
     onChange,
   } = params;
   const [trigger, setTrigger] = useState<MentionQuery | null>(null);
-  const [activeIndex, setActiveIndex] = useState(0);
+  /** The option picked with the arrow keys or the pointer, or null for the default one. */
+  const [pickedIndex, setPickedIndex] = useState<number | null>(null);
   const [pendingCaret, setPendingCaret] = useState<number | null>(null);
   /**
    * A token explicitly dismissed with Escape. Selection events can fire on
@@ -165,10 +175,24 @@ export function useMentionAutocomplete(
    */
   const dismissedRef = useRef<MentionQuery | null>(null);
 
-  const options = useMemo(
-    () => (trigger === null ? [] : filterMentionCandidates(candidates, trigger.query)),
-    [candidates, trigger],
-  );
+  const options = useMemo((): MentionOption[] => {
+    if (trigger === null) {
+      return [];
+    }
+    const words = channelMentions ? filterChannelMentionWords(trigger.query) : [];
+    return [
+      ...words.map((word): MentionOption => ({ kind: "channel", id: word, handle: word })),
+      ...filterMentionCandidates(candidates, trigger.query).map(
+        (member): MentionOption => ({ kind: "member", id: member.id, handle: member.handle, member }),
+      ),
+    ];
+  }, [candidates, channelMentions, trigger]);
+  // Alerting a whole Channel has to be meant: a person comes first unless the word is complete.
+  const defaultIndex = useMemo(() => {
+    const complete = options.findIndex(({ handle }) => handle === trigger?.query.toLowerCase());
+    return Math.max(0, complete >= 0 ? complete : options.findIndex(({ kind }) => kind === "member"));
+  }, [options, trigger]);
+  const activeIndex = pickedIndex ?? defaultIndex;
   const open = !disabled && trigger !== null && options.length > 0;
   const activeOptionIndex = open ? Math.min(activeIndex, options.length - 1) : -1;
   const activeOptionId =
@@ -184,7 +208,7 @@ export function useMentionAutocomplete(
     const token = value.slice(trigger.start, trigger.end);
     if (trigger.end > value.length || token !== `@${trigger.query}`) {
       setTrigger(null);
-      setActiveIndex(0);
+      setPickedIndex(null);
     }
   }, [value, trigger]);
 
@@ -240,7 +264,7 @@ export function useMentionAutocomplete(
       dismissedRef.current = null;
       onChange(next);
       setTrigger(findMentionQuery(next, caret));
-      setActiveIndex(0);
+      setPickedIndex(null);
     },
     [onChange],
   );
@@ -248,24 +272,24 @@ export function useMentionAutocomplete(
   const close = useCallback(() => {
     dismissedRef.current = trigger;
     setTrigger(null);
-    setActiveIndex(0);
+    setPickedIndex(null);
   }, [trigger]);
 
   const handleBlur = useCallback(() => {
     dismissedRef.current = null;
     setTrigger(null);
-    setActiveIndex(0);
+    setPickedIndex(null);
   }, []);
 
   const choose = useCallback(
-    (member: MemberDirectoryEntry) => {
+    (option: MentionOption) => {
       if (trigger === null) {
         return;
       }
-      const insertion = applyMentionSelection(value, trigger, member);
+      const insertion = applyMentionSelection(value, trigger, option);
       dismissedRef.current = null;
       setTrigger(null);
-      setActiveIndex(0);
+      setPickedIndex(null);
       setPendingCaret(insertion.caret);
       onChange(insertion.value);
     },
@@ -280,17 +304,12 @@ export function useMentionAutocomplete(
       switch (event.key) {
         case "ArrowDown": {
           event.preventDefault();
-          setActiveIndex(
-            (current) => (Math.min(current, options.length - 1) + 1) % options.length,
-          );
+          setPickedIndex((activeOptionIndex + 1) % options.length);
           return true;
         }
         case "ArrowUp": {
           event.preventDefault();
-          setActiveIndex(
-            (current) =>
-              (Math.min(current, options.length - 1) - 1 + options.length) % options.length,
-          );
+          setPickedIndex((activeOptionIndex - 1 + options.length) % options.length);
           return true;
         }
         case "Enter": {
@@ -298,17 +317,17 @@ export function useMentionAutocomplete(
             return false;
           }
           event.preventDefault();
-          const member = options[activeOptionIndex];
-          if (member !== undefined) {
-            choose(member);
+          const option = options[activeOptionIndex];
+          if (option !== undefined) {
+            choose(option);
           }
           return true;
         }
         case "Tab": {
           event.preventDefault();
-          const member = options[activeOptionIndex];
-          if (member !== undefined) {
-            choose(member);
+          const option = options[activeOptionIndex];
+          if (option !== undefined) {
+            choose(option);
           }
           return true;
         }
@@ -335,21 +354,21 @@ export function useMentionAutocomplete(
     handleBlur,
     syncCaret,
     choose,
-    setActiveIndex,
+    setActiveIndex: setPickedIndex,
   };
 }
 
 export interface MentionSuggestionsProps {
   listboxId: string;
-  options: readonly MemberDirectoryEntry[];
+  options: readonly MentionOption[];
   activeIndex: number;
   onActive: (index: number) => void;
-  onChoose: (member: MemberDirectoryEntry) => void;
+  onChoose: (option: MentionOption) => void;
 }
 
 /**
  * Accessible suggestion listbox for the composer. Rendered only while open;
- * options show Avatar, display name, and Handle, and keep focus in the textarea
+ * a Member's option shows Avatar, display name, and Handle, and options keep focus in the textarea
  * by preventing mousedown focus changes.
  */
 export function MentionSuggestions({
@@ -366,25 +385,41 @@ export function MentionSuggestions({
       role="listbox"
       aria-label="Mention suggestions"
     >
-      {options.map((member, index) => {
-        const optionId = `${listboxId}-option-${member.id}`;
+      {options.map((option, index) => {
+        const optionId = `${listboxId}-option-${option.id}`;
         const active = index === activeIndex;
         return (
           <li
-            key={member.id}
+            key={option.id}
             id={optionId}
             role="option"
             aria-selected={active}
             className={`mention-option${active ? " mention-option--active" : ""}`}
             onMouseDown={(event) => event.preventDefault()}
             onMouseEnter={() => onActive(index)}
-            onClick={() => onChoose(member)}
+            onClick={() => onChoose(option)}
           >
-            <UserAvatar avatar={member.avatar} className="mention-option-avatar" />
-            <span className="mention-option-copy">
-              <span className="mention-option-name">{member.displayName}</span>
-              <span className="mention-option-handle">@{member.handle}</span>
-            </span>
+            {option.kind === "member" ? (
+              <>
+                <UserAvatar avatar={option.member.avatar} className="mention-option-avatar" />
+                <span className="mention-option-copy">
+                  <span className="mention-option-name">{option.member.displayName}</span>
+                  <span className="mention-option-handle">@{option.handle}</span>
+                </span>
+              </>
+            ) : (
+              <>
+                <span className="mention-option-avatar mention-option-icon" aria-hidden="true">
+                  <UsersIcon size={16} />
+                </span>
+                <span className="mention-option-copy">
+                  <span className="mention-option-name">@{option.handle}</span>
+                  <span className="mention-option-handle">
+                    {option.handle === "here" ? "Alert everyone who is online" : "Alert everyone in this channel"}
+                  </span>
+                </span>
+              </>
+            )}
           </li>
         );
       })}

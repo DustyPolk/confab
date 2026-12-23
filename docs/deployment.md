@@ -597,7 +597,7 @@ triggers, so it adds no migration, env binding, or persistence; ticket 12 adds m
 10 (`conversation_read_positions` and `thread_participants`) for read state and Thread
 participation, ticket 16 adds migration 11 (`message_mentions`) for structured Mentions, and
 ticket 17 adds migration 12 (`message_mentions_user_created_idx` and the mention-created
-Thread-participant backfill), so the next migration number was 13 then (Migrations 13 to 32 are listed under [Schema migrations](#schema-migrations)). Replies claim 0–10 pending Attachments atomically with the Reply and
+Thread-participant backfill), so the next migration number was 13 then (Migrations 13 to 33 are listed under [Schema migrations](#schema-migrations)). Replies claim 0–10 pending Attachments atomically with the Reply and
 may be Attachment-only, with the same ownership, limit, idempotency, and Tombstone rules as root
 Messages, and each Reply resolves and carries its own structured `mentions` with the same
 active-Member/Conversation-access rules as roots (see
@@ -925,8 +925,9 @@ mention-based Thread participation are delivered by ticket 17 on top of these re
 - **Mention rules and resolution:** only direct `@handle` tokens resolve, and only to active
   Members with current Conversation access — Channel members for Channels and the two active
   participants for DMs (self-mentions resolve for active authors with access). Unknown Handles,
-  deactivated Members, non-members, non-participants, and reserved `@channel`/`@here`/`@everyone`
-  tokens never become Mentions and stay plain text, even if a Member owns that Handle. Handles
+  deactivated Members, non-members, and non-participants never become Mentions and stay plain text.
+  `@channel`/`@everyone` and `@here` alert a whole Channel since Migration 33, only in new root Messages of a
+  Channel, and never mean a Member who owns that Handle. Handles
   match case-insensitively and normalize to the canonical lowercase Handle; duplicates collapse to
   one record per Message/Member. Boundary and exclusion rules (email-like text, `@@handle`,
   overlong runs, inline code, fenced code, link labels/destinations, raw HTML tags, and
@@ -952,8 +953,8 @@ mention-based Thread participation are delivered by ticket 17 on top of these re
   and Tombstones render no body or chips. Channel/DM and Thread Reply composers offer accessible
   Handle autocomplete: typing `@` or `@prefix` opens a labelled `Mention suggestions` listbox of
   active Members with access to the Conversation (Channel members or DM participants, with
-  recipient and self for a new DM), sorted by Handle and excluding non-members, deactivated
-  Members, and reserved words. ArrowUp/ArrowDown move the active option, Enter or Tab selects it,
+  recipient and self for a new DM), sorted by Handle and excluding non-members and deactivated
+  Members, with `@channel` and `@here` on top in a Channel's main composer. ArrowUp/ArrowDown move the active option, Enter or Tab selects it,
   Escape closes the menu without changing the draft, and a click selects it; selection inserts
   `@handle ` as plain text while preserving surrounding text and caret position. Enter sends as
   before when no suggestions are open, and edit/delete/Tombstone/Attachment/Retry flows are
@@ -991,7 +992,7 @@ adds migration 8 for Attachments, ticket 14 adds migration 9 (`messages.reaction
 and `message_reactions`), ticket 15 adds migration 10 for read positions and Thread participation,
 and ticket 16 adds migration 11 (`message_mentions`), and ticket 17 adds migration 12
 (`message_mentions_user_created_idx` and mention-participant backfill); the next migration
-number was 13 then (see [Schema migrations](#schema-migrations) for 13 to 32).
+number was 13 then (see [Schema migrations](#schema-migrations) for 13 to 33).
 
 - **Creation and sending:** `POST /api/dm/:recipientUserId/messages` requires an active session, a
   same-origin `Origin`, and an active recipient. The body is `{ "body", "clientMessageId",
@@ -1836,7 +1837,7 @@ you need to distinguish container stdout from stderr.
   memberships, DM participants, and Thread authors) and migration 11 (`message_mentions`) run
   automatically on upgrade of an existing data directory and are idempotent, as does migration 12
   (`message_mentions_user_created_idx` plus mention-created Thread-participant backfill). Migrations
-  13 to 32 are listed under [Schema migrations](#schema-migrations).
+  13 to 33 are listed under [Schema migrations](#schema-migrations).
   Ticket 10's realtime sockets use
   the hibernatable WebSocket API owned by the existing Workspace DO and add no persistence,
   migration, or env binding. Ticket 11's Threads and Replies reuse migration 5's
@@ -3494,8 +3495,8 @@ it writes anything and points here.
   backfill for existing Channel memberships, DM participants, and Thread authors, and ticket 16
   adds migration 11 (`message_mentions`) for structured Message Mentions, and ticket 17 adds
   migration 12 (`message_mentions_user_created_idx` and the mention-created Thread-participant
-  backfill). V1 shipped migrations 1–12. Migrations 13 to 32 are in the table below, and the next
-  free migration number is **33**; later changes append migrations 33+. Confirm the new commit's
+  backfill). V1 shipped migrations 1–12. Migrations 13 to 33 are in the table below, and the next
+  free migration number is **34**; later changes append migrations 34+. Confirm the new commit's
   migration numbers and tests before deploying.
 
   | Migration | Name | What it does |
@@ -3520,6 +3521,7 @@ it writes anything and points here.
   | 30 | `session_devices_and_maximum_age` | Adds browser and system name columns to `sessions`, and ends each session 90 days after its sign-in. |
   | 31 | `session_device_copy_choice` | Adds a column to `sessions` that says whether the device may keep a copy of recent Messages; existing sessions may. |
   | 32 | `two_factor_sign_in` | Adds the empty tables for [two-factor sign-in](#two-factor-sign-in-in-production) and a column on `sessions` for which of its notices a device has dismissed. It is off for everyone. |
+  | 33 | `channel_mentions` | Adds columns to `message_mentions` and `messages` for `@channel` and `@here`. Existing Messages alert nobody anew. |
 
 - Migration 23 (`backup_contract_and_r2_delete_grace`) prepares online backups. It adds two views
   that a backup reads from a copy of the database, `backup_contract` (the contract version, `1`,
@@ -4022,16 +4024,16 @@ a syntactically valid `CONFAB_ACME_EMAIL`) and request `http://localhost/api/hea
 | A Reaction add or remove returns `409 message_deleted` | The Message was deleted (it is a Tombstone). Tombstones are inert: Reactions are cleared on deletion and rejected afterwards; the UI re-fetches so the Tombstone replaces the Message and controls disappear. |
 | A Reaction is rejected with `422 validation_failed` | The value is not one valid Unicode emoji sequence (for example text, a shortcode, multiple adjacent emoji, surrounding whitespace, an invisible/control character, or an overlong chain). Choose a single Unicode emoji; any valid emoji is accepted, not only the built-in picker grid, and the picker's `Enter any emoji` field trims surrounding whitespace before validating. Custom emoji and images do not exist. |
 | A Member cannot remove someone else's Reaction, or an Admin cannot remove another Member's Reaction | Reactions are own-only by design: every Member toggles only their own `(Message, Member, emoji)` tuple, and Admins have no reaction-removal override in any Conversation. A Member can remove only the Reaction they added. |
-| A `@handle` in a Message stays plain text instead of becoming a chip | Mentions resolve only for active Members who currently have access to the Conversation: Channel members for Channels, the two active participants for DMs. Unknown, deactivated, non-member, non-participant, and reserved `@channel`/`@here`/`@everyone` tokens stay plain text; email-like text, tokens inside code spans/fences/links/HTML tags, overlong runs, and `\@handle` are also not Mentions. Add the Member to the Channel (or check they are active) and edit the Message if needed; the author must save an edit to reconcile. |
+| A `@handle` in a Message stays plain text instead of becoming a chip | Mentions resolve only for active Members who currently have access to the Conversation: Channel members for Channels, the two active participants for DMs. Unknown, deactivated, non-member, and non-participant tokens stay plain text; so do `@channel`/`@here`/`@everyone` in Threads and DMs, when added by an edit, and when nobody was there to alert; email-like text, tokens inside code spans/fences/links/HTML tags, overlong runs, and `\@handle` are also not Mentions. Add the Member to the Channel (or check they are active) and edit the Message if needed; the author must save an edit to reconcile. |
 | Raw HTML, scripts, iframes, or images appear as literal text in a Message | This is the intended safe behavior: Messages render a Markdown subset and never interpret raw HTML, embeds, images, or iframes. Bold, italic, strikethrough, inline/fenced code, blockquotes, and safe `http:`/`https:`/`mailto:` links render; unsafe schemes such as `javascript:` and `data:` show only their label text. |
 | A link in a Message is not clickable | Only `http:`, `https:`, and `mailto:` destinations render as links; scheme-less, relative, protocol-relative, and unsafe-scheme URLs stay plain text. Use a full safe URL in `[label](url)` syntax. |
-| Handle autocomplete does not list a Member | Suggestions include only active Members with access to the current Conversation (Channel members, DM participants, or recipient plus self for a new DM) and exclude reserved `@channel`/`@here`/`@everyone` words. Refresh or re-open the Channel after membership changes; the active-Member directory is loaded when the Conversation view opens. |
+| Handle autocomplete does not list a Member | Suggestions include only active Members with access to the current Conversation (Channel members, DM participants, or recipient plus self for a new DM) and exclude a Member whose Handle is `channel`, `here`, or `everyone`. Refresh or re-open the Channel after membership changes; the active-Member directory is loaded when the Conversation view opens. |
 | Editing a Message removed or added a mention chip incorrectly | Edits reconcile Mentions from the saved body against current Conversation access. If a Member was removed from the Channel or deactivated, their Handle becomes plain text after the next edit; re-add or reactivate them and edit again to restore the Mention. |
 
 ## Deferred to later tickets
 
 - Standalone Threads inbox/follow, mark-unread, per-Message read receipts, typing/presence,
-  group/`@channel`/`@here` mentions, and mention notifications outside the Mentions view/derived
+  group mentions, and mention notifications outside the Mentions view/derived
   indicators remain out of v1. Tickets 01–19 are complete (V1), including Channel Messages and the
   timeline/composer (tickets 08–16), Attachments on local R2 with streamed uploads/downloads,
   pending expiry/cleanup alarms, atomic claim, previews/download cards, and deletion cleanup,
