@@ -593,11 +593,17 @@ export function fetchLaterIds(signal?: AbortSignal): Promise<LaterIdsResponse> {
   return requestJson<LaterIdsResponse>("/api/later/ids", { method: "GET", signal });
 }
 
-/** PUT /api/later/:messageId. With `savedAt`, a removed entry goes back to its old place. */
-export function saveForLater(messageId: string, savedAt?: string): Promise<SaveForLaterResponse> {
+/**
+ * PUT /api/later/:messageId. With `savedAt`, a removed entry goes back to its old
+ * place. `remindAt` sets its Reminder, null removes it.
+ */
+export function saveForLater(
+  messageId: string,
+  change: { savedAt?: string; remindAt?: string | null } = {},
+): Promise<SaveForLaterResponse> {
   return requestJson<SaveForLaterResponse>(`/api/later/${encodeURIComponent(messageId)}`, {
     method: "PUT",
-    body: JSON.stringify(savedAt === undefined ? {} : { savedAt }),
+    body: JSON.stringify(change),
   });
 }
 

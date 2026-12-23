@@ -30,7 +30,8 @@ A one-minute walkthrough. Select the preview for the full-quality video, or reco
 - **Search and navigation:** full-text Message search with `in:`, `from:`, and `has:attachment`
   filters, plus jump-to-message from results, Pins, and Mentions.
 - **Later list:** "Save for later" in the menu of any Message or Reply puts it on a private list at `/later`,
-  until you mark it done. Nobody else can see that you saved it.
+  until you mark it done. Nobody else can see that you saved it. "Remind me" alerts you about it at a time
+  you choose, up to a year ahead.
 - **Pins and notifications:** up to 25 Pins per Conversation, per-Conversation notification
   preferences (`all`, `mentions`, `muted`), tab-title and favicon unread indicators, and optional
   desktop notifications and sound. Confab can be added to a phone's home screen, and with push

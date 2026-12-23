@@ -4,22 +4,22 @@
 
 **Blocked by:** 01
 
-**Status:** ready-for-agent
+**Status:** done
 
 **Decided:** the alarm handler sends the push itself, after the transaction and through `ctx.waitUntil`
 ([ADR-0017](../../../docs/adr/0017-reminders-sent-from-the-alarm.md)).
 
-- [ ] A Member can set, change, and remove the time of an entry. The app sends an exact moment, so the server needs no time zone.
-- [ ] A time in the past or more than a year ahead is refused.
-- [ ] When it comes due, the entry is marked as due in one transaction, and then the Member's open tabs and their devices with push notifications are alerted.
-- [ ] It is marked before anything is sent, so a crash or a retry never alerts twice.
-- [ ] Access is checked at that moment. A Reminder for a deleted Message, a Conversation the Member lost, or a deactivated Member sends nothing. After access comes back, one whose time has passed shows as due without an alert.
-- [ ] Reminders that came due while the server was off fire soon after it starts.
-- [ ] Many at the same time are handled in batches, and chat keeps working meanwhile.
-- [ ] The opening answer says how many Reminders are due, without another request.
-- [ ] Without `PUSH_NOTIFICATIONS=true`, nothing is sent to a push service (rule S11).
-- [ ] Logs hold no Message text and don't say whose Reminder it was (rule S12).
-- [ ] Tests cover a restart before the time, a failing push service, and a failing maintenance sweep.
+- [x] A Member can set, change, and remove the time of an entry. The app sends an exact moment, so the server needs no time zone.
+- [x] A time in the past or more than a year ahead is refused.
+- [x] When it comes due, the entry is marked as due in one transaction, and then the Member's open tabs and their devices with push notifications are alerted.
+- [x] It is marked before anything is sent, so a crash or a retry never alerts twice.
+- [x] Access is checked at that moment. A Reminder for a deleted Message, a Conversation the Member lost, or a deactivated Member sends nothing. After access comes back, one whose time has passed shows as due without an alert.
+- [x] Reminders that came due while the server was off fire soon after it starts.
+- [x] Many at the same time are handled in batches, and chat keeps working meanwhile.
+- [x] The opening answer says how many Reminders are due, without another request.
+- [x] Without `PUSH_NOTIFICATIONS=true`, nothing is sent to a push service (rule S11).
+- [x] Logs hold no Message text and don't say whose Reminder it was (rule S12).
+- [x] Tests cover a restart before the time, a failing push service, and a failing maintenance sweep.
 
 **Notes**
 

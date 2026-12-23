@@ -16,9 +16,11 @@ import {
   type Message,
   type MessageMention,
   type NotificationPreferenceLevel,
+  type Reminder,
   type ThreadReadState,
   type ThreadSummary,
 } from "./api";
+import type { PushPayload } from "./push";
 import { hasExactKeys, isAvatar } from "./avatar";
 import { isReservedMentionHandle } from "./mentions";
 import {
@@ -332,12 +334,16 @@ export type NotificationPreferenceUpdatedEvent = RealtimeEventEnvelope<
 
 /**
  * `later.updated` tells one Member's own open tabs and devices that a Message
- * went on or off their private Later list. Nobody else gets it. A deleted
- * Message leaves the list without one, `message.deleted` says enough.
+ * went on or off their private Later list, or that its Reminder changed. Nobody
+ * else gets it. A deleted Message leaves the list without one, `message.deleted`
+ * says enough.
  */
 export interface LaterUpdatedPayload {
   messageId: string;
   saved: boolean;
+  reminder: Reminder | null;
+  /** What to tell the Member, only at the moment the Reminder comes due. */
+  alert: PushPayload | null;
 }
 export type LaterUpdatedEvent = RealtimeEventEnvelope<"later.updated", LaterUpdatedPayload>;
 export type AdminResetUpdatedEvent = RealtimeEventEnvelope<
@@ -667,8 +673,36 @@ export function buildNotificationPreferenceUpdatedEvent(
 }
 
 /** Builds the `later.updated` envelope for the Member whose list changed. */
-export function buildLaterUpdatedEvent(messageId: string, saved: boolean): LaterUpdatedEvent {
-  return { type: "later.updated", payload: { messageId, saved } };
+export function buildLaterUpdatedEvent({
+  messageId,
+  saved,
+  reminder,
+  alert,
+}: LaterUpdatedPayload): LaterUpdatedEvent {
+  return { type: "later.updated", payload: { messageId, saved, reminder, alert } };
+}
+
+function isReminder(value: unknown): value is Reminder {
+  return (
+    isRecord(value) &&
+    hasExactKeys(value, ["at", "due"]) &&
+    typeof value.at === "string" &&
+    Number.isFinite(Date.parse(value.at)) &&
+    typeof value.due === "boolean"
+  );
+}
+
+function isAlert(value: unknown): value is PushPayload {
+  return (
+    isRecord(value) &&
+    hasExactKeys(value, ["title", "body", "tag", "path"]) &&
+    typeof value.title === "string" &&
+    typeof value.body === "string" &&
+    typeof value.tag === "string" &&
+    typeof value.path === "string" &&
+    // A path of this site, never the address of another one.
+    /^\/(?!\/)/.test(value.path)
+  );
 }
 
 /** Builds the `admin-reset.updated` envelope for the Member the link is for. */
@@ -1250,11 +1284,14 @@ export function parseRealtimeEvent(raw: unknown): RealtimeEvent | null {
   }
 
   if (raw.type === "later.updated") {
-    return hasExactKeys(payload, ["messageId", "saved"]) &&
-      typeof payload.messageId === "string" &&
-      payload.messageId.length > 0 &&
-      typeof payload.saved === "boolean"
-      ? buildLaterUpdatedEvent(payload.messageId, payload.saved)
+    const { messageId, saved, reminder, alert } = payload;
+    return hasExactKeys(payload, ["messageId", "saved", "reminder", "alert"]) &&
+      typeof messageId === "string" &&
+      messageId.length > 0 &&
+      typeof saved === "boolean" &&
+      (reminder === null || isReminder(reminder)) &&
+      (alert === null || isAlert(alert))
+      ? buildLaterUpdatedEvent({ messageId, saved, reminder, alert })
       : null;
   }
 

@@ -5,6 +5,7 @@ import { expect } from "vitest";
 import type { AdminResetNotice, MemberDirectoryEntry, Message, NotificationPreferenceLevel, ThreadSummary } from "../../src/shared/api";
 import type {
   NoteUpdatedEvent,
+  LaterUpdatedPayload,
   PinUpdatedPayload,
   ProjectUpdatedEvent,
   TaskUpdatedEvent,
@@ -52,7 +53,7 @@ export interface HubApi {
   publishNotificationPreferenceUpdated(state: FakeState, userId: string, conversationId: string, level: NotificationPreferenceLevel): void;
   publishAdminResetUpdated(state: FakeState, userId: string, reset: AdminResetNotice | null): void;
   publishTwoFactorUpdated(state: FakeState, userId: string): void;
-  publishLaterUpdated(state: FakeState, userId: string, messageId: string, saved: boolean): void;
+  publishLaterUpdated(state: FakeState, userId: string, change: LaterUpdatedPayload): void;
   publishPinUpdated(state: FakeState, payload: PinUpdatedPayload): void;
   publishChannelContentEvent(state: FakeState, event: ProjectUpdatedEvent | TaskUpdatedEvent | WhiteboardUpdatedEvent | NoteUpdatedEvent): void;
   publishReactionUpdated(state: FakeState, conversationId: string, messageId: string): void;

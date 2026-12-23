@@ -2,6 +2,7 @@ import type { MessageCapabilities } from "../../message-capabilities";
 import { QUICK_REACTIONS } from "../../quick-reactions";
 import { action, composeItems, SEPARATOR } from "../items";
 import type { ContextMenuItem } from "../types";
+import { buildReminderMenu, type ReminderMenuContext } from "./reminder";
 
 export interface MessageMenuContext {
   /** Tombstones offer no Message actions at all. */
@@ -12,6 +13,8 @@ export interface MessageMenuContext {
   isPinned: boolean;
   /** Whether the Message is on the viewer's Later list, or null where there is none. */
   savedForLater: boolean | null;
+  /** What "Remind me" offers, or null where there is no Later list. */
+  reminders: ReminderMenuContext | null;
   /** Emoji the viewer already reacted with; picking one again removes it. */
   reactedEmoji: ReadonlySet<string>;
   canCopyLink: boolean;
@@ -69,6 +72,13 @@ export function buildMessageMenu(context: MessageMenuContext): ContextMenuItem[]
         actions.toggleLater,
         { icon: "bookmark" },
       ),
+    context.reminders !== null && {
+      kind: "submenu",
+      id: "remind",
+      label: context.reminders.reminder === null ? "Remind me" : "Change reminder",
+      icon: "bell",
+      items: buildReminderMenu(context.reminders),
+    },
     capabilities.canPin &&
       action(
         context.isPinned ? "unpin" : "pin",

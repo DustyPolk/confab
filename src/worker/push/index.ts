@@ -1,9 +1,10 @@
-/** Entry point for route handlers that send push notifications. */
+/** Entry point for the route handlers and the alarm that send push notifications. */
 import type { ConfigEnv } from "../config";
 import type { Env } from "../env";
 import type { ApiAuthContext } from "../http";
 import { logPushDelivery } from "../logging";
-import { deliverPush } from "./send";
+import type { VapidKeys } from "./crypto";
+import { deliverPush, type PushMessage } from "./send";
 
 /**
  * How long a new Message waits before it is pushed. A Member who is looking at
@@ -37,7 +38,7 @@ export function pushNewMessage(
         if (plan === null) {
           return;
         }
-        const report = await deliverPush(env, plan.keys, plan.payload, plan.targets);
+        const report = await deliverPush(env, plan.keys, [plan]);
         logPushDelivery(report);
         if (report.goneEndpoints.length > 0) {
           await workspace.forgetPushEndpoints({ endpoints: report.goneEndpoints });
@@ -47,4 +48,25 @@ export function pushNewMessage(
       }
     })(),
   );
+}
+
+/**
+ * Pushes Reminders that came due. Never rejects: whoever calls it doesn't wait
+ * (ADR 0017), and a push that fails is lost.
+ */
+export async function pushReminders(
+  env: ConfigEnv,
+  keys: VapidKeys,
+  reminders: readonly PushMessage[],
+  forgetEndpoints: (endpoints: readonly string[]) => Promise<void>,
+): Promise<void> {
+  try {
+    const report = await deliverPush(env, keys, reminders);
+    logPushDelivery(report);
+    if (report.goneEndpoints.length > 0) {
+      await forgetEndpoints(report.goneEndpoints);
+    }
+  } catch {
+    logPushDelivery({ sent: 0, failed: 1, goneEndpoints: [], firstFailureStatus: null });
+  }
 }

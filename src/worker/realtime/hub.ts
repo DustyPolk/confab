@@ -54,6 +54,7 @@ import {
   type PinUpdatedPayload,
   type PresenceStatus,
   type RealtimeRevocationReason,
+  type LaterUpdatedPayload,
 } from "../../shared/realtime";
 import { readSessionDevice } from "../auth/device";
 import { buildSessionCookie, readSessionToken } from "../auth/session";
@@ -1160,10 +1161,9 @@ export function publishNotificationPreferenceUpdated(
 export function publishLaterUpdated(
   state: DurableObjectState,
   userId: string,
-  messageId: string,
-  saved: boolean,
+  change: LaterUpdatedPayload,
 ): void {
-  const payload = JSON.stringify(buildLaterUpdatedEvent(messageId, saved));
+  const payload = JSON.stringify(buildLaterUpdatedEvent(change));
   deliverToAudience(state, { kind: "users", userIds: [userId] }, () => (candidateUserId) =>
     candidateUserId === userId ? [payload] : [],
   );

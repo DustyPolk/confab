@@ -9,10 +9,12 @@ import type {
 import { ApiRequestError, fetchLaterPage, removeFromLater, saveForLater } from "./api";
 import { AuthorBadge } from "./AuthorBadge";
 import { useAppMenuActions } from "./context-menu/app-actions";
-import { resolveMessageRegionMenu } from "./context-menu/message-region";
+import { useContextMenuController } from "./context-menu/ContextMenuProvider";
+import { buildReminderMenu } from "./context-menu/menus/reminder";
+import { reminderMenuContext, resolveMessageRegionMenu } from "./context-menu/message-region";
 import { useContextMenuTargets } from "./context-menu/use-context-menu-targets";
-import { PaperclipIcon } from "./Icons";
-import { useConversationGained, useLaterList } from "./later-list";
+import { BellIcon, PaperclipIcon } from "./Icons";
+import { useConversationGained, useLaterList, type LaterList } from "./later-list";
 import {
   announcesEntry,
   applyEventToLaterPage,
@@ -23,6 +25,7 @@ import {
 import { MarkdownBody } from "./MarkdownBody";
 import { messageDestination, threadSummary } from "./message-destination";
 import { formatMessageTimestamp } from "./MessageItem";
+import { reminderText } from "./reminder-times";
 import { handleSpaLinkClick } from "./router";
 import { useLiveResource } from "./use-live-resource";
 import { useUserIdentity } from "./user-identity";
@@ -40,8 +43,8 @@ export interface LaterListPageProps {
 }
 
 /**
- * The Later list: the Messages that the Member saved for themselves, newest
- * entry first. "Done" takes one off and leaves "Undo" in its place for a while.
+ * The Later list: the Messages that the Member saved for themselves. The ones
+ * whose Reminder is due come first, then the others, newest entry first. "Done" takes one off and leaves "Undo" in its place for a while.
  */
 export function LaterListPage({
   session,
@@ -159,8 +162,14 @@ export function LaterListPage({
     window.clearTimeout(timers.current.get(id));
     setUndoing(id);
     try {
-      await saveForLater(id, entry.savedAt);
-      change((page) => ({ ...page, entries: mergeEntries(page.entries, [entry]) }));
+      const { reminder } = await saveForLater(id, {
+        savedAt: entry.savedAt,
+        remindAt: entry.reminder?.at ?? null,
+      });
+      change((page) => ({
+        ...page,
+        entries: mergeEntries(page.entries, [{ ...entry, reminder }]),
+      }));
       later?.announce({ text: "Back on your Later list.", failed: false });
       rowOf(id)?.focus();
       forgetDone(id);
@@ -206,6 +215,40 @@ export function LaterListPage({
   const findEntry = (messageId: string): LaterEntry | undefined =>
     value?.entries.find((entry) => entry.message.id === messageId);
 
+  /** The entry whose Reminder the Member just changed, which may move it. */
+  const reminded = useRef<string | null>(null);
+  useEffect(() => {
+    // Moving a row takes the focus off it. Give it back, so that the keyboard keeps its place.
+    if (reminded.current !== null && document.activeElement === document.body) {
+      rowOf(reminded.current)?.focus();
+    }
+    reminded.current = null;
+  }, [value]);
+  const reminders: Pick<LaterList, "reminderOf" | "remind" | "pickReminder"> = {
+    reminderOf: (messageId) => findEntry(messageId)?.reminder ?? null,
+    remind: (messageId, at) => {
+      reminded.current = messageId;
+      later?.remind(messageId, at);
+    },
+    pickReminder: (messageId) => {
+      reminded.current = messageId;
+      later?.pickReminder(messageId);
+    },
+  };
+  const contextMenu = useContextMenuController();
+  function openReminderMenu(event: React.MouseEvent<HTMLButtonElement>, messageId: string): void {
+    const button = event.currentTarget;
+    const box = button.getBoundingClientRect();
+    contextMenu.open({
+      x: box.left,
+      y: box.bottom,
+      items: buildReminderMenu(reminderMenuContext(reminders, messageId)),
+      // A click without a pointer comes from the keyboard.
+      origin: event.detail === 0 ? "keyboard" : "pointer",
+      restoreFocusTo: button,
+    });
+  }
+
   const menuTargets = useContextMenuTargets((target) =>
     resolveMessageRegionMenu(target, {
       viewerId: session.user.id,
@@ -221,6 +264,7 @@ export function LaterListPage({
       findMessage: (messageId) => findEntry(messageId)?.message ?? null,
       isPinned: () => false,
       later: {
+        ...reminders,
         isSaved: () => true,
         toggle: (messageId) => {
           const entry = findEntry(messageId);
@@ -264,7 +308,7 @@ export function LaterListPage({
   }
 
   function renderEntry(entry: LaterEntry): React.JSX.Element {
-    const { message } = entry;
+    const { message, reminder } = entry;
     const author = identity.resolveUser(message.author);
     const destination = messageDestination(entry, identity, joinedChannels);
     const thread = threadSummary(entry, identity, joinedChannels);
@@ -298,6 +342,16 @@ export function LaterListPage({
             </div>
           </div>
         </div>
+        {reminder !== null ? (
+          <p
+            className={`later-reminder${reminder.due ? " later-reminder--due" : ""}`}
+            data-testid="later-reminder"
+          >
+            <BellIcon size={13} />
+            {reminder.due ? "Due since" : "Reminder"}{" "}
+            <time dateTime={reminder.at}>{reminderText(reminder.at)}</time>
+          </p>
+        ) : null}
         {thread !== null ? (
           <a
             className="mention-thread-context"
@@ -339,6 +393,15 @@ export function LaterListPage({
           <button
             className="button button--ghost"
             type="button"
+            aria-haspopup="menu"
+            aria-label={`${reminder === null ? "Remind me about" : "Change the reminder for"} ${author.displayName}’s message`}
+            onClick={(event) => openReminderMenu(event, message.id)}
+          >
+            {reminder === null ? "Remind me" : "Change reminder"}
+          </button>
+          <button
+            className="button button--ghost"
+            type="button"
             aria-label={`Done with ${author.displayName}’s message`}
             onClick={() => void finish(entry)}
           >
@@ -356,7 +419,7 @@ export function LaterListPage({
           Later
         </h2>
         <p className="conversation-subtitle">
-          Messages you saved to come back to. Only you see this list.
+          Messages you saved to come back to. Only you see this list and its reminders.
         </p>
       </header>
       <div className="page-scroll">

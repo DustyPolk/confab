@@ -12,9 +12,19 @@
  *
  * The caller counts the rate limit and runs these inside one transaction.
  */
-import { MAX_LATER_ENTRIES, type LaterEntry } from "../../shared/api";
+import {
+  MAX_LATER_ENTRIES,
+  type LaterEntry,
+  type LaterIdsResponse,
+  type Reminder,
+} from "../../shared/api";
 import { isBot } from "../../shared/bots";
-import { formatLaterCursor, type LaterCursor } from "../../shared/later-list";
+import {
+  REMINDER_MAX_AHEAD_MS,
+  formatLaterCursor,
+  type LaterCursor,
+  type SaveForLaterValues,
+} from "../../shared/later-list";
 import { isActiveMember } from "./auth";
 import { channelSummaryColumns } from "./channel-summary";
 import { checkConversationAccess } from "./conversation-access";
@@ -30,7 +40,7 @@ import { toMessages } from "./messages";
 import type { DomainSqlStorage } from "./sql-storage";
 
 /** Bots have no list. */
-function hasLaterList(sql: DomainSqlStorage, userId: string): boolean {
+export function hasLaterList(sql: DomainSqlStorage, userId: string): boolean {
   return !isBot(userId) && isActiveMember(sql, userId);
 }
 
@@ -51,6 +61,14 @@ const OPEN_ENTRIES = `later_entries le
        )
      )`;
 
+type ReminderColumns = { remind_at: string | null; is_due: number };
+
+const toReminder = ({ remind_at: at, is_due: isDue }: ReminderColumns): Reminder | null =>
+  at === null ? null : { at, due: Number(isDue) === 1 };
+
+/** What an entry is sorted by, after whether it is due. See `LaterCursor`. */
+const SORTED_AT = "CASE le.is_due WHEN 1 THEN le.remind_at ELSE le.saved_at END";
+
 export interface ListLaterInput {
   actingUserId: string;
   before: LaterCursor | null;
@@ -64,10 +82,12 @@ export type ListLaterResult =
 type LaterRow = {
   message_id: string;
   saved_at: string;
+  sorted_at: string;
   root_message_id: string | null;
-} & ConversationContextRow;
+} & ReminderColumns &
+  ConversationContextRow;
 
-/** One page of the Member's list, newest entry first. */
+/** One page of the Member's list, in the order of `LaterCursor`. */
 export function listLater(sql: DomainSqlStorage, input: ListLaterInput): ListLaterResult {
   const { actingUserId, before, limit } = input;
   if (!hasLaterList(sql, actingUserId)) {
@@ -75,14 +95,15 @@ export function listLater(sql: DomainSqlStorage, input: ListLaterInput): ListLat
   }
   const found = sql
     .exec<LaterRow>(
-      `SELECT le.message_id, le.saved_at, m.conversation_id, m.root_message_id,
+      `SELECT le.message_id, le.saved_at, le.remind_at, le.is_due, ${SORTED_AT} AS sorted_at,
+          m.conversation_id, m.root_message_id,
           c.kind AS conversation_kind, ${channelSummaryColumns("ch")}
          FROM ${OPEN_ENTRIES}
-          ${before === null ? "" : "AND (le.saved_at, le.message_id) < (?, ?)"}
-        ORDER BY le.saved_at DESC, le.message_id DESC
+          ${before === null ? "" : `AND (le.is_due, ${SORTED_AT}, le.message_id) < (?, ?, ?)`}
+        ORDER BY le.is_due DESC, sorted_at DESC, le.message_id DESC
         LIMIT ?`,
       actingUserId,
-      ...(before === null ? [] : [before.savedAt, before.messageId]),
+      ...(before === null ? [] : [before.due ? 1 : 0, before.at, before.messageId]),
       limit + 1,
     )
     .toArray();
@@ -90,7 +111,11 @@ export function listLater(sql: DomainSqlStorage, input: ListLaterInput): ListLat
   const last = rows.at(-1);
   const nextCursor =
     found.length > limit && last !== undefined
-      ? formatLaterCursor({ savedAt: last.saved_at, messageId: last.message_id })
+      ? formatLaterCursor({
+          due: Number(last.is_due) === 1,
+          at: last.sorted_at,
+          messageId: last.message_id,
+        })
       : null;
 
   const messageRows = readMessageRows(
@@ -117,25 +142,42 @@ export function listLater(sql: DomainSqlStorage, input: ListLaterInput): ListLat
       row.root_message_id === null ? null : buildThreadContext(row.root_message_id, roots);
     return conversation === null
       ? []
-      : [{ savedAt: row.saved_at, conversation, thread, message: messages[index]! }];
+      : [
+          {
+            savedAt: row.saved_at,
+            reminder: toReminder(row),
+            conversation,
+            thread,
+            message: messages[index]!,
+          },
+        ];
   });
   return { status: "ok", entries, nextCursor };
 }
 
 export type ListLaterIdsResult =
-  | { status: "ok"; messageIds: string[] }
+  | ({ status: "ok" } & LaterIdsResponse)
   | { status: "forbidden" };
 
-/** The IDs of all the Messages that `listLater` would give. */
+/** The IDs of all the Messages that `listLater` would give, and their Reminders. */
 export function listLaterIds(sql: DomainSqlStorage, actingUserId: string): ListLaterIdsResult {
   if (!hasLaterList(sql, actingUserId)) {
     return { status: "forbidden" };
   }
-  const messageIds = sql
-    .exec<{ message_id: string }>(`SELECT le.message_id FROM ${OPEN_ENTRIES}`, actingUserId)
-    .toArray()
-    .map((row) => row.message_id);
-  return { status: "ok", messageIds };
+  const rows = sql
+    .exec<{ message_id: string } & ReminderColumns>(
+      `SELECT le.message_id, le.remind_at, le.is_due FROM ${OPEN_ENTRIES}`,
+      actingUserId,
+    )
+    .toArray();
+  return {
+    status: "ok",
+    messageIds: rows.map((row) => row.message_id),
+    reminders: rows.flatMap((row) => {
+      const reminder = toReminder(row);
+      return reminder === null ? [] : [{ messageId: row.message_id, ...reminder }];
+    }),
+  };
 }
 
 function canOpenMessage(sql: DomainSqlStorage, messageId: string, userId: string): boolean {
@@ -150,34 +192,60 @@ function canOpenMessage(sql: DomainSqlStorage, messageId: string, userId: string
   );
 }
 
-function readSavedAt(sql: DomainSqlStorage, userId: string, messageId: string): string | null {
+function readEntry(
+  sql: DomainSqlStorage,
+  userId: string,
+  messageId: string,
+): { savedAt: string; reminder: Reminder | null } | null {
   const row = sql
-    .exec<{ saved_at: string }>(
-      "SELECT saved_at FROM later_entries WHERE user_id = ? AND message_id = ?",
+    .exec<{ saved_at: string } & ReminderColumns>(
+      "SELECT saved_at, remind_at, is_due FROM later_entries WHERE user_id = ? AND message_id = ?",
       userId,
       messageId,
     )
     .toArray()[0];
-  return row?.saved_at ?? null;
+  return row === undefined ? null : { savedAt: row.saved_at, reminder: toReminder(row) };
 }
 
-export interface SaveForLaterInput {
+export interface SaveForLaterInput extends SaveForLaterValues {
   actingUserId: string;
   messageId: string;
-  /** The entry's old place, to undo a removal. Null for now. */
-  savedAt: string | null;
+}
+
+/** The Reminder for a time the Member gave, or "invalid". */
+function resolveReminder(
+  { savedAt, remindAt }: SaveForLaterValues,
+  current: Reminder | null,
+  nowMs: number,
+): Reminder | null | "invalid" {
+  if (remindAt === undefined) {
+    return current;
+  }
+  if (remindAt === null) {
+    return null;
+  }
+  const atMs = Date.parse(remindAt);
+  if (atMs > nowMs) {
+    return atMs - nowMs > REMINDER_MAX_AHEAD_MS ? "invalid" : { at: remindAt, due: false };
+  }
+  // Undoing a removal brings back an entry whose time came. It alerts nobody again.
+  return savedAt === null ? "invalid" : { at: remindAt, due: true };
 }
 
 export type SaveForLaterResult =
-  | { status: "ok"; savedAt: string; changed: boolean }
+  | { status: "ok"; savedAt: string; reminder: Reminder | null; changed: boolean }
+  | { status: "invalid_reminder_time" }
   | { status: "forbidden" }
   | { status: "message_not_found" }
   | { status: "later_list_full" };
 
-/** Puts a Message on the Member's list. One that is there stays as it is. */
+/**
+ * Puts a Message on the Member's list, and sets or removes its Reminder. An
+ * entry that is there keeps its place.
+ */
 export function saveForLater(
   sql: DomainSqlStorage,
-  { actingUserId, messageId, savedAt }: SaveForLaterInput,
+  { actingUserId, messageId, savedAt, remindAt }: SaveForLaterInput,
   nowMs: number,
 ): SaveForLaterResult {
   if (!hasLaterList(sql, actingUserId)) {
@@ -186,9 +254,24 @@ export function saveForLater(
   if (!canOpenMessage(sql, messageId, actingUserId)) {
     return { status: "message_not_found" };
   }
-  const existing = readSavedAt(sql, actingUserId, messageId);
+  const existing = readEntry(sql, actingUserId, messageId);
+  const reminder = resolveReminder({ savedAt, remindAt }, existing?.reminder ?? null, nowMs);
+  if (reminder === "invalid") {
+    return { status: "invalid_reminder_time" };
+  }
   if (existing !== null) {
-    return { status: "ok", savedAt: existing, changed: false };
+    const changed =
+      existing.reminder?.at !== reminder?.at || existing.reminder?.due !== reminder?.due;
+    if (changed) {
+      sql.exec(
+        "UPDATE later_entries SET remind_at = ?, is_due = ? WHERE user_id = ? AND message_id = ?",
+        reminder?.at ?? null,
+        reminder?.due === true ? 1 : 0,
+        actingUserId,
+        messageId,
+      );
+    }
+    return { status: "ok", savedAt: existing.savedAt, reminder, changed };
   }
   const { count } = sql
     .exec<{ count: number }>(
@@ -203,12 +286,15 @@ export function saveForLater(
   // A time ahead of now would hold the top of the list.
   const at = savedAt === null || savedAt > now ? now : savedAt;
   sql.exec(
-    "INSERT INTO later_entries (user_id, message_id, saved_at) VALUES (?, ?, ?)",
+    `INSERT INTO later_entries (user_id, message_id, saved_at, remind_at, is_due)
+     VALUES (?, ?, ?, ?, ?)`,
     actingUserId,
     messageId,
     at,
+    reminder?.at ?? null,
+    reminder?.due === true ? 1 : 0,
   );
-  return { status: "ok", savedAt: at, changed: true };
+  return { status: "ok", savedAt: at, reminder, changed: true };
 }
 
 export interface RemoveFromLaterInput {
@@ -232,7 +318,7 @@ export function removeFromLater(
   if (!canOpenMessage(sql, messageId, actingUserId)) {
     return { status: "message_not_found" };
   }
-  const changed = readSavedAt(sql, actingUserId, messageId) !== null;
+  const changed = readEntry(sql, actingUserId, messageId) !== null;
   if (changed) {
     sql.exec(
       "DELETE FROM later_entries WHERE user_id = ? AND message_id = ?",

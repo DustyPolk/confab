@@ -10,6 +10,7 @@ import type { ConversationSummary, Message } from "../shared/api";
 import { isMentionedIn } from "../shared/mentions";
 import { buildMessageTargetPath, formatMessageAlert, messageAlertTag } from "../shared/message-alert";
 import { formatUnreadBadgeCount } from "../shared/read-state";
+import type { PushPayload } from "../shared/push";
 import type { MessageCreatedPayload, RealtimeEvent } from "../shared/realtime";
 
 export const NOTIFICATION_SETTINGS_STORAGE_KEY = "confab:notification-settings";
@@ -193,21 +194,26 @@ export function createBrowserAlertController(
       return;
     }
 
+    alertDevice({
+      ...formatMessageAlert(conversation, message),
+      tag: messageAlertTag(message.id),
+      path: buildMessageTargetPath(conversation, message),
+    });
+  }
+
+  function alertDevice({ title, body, tag, path }: PushPayload): void {
     if (settings.soundEnabled) {
       adapter.playChime();
     }
-
     if (settings.desktopEnabled && adapter.getPermission() === "granted") {
-      const { title, body } = formatMessageAlert(conversation, message);
-      const targetPath = buildMessageTargetPath(conversation, message);
       adapter.showNotification({
         title,
         body,
-        tag: messageAlertTag(message.id),
-        targetPath,
+        tag,
+        targetPath: path,
         onClick: () => {
           adapter.focusWindow();
-          onNavigate(targetPath);
+          onNavigate(path);
         },
       });
     }
@@ -259,6 +265,11 @@ export function createBrowserAlertController(
   function handleRealtimeEvent(event: RealtimeEvent): void {
     if (event.type === "message.created") {
       handleMessageCreated(event.payload);
+      return;
+    }
+    // The Member picked the time of a Reminder, so what is on screen or muted doesn't matter.
+    if (event.type === "later.updated" && event.payload.alert !== null) {
+      alertDevice(event.payload.alert);
       return;
     }
     if (event.type === "read-state.updated") {

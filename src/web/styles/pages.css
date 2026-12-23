@@ -925,6 +925,20 @@
   gap: var(--space-4);
 }
 
+.later-reminder {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin: 0 0 0 44px;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
+.later-reminder--due {
+  color: var(--error);
+  font-weight: 600;
+}
+
 .later-done {
   flex-direction: row;
   flex-wrap: wrap;
@@ -1613,6 +1627,7 @@
   .mention-thread-context,
   .mention-body,
   .mention-actions,
+  .later-reminder,
   .search-result-snippet,
   .search-result-attachments {
     margin-left: 0;

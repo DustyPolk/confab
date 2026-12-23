@@ -47,13 +47,15 @@ const entriesOf = async (client: HttpClient) =>
 const idsOf = async (client: HttpClient) =>
   (await client.get("/api/later/ids")).json<LaterIdsResponse>().messageIds;
 
+const plain = { reminder: null, alert: null };
+
 describe("the Later list", () => {
   it("saves, lists, follows an edit, removes, and undoes", async () => {
     const id = await say("Look at this");
     const saved = await save(bob, id);
     expect(saved.status, saved.bodyText).toBe(200);
     const { savedAt } = saved.json<SaveForLaterResponse>();
-    expect((await save(bob, id)).json()).toEqual({ messageId: id, savedAt });
+    expect((await save(bob, id)).json()).toEqual({ messageId: id, savedAt, reminder: null });
     expect(await idsOf(bob)).toEqual([id]);
 
     await editMessage(admin, id, { body: "Look at that" });
@@ -64,7 +66,7 @@ describe("the Later list", () => {
     const removed = await bob.delete(`/api/later/${id}`);
     expect([removed.status, removed.json()]).toEqual([200, { messageId: id }]);
     expect(await entriesOf(bob)).toEqual([]);
-    expect((await save(bob, id, { savedAt })).json()).toEqual({ messageId: id, savedAt });
+    expect((await save(bob, id, { savedAt })).json()).toEqual({ messageId: id, savedAt, reminder: null });
 
     await deleteMessage(admin, id);
     expect(await idsOf(bob)).toEqual([]);
@@ -102,12 +104,12 @@ describe("the Later list", () => {
       await save(admin, own);
       await waitForRealtimeEvent(author, "later.updated");
       expect(realtimeEventsOfType(author, "later.updated").map(({ payload }) => payload)).toEqual([
-        { messageId: own, saved: true },
+        { messageId: own, saved: true, ...plain },
       ]);
       for (const tab of [first, second]) {
         expect(realtimeEventsOfType(tab, "later.updated").map(({ payload }) => payload)).toEqual([
-          { messageId: id, saved: true },
-          { messageId: id, saved: false },
+          { messageId: id, saved: true, ...plain },
+          { messageId: id, saved: false, ...plain },
         ]);
       }
       // Nothing the author can read says that it was on a list.

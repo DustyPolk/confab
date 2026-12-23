@@ -121,7 +121,9 @@ export async function handlePushTest({ env, auth, workspace }: ApiAuthContext): 
   }
   let status: PushTestResponse["status"] = "gone";
   if (plan.status === "ok") {
-    const report = await deliverPush(env, plan.keys, TEST_PAYLOAD, [plan.target]);
+    const report = await deliverPush(env, plan.keys, [
+      { payload: TEST_PAYLOAD, targets: [plan.target] },
+    ]);
     logPushDelivery(report);
     if (report.goneEndpoints.length > 0) {
       await workspace.forgetPushEndpoints({ endpoints: report.goneEndpoints });

@@ -12,7 +12,8 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 ### Upgrade notes
 
 - **Take and check a backup first. You can't go back by starting the older version.** The database
-  migrates from schema 38 to 40 (Migration 39: the Message a Task was made from; Migration 40: the Later list).
+  migrates from schema 38 to 41 (Migration 39: the Message a Task was made from; Migration 40: the Later list;
+  Migration 41: Reminders).
 - A tab that was open during the upgrade doesn't show others' changes to Tasks live until it is reloaded.
 
 ### Added
@@ -25,6 +26,10 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   in the sidebar. "Done" takes it off, with a moment to undo. The list holds up to 500 Messages. Only you can
   see it, and nobody is told. A deleted Message leaves the list. One in a Conversation you left
   is hidden, and shows again if you return.
+- **Reminders.** "Remind me" in the menu of a Message, or on your Later list, alerts you about it in one hour, in
+  three hours, tomorrow or next Monday at 9:00, or at a time you choose, up to a year ahead. The alert comes in the
+  open app, and as a desktop or push notification if the device has those on, also from a muted Conversation. The
+  sidebar counts the Reminders that are due until you deal with them.
 
 ### Changed
 

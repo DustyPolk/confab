@@ -2178,6 +2178,21 @@ export const MIGRATIONS: readonly Migration[] = [
       END`,
     ],
   },
+  {
+    version: 41,
+    name: "reminders",
+    statements: [
+      // When Confab reminds the Member of an entry, and whether that time came
+      // and the Member has not dealt with it. The list now starts with what is
+      // due, so the index on the saved time no longer gives its order.
+      `ALTER TABLE later_entries ADD COLUMN remind_at TEXT`,
+      `ALTER TABLE later_entries ADD COLUMN is_due INTEGER NOT NULL DEFAULT 0
+        CHECK (is_due = 0 OR (is_due = 1 AND remind_at IS NOT NULL))`,
+      `CREATE INDEX later_entries_waiting_idx ON later_entries(remind_at)
+        WHERE is_due = 0 AND remind_at IS NOT NULL`,
+      `DROP INDEX later_entries_newest_idx`,
+    ],
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

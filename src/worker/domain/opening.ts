@@ -99,7 +99,7 @@ export function openConfab(
     adminReset: readAdminResetNotice(sql, actingUserId, nowMs),
     twoFactor: readTwoFactorState(sql, { userId: actingUserId, sessionId: session.sessionId }, nowMs),
     conversations: { conversations },
-    laterIds: { messageIds: later.messageIds },
+    laterIds: { messageIds: later.messageIds, reminders: later.reminders },
     channels: null,
     conversation: null,
   };
