@@ -12,3 +12,7 @@ Member Presence (`online` or `offline`) is derived directly from the Workspace D
 - Presence requires zero SQLite tables, zero migrations, and zero timers; it is always exact with respect to currently connected sockets.
 - Brief page reloads flicker `offline` → `online` immediately on socket close/reconnect because hibernatable DOs do not rely on in-memory grace timers.
 - Typing indicators are explicitly deferred until there is a proven need that justifies client-initiated signaling.
+
+## Amended 2026-12-23: changes that follow each other closely are announced together
+
+Announcing every connect to every socket made N Members reconnecting together, as after a restart, cost about N²/2 frames: 35 seconds for 2,000 Members. A change is still announced at once after a quiet moment. Changes within 250 ms of the last announcement wait for the next one and share it. This gives up "zero timers" and exactness: Presence can be up to 250 ms late, and a Member who leaves and returns within that wait causes no flicker. The timer lives in memory only, is set only while a change waits, and does not delay closing a revoked socket. Clients ask for the shared `presence.changed` frame when they connect, so tabs from before the change keep working. See [the measurements](../capacity.md#reconnect-storm).

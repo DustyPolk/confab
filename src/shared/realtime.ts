@@ -37,6 +37,13 @@ export const REALTIME_PATH = "/ws";
 /** Query parameter with which a tab's first WebSocket hands back the opening answer's mark. */
 export const OPENED_QUERY_PARAM = "opened";
 
+/**
+ * `/ws?presence=changes`: this client understands `presence.changed`. A client that doesn't ask, such
+ * as a tab still running an older build, gets one `presence.updated` for each Member instead.
+ */
+export const PRESENCE_QUERY_PARAM = "presence";
+export const PRESENCE_CHANGES = "changes";
+
 /** Application close codes (4000-4999 range) used when the server revokes access. */
 export const REALTIME_CLOSE_CODES = {
   /** The authenticated session was revoked (logout, password change/reset, rotation). */
@@ -219,6 +226,15 @@ export interface PresenceUpdatedPayload {
   status: PresenceStatus;
 }
 
+/**
+ * `presence.changed` carries several Members' Presence transitions in one frame, for when many
+ * connect or leave at about the same time. No Member is in both lists.
+ */
+export interface PresenceChangedPayload {
+  online: string[];
+  offline: string[];
+}
+
 /** Whether a `pin.updated` event reflects a Message being pinned or unpinned. */
 export type PinUpdatedAction = "pinned" | "unpinned";
 
@@ -287,6 +303,10 @@ export type PresenceUpdatedEvent = RealtimeEventEnvelope<
   "presence.updated",
   PresenceUpdatedPayload
 >;
+export type PresenceChangedEvent = RealtimeEventEnvelope<
+  "presence.changed",
+  PresenceChangedPayload
+>;
 export type PinUpdatedEvent = RealtimeEventEnvelope<"pin.updated", PinUpdatedPayload>;
 export type ChannelMembersUpdatedEvent = RealtimeEventEnvelope<
   "channel-members.updated",
@@ -345,6 +365,7 @@ export type RealtimeEvent =
   | UserUpdatedEvent
   | PresenceSnapshotEvent
   | PresenceUpdatedEvent
+  | PresenceChangedEvent
   | PinUpdatedEvent
   | ChannelMembersUpdatedEvent
   | ChannelContentEvent
@@ -596,6 +617,11 @@ export function buildPresenceUpdatedEvent(
   };
 }
 
+/** Builds one `presence.changed` envelope for several transitions. */
+export function buildPresenceChangedEvent(payload: PresenceChangedPayload): PresenceChangedEvent {
+  return { type: "presence.changed", payload };
+}
+
 /** Builds one `pin.updated` envelope for a Conversation Pin addition or removal. */
 export function buildPinUpdatedEvent(payload: PinUpdatedPayload): PinUpdatedEvent {
   return {
@@ -703,6 +729,7 @@ const MENTION_REFERENCE_KEYS = ["avatar", "displayName", "handle", "id"] as cons
 const USER_UPDATED_PAYLOAD_KEYS = ["user"] as const;
 const PRESENCE_SNAPSHOT_PAYLOAD_KEYS = ["onlineUserIds"] as const;
 const PRESENCE_UPDATED_PAYLOAD_KEYS = ["status", "userId"] as const;
+const PRESENCE_CHANGED_PAYLOAD_KEYS = ["offline", "online"] as const;
 const PIN_UPDATED_PAYLOAD_KEYS = ["action", "conversationId", "messageId", "pinCount"] as const;
 const CHANNEL_MEMBERS_UPDATED_PAYLOAD_KEYS = ["conversationId"] as const;
 const NOTIFICATION_PREFERENCE_UPDATED_PAYLOAD_KEYS = ["conversationId", "level"] as const;
@@ -1120,6 +1147,20 @@ export function parseRealtimeEvent(raw: unknown): RealtimeEvent | null {
     return {
       type: "presence.updated",
       payload: { userId: payload.userId, status: payload.status },
+    };
+  }
+
+  if (raw.type === "presence.changed") {
+    if (
+      !hasExactKeys(payload, PRESENCE_CHANGED_PAYLOAD_KEYS) ||
+      !isUniqueNonEmptyStringList(payload.online) ||
+      !isUniqueNonEmptyStringList(payload.offline)
+    ) {
+      return null;
+    }
+    return {
+      type: "presence.changed",
+      payload: { online: [...payload.online], offline: [...payload.offline] },
     };
   }
 

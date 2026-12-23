@@ -1,7 +1,7 @@
 /**
  * Presentation-free Member Presence projection store.
  *
- * Folds server-pushed `presence.snapshot` and `presence.updated` realtime
+ * Folds server-pushed `presence.snapshot`, `presence.updated`, and `presence.changed` realtime
  * events into an immutable set of currently online active Member IDs. On
  * reconnect, the fresh `presence.snapshot` replaces any prior online set
  * atomically; on sign-out or User switch, all Presence state clears cleanly.
@@ -128,6 +128,20 @@ export function createPresenceStore(options: CreatePresenceStoreOptions): Presen
       }
       onlineUserIds.delete(userId);
       publishSnapshot();
+      return;
+    }
+    if (event.type === "presence.changed") {
+      const next = new Set(onlineUserIds);
+      for (const userId of event.payload.online) {
+        next.add(userId);
+      }
+      for (const userId of event.payload.offline) {
+        next.delete(userId);
+      }
+      if (!sameStringSet(onlineUserIds, next)) {
+        onlineUserIds = next;
+        publishSnapshot();
+      }
     }
   }
 

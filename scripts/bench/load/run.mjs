@@ -9,7 +9,7 @@
 // line per step goes to the results file; summarize.mjs turns them into tables.
 //
 // Usage:
-//   pnpm bench:load [--scenario mixed|burst|idle|search|profile|profile-connect]
+//   pnpm bench:load [--scenario mixed|burst|connect|idle|search|profile|profile-connect]
 //                   [--steps 100,250,500,1000,2000,5000] [--runs 1]
 //                   [--hold 60] [--warmup 15] [--messages 100000] [--seed 1]
 //                   [--rate 1] [--generators auto] [--out <file.jsonl>]
@@ -22,6 +22,8 @@
 //   search  the mixed workload plus search requests ("before the search fix")
 //   burst   everyone in #general is connected and idle; one Member posts to
 //           #general at increasing rates until delivery lags
+//   connect every Member of a step connects at once, as after a server restart,
+//           until every one of them sees everyone online
 //   idle    RSS per idle socket, plus whether WebSocket hibernation evicts the
 //           Durable Object in self-hosted workerd
 //   profile one mixed step with a V8 CPU profile of the workerd isolate
@@ -411,6 +413,7 @@ async function withDeployment({ members, env = {}, inspector = false }, body) {
         userIndexes: slices[gen],
         stableIndexes: slices[gen].filter((index) => stableSet.has(index)),
         deflate: options.deflate === "1",
+        trackPresence: options.scenario === "connect",
       }),
       "ready",
     );
@@ -433,7 +436,13 @@ async function connectFleet(fleet, members) {
   const connectReports = (await fleet.all(() => ({ cmd: "report" }), "report")).map((message) => message.report);
   const connectHist = new Histogram();
   const status = {};
+  const frames = {};
+  let frameBytes = 0;
   for (const report of connectReports) {
+    frameBytes += report.frameBytes ?? 0;
+    for (const [type, count] of Object.entries(report.frames ?? {})) {
+      frames[type] = (frames[type] ?? 0) + count;
+    }
     connectHist.merge(new Histogram(report.routes.ws_connect?.hist ?? {}));
     for (const [code, count] of Object.entries(report.routes.ws_connect?.status ?? {})) {
       status[code] = (status[code] ?? 0) + count;
@@ -445,6 +454,8 @@ async function connectFleet(fleet, members) {
     failures: results.reduce((sum, result) => sum + result.failures, 0),
     latency: connectHist.summary(),
     status,
+    frames,
+    frameBytes,
   };
 }
 
@@ -729,6 +740,49 @@ async function runProfile() {
   });
 }
 
+/** A reconnect storm: the time until every socket is open, and until every Member sees everyone online. */
+async function runConnect() {
+  for (let run = 1; run <= Number(options.runs); run += 1) {
+    for (const members of options.steps.split(",").map(Number)) {
+      await withDeployment({ members }, async ({ server, fleet }) => {
+        const cpuBefore = readProcStats(server.pid).cpuSeconds;
+        const started = performance.now();
+        const connect = await connectFleet(fleet, members);
+        let wrong = members;
+        while (wrong > 0 && performance.now() - started < connect.ms + 30_000) {
+          const replies = await fleet.all(() => ({ cmd: "presence-check", expected: members }), "presence-checked");
+          wrong = replies.reduce((sum, reply) => sum + reply.wrong, 0);
+          if (wrong > 0) {
+            await sleep(20);
+          }
+        }
+        const settledMs = Math.round(performance.now() - started);
+        const reports = (await fleet.all(() => ({ cmd: "report" }), "report")).map((message) => message.report);
+        const record = {
+          scenario: "connect",
+          label: options.label,
+          at: new Date().toISOString(),
+          machine: machineInfo(),
+          load1: os.loadavg()[0],
+          run,
+          connect,
+          settledMs,
+          wrongPresence: wrong,
+          serverCpuSeconds: Math.round((readProcStats(server.pid).cpuSeconds - cpuBefore) * 100) / 100,
+          rssMiB: Math.round(readProcStats(server.pid).rssBytes / 2 ** 20),
+          // connectFleet's own report took the frames that arrived while connecting.
+          framesAfterConnect: reports.reduce((sum, report) => sum + Object.values(report.frames).reduce((a, b) => a + b, 0), 0),
+        };
+        writeRecord(record);
+        console.error(`[connect] ${JSON.stringify({ ...record, machine: undefined })}`);
+        if (connect.failures > 0 || wrong > 0) {
+          process.exitCode = 1;
+        }
+      });
+    }
+  }
+}
+
 /** A V8 CPU profile of the isolate while every socket connects at once. */
 async function runProfileConnect() {
   const members = Number(options.steps.split(",")[0]);
@@ -819,6 +873,9 @@ try {
       break;
     case "burst":
       await runBurst();
+      break;
+    case "connect":
+      await runConnect();
       break;
     case "idle":
       await runIdle();

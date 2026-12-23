@@ -12,6 +12,8 @@ import {
 import type { AuthSessionResponse } from "../shared/api";
 import {
   OPENED_QUERY_PARAM,
+  PRESENCE_CHANGES,
+  PRESENCE_QUERY_PARAM,
   REALTIME_CLOSE_CODES,
   REALTIME_PATH,
   buildRealtimeUrl,
@@ -256,9 +258,11 @@ export function RealtimeProvider({
       let ws: WebSocket;
       try {
         // Later connections refresh whatever is on screen, so only the first needs the mark.
-        const path = openedBefore
-          ? REALTIME_PATH
-          : `${REALTIME_PATH}?${OPENED_QUERY_PARAM}=${encodeURIComponent(openedMarkRef.current ?? "")}`;
+        const query = new URLSearchParams({ [PRESENCE_QUERY_PARAM]: PRESENCE_CHANGES });
+        if (!openedBefore) {
+          query.set(OPENED_QUERY_PARAM, openedMarkRef.current ?? "");
+        }
+        const path = `${REALTIME_PATH}?${query}`;
         ws = new WebSocket(buildRealtimeUrl(window.location, path));
       } catch {
         scheduleReconnect();
@@ -313,7 +317,7 @@ export function RealtimeProvider({
         }
         deviceCopy.serverAnswered();
         // Who is online changes none of what the opening answer holds.
-        if (parsed.type !== "presence.snapshot" && parsed.type !== "presence.updated") {
+        if (!parsed.type.startsWith("presence.")) {
           dropOpeningAnswers();
         }
         dispatch(parsed);

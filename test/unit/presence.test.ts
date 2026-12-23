@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   REALTIME_CLOSE_REASONS,
+  buildPresenceChangedEvent,
   buildPresenceSnapshotEvent,
   buildPresenceUpdatedEvent,
   buildSessionRevokedEvent,
@@ -14,13 +15,30 @@ import { createPresenceStore, EMPTY_PRESENCE_PROJECTION } from "../../src/web/pr
 import type { DomainSqlStorage, DomainSqlValue } from "../../src/worker/domain/sql-storage";
 import { MIGRATIONS } from "../../src/worker/migrations";
 import {
-  appendOfflinePresenceDeliveries,
   partitionAuthorizedSockets,
-  type SocketDelivery,
+  planPresence,
 } from "../../src/worker/realtime/delivery";
 import { createInMemoryRealtimePort } from "./in-memory-realtime";
 
 describe("createPresenceStore", () => {
+  it("folds presence.changed into one notification, and none when nothing changes", () => {
+    const realtime = createInMemoryRealtimePort();
+    const store = createPresenceStore({ realtime });
+    realtime.emit(buildPresenceSnapshotEvent(["usr_ada", "usr_bob"]));
+    let notifications = 0;
+    store.subscribe(() => {
+      notifications += 1;
+    });
+
+    const change = buildPresenceChangedEvent({ online: ["usr_carol", "usr_dave"], offline: ["usr_bob"] });
+    realtime.emit(change);
+    expect([...store.getSnapshot().onlineUserIds].sort()).toEqual(["usr_ada", "usr_carol", "usr_dave"]);
+    expect(notifications).toBe(1);
+
+    realtime.emit(change);
+    expect(notifications).toBe(1);
+  });
+
   it("folds presence.snapshot and presence.updated events and suppresses no-op notifications", () => {
     const realtime = createInMemoryRealtimePort();
     const store = createPresenceStore({ realtime });
@@ -251,17 +269,14 @@ describe("Realtime Hub socket partitioning and passive offline Presence planning
     harness.seedMember("usr_carol", "carol", "ses_carol_active");
     harness.addSession("usr_carol", "ses_carol_expired", past);
 
-    const partitioned = partitionAuthorizedSockets(
-      harness.sql,
-      [
-        { webSocket: "ws_alice", identity: { userId: "usr_alice", sessionId: "ses_alice" } },
-        { webSocket: "ws_bob_expired", identity: { userId: "usr_bob", sessionId: "ses_bob_expired" } },
-        { webSocket: "ws_carol_active", identity: { userId: "usr_carol", sessionId: "ses_carol_active" } },
-        { webSocket: "ws_carol_expired", identity: { userId: "usr_carol", sessionId: "ses_carol_expired" } },
-        { webSocket: "ws_malformed", identity: null },
-      ],
-      nowMs,
-    );
+    const candidates = [
+      { webSocket: "ws_alice", identity: { userId: "usr_alice", sessionId: "ses_alice" } },
+      { webSocket: "ws_bob_expired", identity: { userId: "usr_bob", sessionId: "ses_bob_expired" } },
+      { webSocket: "ws_carol_active", identity: { userId: "usr_carol", sessionId: "ses_carol_active" } },
+      { webSocket: "ws_carol_expired", identity: { userId: "usr_carol", sessionId: "ses_carol_expired" } },
+      { webSocket: "ws_malformed", identity: null },
+    ];
+    const partitioned = partitionAuthorizedSockets(harness.sql, candidates, nowMs);
 
     expect(partitioned.authorized.map((entry) => entry.webSocket)).toEqual([
       "ws_alice",
@@ -275,12 +290,12 @@ describe("Realtime Hub socket partitioning and passive offline Presence planning
     expect([...partitioned.onlineUserIds].sort()).toEqual(["usr_alice", "usr_carol"]);
     expect([...partitioned.revokedUserIds].sort()).toEqual(["usr_bob", "usr_carol"]);
 
-    const deliveries: SocketDelivery<string>[] = [];
-    appendOfflinePresenceDeliveries(
-      deliveries,
-      partitioned.authorized.map((entry) => entry.webSocket),
-      partitioned.revokedUserIds,
-      partitioned.onlineUserIds,
+    const { deliveries } = planPresence(
+      harness.sql,
+      candidates,
+      { newSockets: new Set(), announced: new Map() },
+      () => false,
+      nowMs,
     );
 
     // Bob had 0 active sockets left -> offline broadcast to Alice and Carol.
@@ -299,6 +314,43 @@ describe("Realtime Hub socket partitioning and passive offline Presence planning
         webSocket: "ws_carol_active",
         event: { type: "presence.updated", payload: { userId: "usr_bob", status: "offline" } },
       },
+    ]);
+    harness.db.close();
+  });
+
+  it("announces several changes in one frame to clients that take it, and one by one to the others", () => {
+    const harness = createDeliveryTestSql();
+    for (const name of ["alice", "bob", "carol", "dave"]) {
+      harness.seedMember(`usr_${name}`, name, `ses_${name}`);
+    }
+    const socketOf = (name: string) => ({
+      webSocket: `ws_${name}`,
+      identity: { userId: `usr_${name}`, sessionId: `ses_${name}` },
+    });
+
+    const { deliveries } = planPresence(
+      harness.sql,
+      [socketOf("alice"), socketOf("bob"), socketOf("carol")],
+      {
+        newSockets: new Set(["ws_carol"]),
+        announced: new Map([
+          ["usr_carol", "offline"],
+          ["usr_dave", "online"],
+          // Bob left and came back since the last announcement: nothing to say.
+          ["usr_bob", "online"],
+        ]),
+      },
+      (webSocket) => webSocket === "ws_alice",
+      Date.now(),
+    );
+
+    expect(
+      deliveries.map((entry) => [entry.webSocket, parseRealtimeEventJson(entry.payload)]),
+    ).toEqual([
+      ["ws_alice", { type: "presence.changed", payload: { online: ["usr_carol"], offline: ["usr_dave"] } }],
+      ["ws_bob", { type: "presence.updated", payload: { userId: "usr_carol", status: "online" } }],
+      ["ws_bob", { type: "presence.updated", payload: { userId: "usr_dave", status: "offline" } }],
+      ["ws_carol", { type: "presence.snapshot", payload: { onlineUserIds: ["usr_alice", "usr_bob", "usr_carol"] } }],
     ]);
     harness.db.close();
   });

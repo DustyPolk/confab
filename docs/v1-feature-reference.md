@@ -1668,7 +1668,7 @@ replay log and mutations remain HTTP-only.
 - **Event envelope:** every frame is JSON `{ "type": "<event type>", "payload": { … } }`. The
   envelope is extensible: known types are `message.created`, `message.updated`, `message.deleted`,
   `reaction.updated`, `conversation.updated`, `channel-members.updated`, `read-state.updated`,
-  `user.updated`, `presence.snapshot`, `presence.updated`, `pin.updated`, `project.updated`,
+  `user.updated`, `presence.snapshot`, `presence.updated`, `presence.changed`, `pin.updated`, `project.updated`,
   `task.updated`, `whiteboard.updated`, `note.updated`, `notification-preference.updated`,
   `admin-reset.updated`, `two-factor.updated`, `opening.outdated`, and `session.revoked`; ticket 17
   fills the reserved Mention counts and adds targeted Mention/participation read-state updates
@@ -2279,15 +2279,20 @@ Governed by [ADR-0007](adr/0007-ephemeral-websocket-presence.md):
 
 - **Zero-storage DO derivation:** active online User IDs are derived solely from the Workspace DO's
   hibernatable WebSocket `user:<id>` tags (filtering out revoked/deactivated sockets), requiring
-  zero SQLite tables, zero database writes, and zero timers while keeping `/ws` strictly
+  zero SQLite tables and zero database writes while keeping `/ws` strictly
   server-push (`1008` closure on client frames).
 - **Realtime frames:**
   - `presence.snapshot`: `{ type: "presence.snapshot", payload: { onlineUserIds: string[] } }`
-    pushed immediately to each newly accepted `/ws` socket (deduplicated, sorted).
+    pushed to each newly accepted `/ws` socket (deduplicated, sorted).
   - `presence.updated`: `{ type: "presence.updated", payload: { userId: string, status: "online" | "offline" } }`
     broadcast to other authorized active sockets when a Member's active socket count crosses
     `0 → 1` (first tab connects) or `1 → 0` (last tab closes, errors, signs out, or Membership is
     deactivated).
+  - `presence.changed`: `{ type: "presence.changed", payload: { online: string[], offline: string[] } }`
+    replaces several `presence.updated` frames, for sockets opened with `/ws?presence=changes`.
+- **Timing:** a change is announced at once, unless another announcement was made in the last 250 ms.
+  Then it waits for the rest of those 250 ms and shares the next announcement. Closing a revoked
+  socket never waits.
 - **Web rendering:** presentation-free `PresenceStore` tracks online Member IDs (resetting cleanly
   on sign-out and refreshing from `presence.snapshot` on reconnect) and renders a green online dot
   on `UserAvatar` in DM sidebar rows, DM headers, `MemberPicker`, and `ChannelMembersPanel` — never

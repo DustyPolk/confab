@@ -1,14 +1,17 @@
 /**
  * Runtime-independent realtime socket partitioning, audience resolution, and
- * Presence offline delivery helpers shared across `publishPresenceOnConnect`,
- * `broadcastPresenceOfflineIfLastSocket`, and `planDeliveries`.
+ * delivery planning for publishes (`planDeliveries`) and Presence
+ * (`planPresence`).
  *
  * Uses `DomainSqlStorage` and generic socket handles so it runs both inside
  * the Cloudflare Durable Object (`hub.ts`) and in fast Node unit tests.
  */
 import {
   REALTIME_CLOSE_REASONS,
+  buildPresenceChangedEvent,
+  buildPresenceSnapshotEvent,
   buildPresenceUpdatedEvent,
+  type PresenceStatus,
   type RealtimeRevocationReason,
 } from "../../shared/realtime";
 import { checkSessionUsabilities, checkSessionUsability, type SessionUsability } from "../domain/auth";
@@ -116,29 +119,72 @@ export function partitionAuthorizedSockets<TSocket>(
   return { authorized, revocations, onlineUserIds, revokedUserIds };
 }
 
+/** Presence news that has not been announced yet. */
+export interface PendingPresence<TSocket> {
+  /** Sockets that still need their first `presence.snapshot`. */
+  readonly newSockets: Set<TSocket>;
+  /** What the open tabs were last told about each Member whose Presence may have changed. */
+  readonly announced: Map<string, PresenceStatus>;
+}
+
 /**
- * Appends `presence.updated` (`"offline"`) frames to `deliveries` for every
- * candidate User ID not present in `onlineUserIds` (sorted deterministically),
- * targeting each socket in `targetSockets`.
+ * Plans one Presence announcement over every open socket: a `presence.snapshot`
+ * for each new socket, and the transitions since the last announcement for the
+ * others. A Member who is back to what was last announced causes no frame. A
+ * socket that fails the session check is revoked, and its Member announced
+ * offline when no socket is left.
  */
-export function appendOfflinePresenceDeliveries<TSocket>(
-  deliveries: SocketDelivery<TSocket>[],
-  targetSockets: readonly TSocket[],
-  candidateUserIds: Iterable<string>,
-  onlineUserIds: ReadonlySet<string>,
-): void {
-  if (targetSockets.length === 0) {
-    return;
-  }
-  const offlineUserIds = [...new Set(candidateUserIds)]
-    .filter((candidateId) => !onlineUserIds.has(candidateId))
-    .sort();
-  for (const offlineUserId of offlineUserIds) {
-    const offlinePayload = JSON.stringify(buildPresenceUpdatedEvent(offlineUserId, "offline"));
-    for (const webSocket of targetSockets) {
-      deliveries.push({ webSocket, payload: offlinePayload });
+export function planPresence<TSocket>(
+  sql: DomainSqlStorage,
+  sockets: readonly SocketCandidate<TSocket>[],
+  pending: PendingPresence<TSocket>,
+  takesChanges: (webSocket: TSocket) => boolean,
+  nowMs: number,
+): DeliveryPlan<TSocket> {
+  const { authorized, revocations, onlineUserIds, revokedUserIds } = partitionAuthorizedSockets(
+    sql,
+    sockets,
+    nowMs,
+  );
+  const announced = new Map(pending.announced);
+  for (const userId of revokedUserIds) {
+    if (!announced.has(userId)) {
+      announced.set(userId, "online");
     }
   }
+  const online: string[] = [];
+  const offline: string[] = [];
+  for (const [userId, before] of announced) {
+    const now = onlineUserIds.has(userId) ? "online" : "offline";
+    if (now !== before) {
+      (now === "online" ? online : offline).push(userId);
+    }
+  }
+  online.sort();
+  offline.sort();
+
+  const single = [
+    ...online.map((userId) => JSON.stringify(buildPresenceUpdatedEvent(userId, "online"))),
+    ...offline.map((userId) => JSON.stringify(buildPresenceUpdatedEvent(userId, "offline"))),
+  ];
+  const together =
+    single.length > 1 ? [JSON.stringify(buildPresenceChangedEvent({ online, offline }))] : single;
+  const snapshot =
+    pending.newSockets.size > 0
+      ? JSON.stringify(buildPresenceSnapshotEvent([...onlineUserIds]))
+      : null;
+
+  const deliveries: SocketDelivery<TSocket>[] = [];
+  for (const { webSocket } of authorized) {
+    if (snapshot !== null && pending.newSockets.has(webSocket)) {
+      deliveries.push({ webSocket, payload: snapshot });
+      continue;
+    }
+    for (const payload of single.length > 1 && takesChanges(webSocket) ? together : single) {
+      deliveries.push({ webSocket, payload });
+    }
+  }
+  return { deliveries, revocations };
 }
 
 export interface DeliveryPlan<TSocket> {

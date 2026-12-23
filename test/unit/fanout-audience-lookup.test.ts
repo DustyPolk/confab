@@ -13,6 +13,9 @@ const CHANNEL = "cnv_big";
 /** The first harness User, whose session is revoked while its socket stays open. */
 const STALE_USER = "usr_000";
 
+/** Before the stale User is announced offline, the hub looks for another socket of theirs. */
+const STALE_USER_LOOKUPS = 1;
+
 /** The harness Users `usr_001` to `usr_<count - 1>`: every member but the stale one. */
 const usableMembers = (count: number) => Array.from({ length: count - 1 }, (_, index) => `usr_${String(index + 1).padStart(3, "0")}`);
 
@@ -83,8 +86,8 @@ describe("audience socket lookup", () => {
     const looked = publishToChannel(members, socketsForTagLookup - members);
 
     // Each scenario must land on its own side of the threshold.
-    expect(listed.userTagLookups).toBe(0);
-    expect(looked.userTagLookups).toBe(members);
+    expect(listed.userTagLookups).toBe(STALE_USER_LOOKUPS);
+    expect(looked.userTagLookups).toBe(members + STALE_USER_LOOKUPS);
 
     expect(listed.recipients).toEqual(usableMembers(members));
     expect(looked.recipients).toEqual(usableMembers(members));
@@ -94,7 +97,7 @@ describe("audience socket lookup", () => {
 
   it("looks up each User's tag for an audience at the size limit, even when it holds every socket", () => {
     const outcome = publishToChannel(hub.MAX_USERS_FOR_TAG_LOOKUP_ONLY, 0);
-    expect(outcome.userTagLookups).toBe(hub.MAX_USERS_FOR_TAG_LOOKUP_ONLY);
+    expect(outcome.userTagLookups).toBe(hub.MAX_USERS_FOR_TAG_LOOKUP_ONLY + STALE_USER_LOOKUPS);
     expect(outcome.recipients).toEqual(usableMembers(hub.MAX_USERS_FOR_TAG_LOOKUP_ONLY));
     expect(outcome.revoked).toEqual([STALE_USER]);
   });
