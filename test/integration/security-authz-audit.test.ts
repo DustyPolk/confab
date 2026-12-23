@@ -281,6 +281,15 @@ describe("security audit: authorization and data isolation", () => {
       const fakeLater = await w.eve.client.put(`/api/later/msg_doesnotexist`, { json: {} });
       expect(realLater.bodyText).toBe(fakeLater.bodyText);
 
+      // Nobody outside sees a private Thread in their Threads view, the Admin included.
+      for (const { client } of [w.eve, w.admin]) {
+        const threads = await client.get("/api/threads");
+        expect(threads.status).toBe(200);
+        for (const id of [w.rootId, w.dmMessageId, w.groupMessageId]) {
+          expect(threads.bodyText).not.toContain(id);
+        }
+      }
+
       // Cross-Conversation IDOR: a private Message ID routed through a Channel eve owns.
       const own = `/api/conversations/${w.eveChannelId}`;
       const cross: Probe[] = [

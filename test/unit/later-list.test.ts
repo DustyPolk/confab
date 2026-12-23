@@ -5,12 +5,12 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import { MAX_LATER_ENTRIES } from "../../src/shared/api";
 import {
-  LATER_PAGE_MAX_LIMIT,
   REMINDER_MAX_AHEAD_MS,
   parseLaterCursor,
   parseLaterPageQuery,
   validateSaveForLaterInput,
 } from "../../src/shared/later-list";
+import { PAGE_MAX_LIMIT } from "../../src/shared/page-query";
 import {
   listLater,
   listLaterIds,
@@ -343,7 +343,7 @@ describe("the input of the Later list", () => {
     });
     expect(parseLaterPageQuery({ before: `saved|${NOW}|msg_1`, limit: "9999" })).toEqual({
       ok: true,
-      values: { before: { due: false, at: NOW, messageId: "msg_1" }, limit: LATER_PAGE_MAX_LIMIT },
+      values: { before: { due: false, at: NOW, messageId: "msg_1" }, limit: PAGE_MAX_LIMIT },
     });
     for (const before of ["", "x", NOW, `${NOW}|msg_1`, `saved|${NOW}|`, `due|2026-12-23|msg_1`, `saved|${NOW}|a|b`, `saved|${NOW}|a b`, `new|${NOW}|a`]) {
       expect(parseLaterPageQuery({ before, limit: null }).ok, before).toBe(false);

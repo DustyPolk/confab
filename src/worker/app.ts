@@ -72,6 +72,7 @@ import {
   handleLaterRemove,
   handleLaterSave,
 } from "./routes/later-list";
+import { handleThreadList } from "./routes/thread-list";
 import { handleOpening } from "./routes/opening";
 import { handlePasswordResetRequest } from "./routes/password-reset-request";
 import { BACKUP_STATUS_POST_PATH, handleAdminBackupStatus, handleBackupStatusPost } from "./routes/backup-status";
@@ -242,6 +243,7 @@ export const API_ROUTES = defineRoutes<Env, ExecutionContext, AuthContext>((r) =
   ),
   r.member("GET", "/api/mentions", handleMentionsList),
   r.member("GET", "/api/search", handleSearch),
+  r.member("GET", "/api/threads", handleThreadList),
   r.member("GET", "/api/later", handleLaterList),
   r.member("GET", "/api/later/ids", handleLaterIds),
   r.member("PUT", "/api/later/:messageId", handleLaterSave),

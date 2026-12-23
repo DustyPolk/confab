@@ -919,6 +919,7 @@ describe("Sidebar Conversation last-activity metadata", () => {
         "unreadCount",
         "unreadMentionCount",
         "unreadThreadReplyCount",
+        "unreadThreads",
       ]);
       // Alice's root in zebra-room is Unread for the Admin; the other Channels have no
       // other Members' Messages after the Admin's read positions.

@@ -2193,6 +2193,87 @@ export const MIGRATIONS: readonly Migration[] = [
       `DROP INDEX later_entries_newest_idx`,
     ],
   },
+  {
+    version: 42,
+    name: "threads_by_newest_reply",
+    statements: [
+      // The newest live Reply of the Thread, on every participant row (NULL
+      // without one), kept by the triggers below. It is here and not on the
+      // root because every root Message makes its author a participant: a
+      // Member has far more rows than Threads with Replies, and only one index
+      // on this table can hold a Member's Threads in order.
+      `ALTER TABLE thread_participants ADD COLUMN newest_reply_sequence INTEGER`,
+      `ALTER TABLE thread_participants ADD COLUMN newest_reply_at TEXT`,
+      `UPDATE thread_participants
+          SET newest_reply_sequence = r.sequence, newest_reply_at = r.created_at
+         FROM (
+           SELECT m.root_message_id, m.sequence, m.created_at
+             FROM messages m
+             JOIN (
+               SELECT conversation_id, MAX(sequence) AS sequence
+                 FROM messages
+                WHERE root_message_id IS NOT NULL AND deleted_at IS NULL
+                GROUP BY conversation_id, root_message_id
+             ) newest
+               ON newest.conversation_id = m.conversation_id AND newest.sequence = m.sequence
+         ) r
+        WHERE thread_participants.root_message_id = r.root_message_id`,
+      `CREATE TRIGGER messages_reply_added
+      AFTER INSERT ON messages
+      WHEN NEW.root_message_id IS NOT NULL AND NEW.deleted_at IS NULL
+      BEGIN
+        UPDATE thread_participants
+           SET newest_reply_sequence = NEW.sequence, newest_reply_at = NEW.created_at
+         WHERE root_message_id = NEW.root_message_id
+           AND (newest_reply_sequence IS NULL OR newest_reply_sequence < NEW.sequence);
+      END`,
+      `CREATE TRIGGER messages_reply_deleted
+      AFTER UPDATE OF deleted_at ON messages
+      WHEN NEW.root_message_id IS NOT NULL AND NEW.deleted_at IS NOT NULL AND OLD.deleted_at IS NULL
+      BEGIN
+        UPDATE thread_participants
+           SET (newest_reply_sequence, newest_reply_at) = (
+             SELECT m.sequence, m.created_at
+               FROM messages m
+              WHERE m.conversation_id = NEW.conversation_id
+                AND m.root_message_id = NEW.root_message_id
+                AND m.deleted_at IS NULL
+              ORDER BY m.sequence DESC
+              LIMIT 1
+           )
+         WHERE root_message_id = NEW.root_message_id
+           AND newest_reply_sequence = NEW.sequence;
+      END`,
+      // Someone can join a Thread that has Replies already.
+      `CREATE TRIGGER thread_participants_newest_reply_initialized
+      AFTER INSERT ON thread_participants
+      BEGIN
+        UPDATE thread_participants
+           SET (newest_reply_sequence, newest_reply_at) = (
+             SELECT m.sequence, m.created_at
+               FROM messages m
+              WHERE m.conversation_id = NEW.conversation_id
+                AND m.root_message_id = NEW.root_message_id
+                AND m.deleted_at IS NULL
+              ORDER BY m.sequence DESC
+              LIMIT 1
+           )
+         WHERE root_message_id = NEW.root_message_id
+           AND user_id = NEW.user_id
+           AND EXISTS (
+             SELECT 1 FROM messages m
+              WHERE m.conversation_id = NEW.conversation_id
+                AND m.root_message_id = NEW.root_message_id
+           );
+      END`,
+      `CREATE INDEX thread_participants_newest_reply_idx
+        ON thread_participants(user_id, newest_reply_at, root_message_id)
+        WHERE newest_reply_at IS NOT NULL`,
+      `CREATE INDEX thread_participants_unread_idx
+        ON thread_participants(conversation_id, user_id, root_message_id, read_sequence, newest_reply_sequence)
+        WHERE newest_reply_sequence > read_sequence`,
+    ],
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

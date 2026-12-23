@@ -1,4 +1,4 @@
-/** Where a Message in a list from many Conversations (Search, Later) leads, and what that is called. */
+/** Where a Message in a list from many Conversations (Search, Later, Threads) leads, and what that is called. */
 import type { ChannelSummary, SearchResultItem } from "../shared/api";
 import { directMessageName, directMessagePeople } from "../shared/dm";
 import {
@@ -18,8 +18,15 @@ export interface MessageDestination {
   openLabel: string;
 }
 
+/** The part of a listed Message that says where it is. */
+export interface MessagePlace {
+  conversation: ListedMessage["conversation"];
+  thread: Pick<NonNullable<ListedMessage["thread"]>, "rootMessageId" | "rootSequence"> | null;
+  message: Pick<ListedMessage["message"], "id" | "sequence">;
+}
+
 export function messageDestination(
-  item: ListedMessage,
+  item: MessagePlace,
   identity: UserIdentityProjection,
   joinedChannels: readonly ChannelSummary[],
 ): MessageDestination {

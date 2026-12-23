@@ -630,6 +630,7 @@ describe("Conversation summaries for the sidebar", () => {
           unreadCount: 0,
           unreadMentionCount: 0,
           unreadThreadReplyCount: 0,
+          unreadThreads: [],
           notificationPreference: "mentions",
         },
         {
@@ -641,6 +642,7 @@ describe("Conversation summaries for the sidebar", () => {
           unreadCount: 0,
           unreadMentionCount: 0,
           unreadThreadReplyCount: 0,
+          unreadThreads: [],
           notificationPreference: "mentions",
         },
         {
@@ -652,6 +654,7 @@ describe("Conversation summaries for the sidebar", () => {
           unreadCount: 0,
           unreadMentionCount: 0,
           unreadThreadReplyCount: 0,
+          unreadThreads: [],
           notificationPreference: "mentions",
         },
       ]);
@@ -665,6 +668,7 @@ describe("Conversation summaries for the sidebar", () => {
         "unreadCount",
         "unreadMentionCount",
         "unreadThreadReplyCount",
+        "unreadThreads",
       ]);
       expect(adminBody.conversations[1]?.channel?.joined).toBe(true);
       expect(adminResponse.bodyText).not.toContain(ADMIN_INPUT.email);
@@ -683,6 +687,7 @@ describe("Conversation summaries for the sidebar", () => {
           unreadCount: 0,
           unreadMentionCount: 0,
           unreadThreadReplyCount: 0,
+          unreadThreads: [],
           notificationPreference: "mentions",
         },
         {
@@ -694,6 +699,7 @@ describe("Conversation summaries for the sidebar", () => {
           unreadCount: 0,
           unreadMentionCount: 0,
           unreadThreadReplyCount: 0,
+          unreadThreads: [],
           notificationPreference: "mentions",
         },
       ]);
@@ -714,6 +720,7 @@ describe("Conversation summaries for the sidebar", () => {
           unreadCount: 0,
           unreadMentionCount: 0,
           unreadThreadReplyCount: 0,
+          unreadThreads: [],
           notificationPreference: "mentions",
         },
       ]);

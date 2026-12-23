@@ -27,8 +27,11 @@ export interface LiveResourceOptions<T> extends AccessEndHandlers {
   load: (signal: AbortSignal) => Promise<T>;
   /** The value after an event, or null when the event says it no longer exists. */
   applyEvent: (value: T, event: RealtimeEvent) => T | null;
-  /** Whether an event announces a change that it does not carry, so it takes a `refresh`. */
-  needsRefresh?: (event: RealtimeEvent) => boolean;
+  /**
+   * Whether an event announces a change that it does not carry, so it takes a
+   * `refresh`. `value` is what was loaded before the event, or null.
+   */
+  needsRefresh?: (event: RealtimeEvent, value: T | null) => boolean;
   /**
    * Keep what is on screen through trouble. A reconnect does a `refresh` instead
    * of a `retry`, and a 403 or 404 is, besides being reported, like any other
@@ -87,11 +90,12 @@ export function createLiveResource<T>(options: LiveResourceOptions<T>): LiveReso
 
   function handleEvent(event: RealtimeEvent): void {
     inFlight?.events.push(event);
-    if (snapshot.value !== null) {
-      const value = applyEvent(snapshot.value, event);
+    const before = snapshot.value;
+    if (before !== null) {
+      const value = applyEvent(before, event);
       publish({ value, gone: value === null });
     }
-    if (options.needsRefresh?.(event) === true) {
+    if (options.needsRefresh?.(event, before) === true) {
       refresh();
     }
   }

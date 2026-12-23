@@ -719,6 +719,15 @@ describe("RATE_LIMIT_POLICIES and resolveRateLimit", () => {
       resetOnSuccess: false,
     },
     {
+      policy: "threadList",
+      maxEnvVar: "THREAD_LIST_RATE_LIMIT_MAX",
+      windowEnvVar: "THREAD_LIST_RATE_LIMIT_WINDOW_SECONDS",
+      defaultMaxAttempts: 300,
+      defaultWindowSeconds: 60,
+      partition: "user",
+      resetOnSuccess: false,
+    },
+    {
       policy: "channelMembership",
       maxEnvVar: "CHANNEL_MEMBERSHIP_RATE_LIMIT_MAX",
       windowEnvVar: "CHANNEL_MEMBERSHIP_RATE_LIMIT_WINDOW_SECONDS",

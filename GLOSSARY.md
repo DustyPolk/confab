@@ -168,6 +168,10 @@ _Avoid_: File, upload
 A live Message highlighted at the Conversation level for quick reference by Conversation members.
 _Avoid_: Bookmark, starred message
 
+**Threads view**:
+The list of the **Threads** that a **Member** takes part in: they wrote the root Message or a Reply, or were mentioned in one. Only Threads with a live Reply that they can open now are in it.
+_Avoid_: Inbox, followed threads, subscriptions
+
 **Later list**:
 The live Messages that a **Member** saved for themselves to come back to. Only they can see it, and it shows only what they can open now.
 _Avoid_: Bookmarks, saved items, favorites

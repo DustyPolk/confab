@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { ConversationReadState, ConversationSummary } from "../../src/shared/api";
+import { UNREAD_THREADS_CAP } from "../../src/shared/read-state";
 import type {
   ConversationUpdatedPayload,
   MessageCreatedPayload,
@@ -13,7 +14,9 @@ import {
   applyNotificationPreferenceToSummaries,
   applySidebarEvent,
   computeAlertUnreadCount,
+  countUnreadThreads,
   replaySidebarEvents,
+  replaySidebarEventsWithMatch,
   sortConversationSummaries,
   type SidebarRealtimeEvent,
 } from "../../src/web/conversation-state";
@@ -41,6 +44,7 @@ function channelSummary(
     unreadCount: 0,
     unreadMentionCount: 0,
     unreadThreadReplyCount: 0,
+    unreadThreads: [],
     notificationPreference: "mentions",
     ...overrides,
   };
@@ -68,6 +72,7 @@ function dmSummary(
     unreadCount: 0,
     unreadMentionCount: 0,
     unreadThreadReplyCount: 0,
+    unreadThreads: [],
     notificationPreference: "all",
     ...overrides,
   };
@@ -585,12 +590,14 @@ describe("notification-preference.updated and computeAlertUnreadCount", () => {
       unreadCount: 4,
       unreadMentionCount: 1,
       unreadThreadReplyCount: 2,
+      unreadThreads: [],
     });
     const reloadedAll = channelSummary("cnv_all_reload", "all-reload", {
       notificationPreference: "all",
       unreadCount: 1,
       unreadMentionCount: 0,
       unreadThreadReplyCount: 2,
+      unreadThreads: [],
     });
     const liveAllReplies = new Map([
       ["cnv_all_reload", 2],
@@ -609,5 +616,57 @@ describe("notification-preference.updated and computeAlertUnreadCount", () => {
       ],
     ]);
     expect(computeAlertUnreadCount([reloadedMentions], liveTracked)).toBe(4);
+  });
+});
+
+describe("the unread Threads of a Conversation", () => {
+  const threadRead = (rootMessageId: string, unreadReplyCount: number, participant = true): ReadStateUpdatedEvent => ({
+    type: "read-state.updated",
+    payload: {
+      conversationId: "cnv_a",
+      conversationReadState: null,
+      threadReadState: {
+        conversationId: "cnv_a",
+        rootMessageId,
+        participant,
+        readSequence: 1,
+        latestSequence: 9,
+        unreadReplyCount,
+        unreadMentionCount: 0,
+      },
+    },
+  });
+  const unreadAfter = (unreadThreads: string[], event: ReadStateUpdatedEvent) =>
+    applySidebarEvent([channelSummary("cnv_a", "a", { unreadThreads }), channelSummary("cnv_b", "b")], event).map(
+      (conversation) => conversation.unreadThreads,
+    );
+
+  it("follow each Thread's read state, and count it once", () => {
+    expect(unreadAfter(["r1"], threadRead("r2", 1))).toEqual([["r1", "r2"], []]);
+    expect(unreadAfter(["r1"], threadRead("r1", 5))).toEqual([["r1"], []]);
+    expect(unreadAfter(["r1", "r2"], threadRead("r1", 0))).toEqual([["r2"], []]);
+    expect(unreadAfter(["r1"], threadRead("r1", 2, false))).toEqual([[], []]);
+  });
+
+  it("ask the server once a full set has room again", () => {
+    const full = Array.from({ length: UNREAD_THREADS_CAP }, (_, index) => `r${index}`);
+    const conversations = [channelSummary("cnv_a", "a", { unreadThreads: full })];
+    const more = replaySidebarEventsWithMatch(conversations, [threadRead("new", 1)]);
+    expect(more.hasUnmatched).toBe(false);
+    expect(more.conversations[0]!.unreadThreads).toHaveLength(UNREAD_THREADS_CAP);
+    expect(replaySidebarEventsWithMatch(conversations, [threadRead("r1", 0)]).hasUnmatched).toBe(true);
+  });
+
+  it("are counted for the badge, but not in muted Conversations or archived Channels", () => {
+    const unreadThreads = ["r1", "r2"];
+    const archived = channelSummary("cnv_c", "c", { unreadThreads });
+    expect(
+      countUnreadThreads([
+        channelSummary("cnv_a", "a", { unreadThreads, notificationPreference: "mentions" }),
+        channelSummary("cnv_b", "b", { unreadThreads, notificationPreference: "muted" }),
+        { ...archived, channel: { ...archived.channel!, archivedAt: "2026-12-23T12:00:00.000Z" } },
+      ]),
+    ).toBe(2);
+    expect(countUnreadThreads(null)).toBe(0);
   });
 });

@@ -101,6 +101,7 @@ function channelConversation(
     unreadCount: 0,
     unreadMentionCount: 0,
     unreadThreadReplyCount: 0,
+    unreadThreads: [],
     notificationPreference,
   };
 }
@@ -127,6 +128,7 @@ function dmConversation(
     unreadCount: 0,
     unreadMentionCount: 0,
     unreadThreadReplyCount: 0,
+    unreadThreads: [],
     notificationPreference,
   };
 }

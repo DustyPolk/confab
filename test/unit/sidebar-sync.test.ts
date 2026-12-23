@@ -40,6 +40,7 @@ function channelSummary(
     unreadCount: 0,
     unreadMentionCount: 0,
     unreadThreadReplyCount: 0,
+    unreadThreads: [],
     notificationPreference: "mentions",
     ...overrides,
   };
@@ -67,6 +68,7 @@ function dmSummary(
     unreadCount: 0,
     unreadMentionCount: 0,
     unreadThreadReplyCount: 0,
+    unreadThreads: [],
     notificationPreference: "all",
     ...overrides,
   };
@@ -571,12 +573,14 @@ describe("createSidebarSyncStore", () => {
             unreadCount: 3,
             unreadMentionCount: 1,
             unreadThreadReplyCount: serverThreadReplies,
+            unreadThreads: [],
           }),
           channelSummary("cnv_all", "all", {
             notificationPreference: "all",
             unreadCount: 0,
             unreadMentionCount: 0,
             unreadThreadReplyCount: 0,
+            unreadThreads: [],
           }),
         ],
       }),
@@ -788,6 +792,38 @@ describe("a saved list", () => {
     const { conversations, refreshedAt } = store.getSnapshot();
     expect(conversations?.map(({ id }) => id)).toEqual(["cnv_general"]);
     expect(refreshedAt).toBeLessThanOrEqual(before);
+    store.dispose();
+  });
+
+  it("keeps the unread Threads current from events, also ones that arrive during a load", async () => {
+    const loaded = createDeferred<{ conversations: ConversationSummary[] }>();
+    const transport = createInMemoryWebTransport({ fetchConversations: () => loaded.promise });
+    const store = createSidebarSyncStore({ transport });
+    const emit = (rootMessageId: string, unreadReplyCount: number): void =>
+      transport.realtime.emit({
+        type: "read-state.updated",
+        payload: {
+          conversationId: "cnv_general",
+          conversationReadState: null,
+          threadReadState: {
+            conversationId: "cnv_general",
+            rootMessageId,
+            participant: true,
+            readSequence: 1,
+            latestSequence: 9,
+            unreadReplyCount,
+            unreadMentionCount: 0,
+          },
+        },
+      });
+    const unread = () => store.getSnapshot().conversations?.[0]?.unreadThreads;
+    emit("r2", 1);
+    loaded.resolve({
+      conversations: [channelSummary("cnv_general", "general", { unreadThreads: ["r1"] })],
+    });
+    await vi.waitFor(() => expect(unread()).toEqual(["r1", "r2"]));
+    emit("r1", 0);
+    expect(unread()).toEqual(["r2"]);
     store.dispose();
   });
 });

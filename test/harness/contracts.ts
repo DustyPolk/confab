@@ -65,6 +65,7 @@ const CONVERSATION_KEYS = [
   "unreadCount",
   "unreadMentionCount",
   "unreadThreadReplyCount",
+  "unreadThreads",
 ] as const;
 const NOTIFICATION_PREFERENCE_KEYS = ["conversationId", "level"] as const;
 const ATTACHMENT_KEYS = ["byteSize", "contentType", "filename", "id"] as const;
@@ -308,6 +309,8 @@ export function assertConversationSummary(
     !isNonNegativeInteger(record.unreadCount) ||
     !isNonNegativeInteger(record.unreadMentionCount) ||
     !isNonNegativeInteger(record.unreadThreadReplyCount) ||
+    !Array.isArray(record.unreadThreads) ||
+    !record.unreadThreads.every(isNonEmptyString) ||
     !isNotificationPreferenceLevel(record.notificationPreference)
   ) {
     fail(response, "Response is missing a valid Conversation summary");

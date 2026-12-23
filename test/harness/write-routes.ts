@@ -1,5 +1,5 @@
 /**
- * Every API route that changes something, searches, or reads the Later list, with a request that its
+ * Every API route that changes something, searches, or reads the Later list or the Threads view, with a request that its
  * rate limit counts, or the reason it has none (rule S9 in docs/security-model.md).
  *
  * Two tests read this list. `test/unit/worker/route-rate-limits.test.ts` fails when a route is missing
@@ -199,6 +199,7 @@ export const WRITE_ROUTES: Readonly<Record<string, WriteRoute>> = {
 
   // Later list. Its reads count too.
   "GET /api/later": {},
+  "GET /api/threads": {},
   "GET /api/later/ids": {},
   "PUT /api/later/:messageId": { json: {} },
   "DELETE /api/later/:messageId": {},

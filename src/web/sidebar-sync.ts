@@ -19,6 +19,7 @@ import {
   applyConversationUpdated,
   applyMessageActivity,
   applyNotificationPreferenceToSummaries,
+  applyThreadReadStateToSummaries,
   computeAlertUnreadCount,
   replaySidebarEventsWithMatch,
   type SidebarRealtimeEvent,
@@ -503,6 +504,13 @@ export function createSidebarSyncStore(options: CreateSidebarSyncOptions): Sideb
         const existing = conversations?.find((entry) => entry.id === threadState.conversationId);
         if (existing !== undefined && existing.unreadThreadReplyCount > 0) {
           scheduleRefresh();
+        }
+        if (conversations !== null) {
+          const update = applyThreadReadStateToSummaries(conversations, threadState);
+          conversations = update.conversations;
+          if (!update.matched) {
+            scheduleRefresh();
+          }
         }
       }
       if (readState === null) {

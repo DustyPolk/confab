@@ -44,6 +44,9 @@ export const NewDirectMessagePage = laterScreen(() =>
 export const SearchPage = laterScreen(() =>
   import("./SearchPage").then((module) => module.SearchPage),
 );
+export const ThreadsPage = laterScreen(() =>
+  import("./ThreadsPage").then((module) => module.ThreadsPage),
+);
 export const TwoFactorSettings = laterScreen(() =>
   import("./TwoFactorSettings").then((module) => module.TwoFactorSettings),
 );
@@ -71,6 +74,7 @@ export async function loadLaterScreens(
 ): Promise<void> {
   const screens = [
     SearchPage,
+    ThreadsPage,
     MentionsPage,
     LaterListPage,
     NewDirectMessagePage,

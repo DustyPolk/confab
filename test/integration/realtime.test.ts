@@ -2149,6 +2149,7 @@ describe("conversation.updated fanout", () => {
             unreadCount: 0,
             unreadMentionCount: 0,
             unreadThreadReplyCount: 0,
+            unreadThreads: [],
             notificationPreference: "mentions",
           });
         }

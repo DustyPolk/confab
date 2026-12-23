@@ -49,6 +49,7 @@ import type {
   SendReplyResponse,
   SendTestEmailResponse,
   SignedInDevicesResponse,
+  ThreadListResponse,
   ThreadResponse,
   ThreadReadResponse,
   UnpinMessageResponse,
@@ -576,6 +577,24 @@ export function fetchMentions(options: FetchMentionsOptions = {}): Promise<Menti
   return requestJson<MentionListResponse>(`/api/mentions${suffix}`, {
     method: "GET",
     signal: options.signal,
+  });
+}
+
+/** GET /api/threads: one page of the Threads the acting Member takes part in, newest Reply first. */
+export function fetchThreadsPage(
+  { unreadOnly, before }: { unreadOnly: boolean; before: string | null },
+  signal?: AbortSignal,
+): Promise<ThreadListResponse> {
+  const query = new URLSearchParams();
+  if (unreadOnly) {
+    query.set("unread", "true");
+  }
+  if (before !== null) {
+    query.set("before", before);
+  }
+  return requestJson<ThreadListResponse>(`/api/threads${query.size === 0 ? "" : `?${query}`}`, {
+    method: "GET",
+    signal,
   });
 }
 

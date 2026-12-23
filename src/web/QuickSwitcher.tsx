@@ -15,6 +15,7 @@ import {
   HashIcon,
   LockIcon,
   MailIcon,
+  ReplyThreadIcon,
   SearchIcon,
   SlidersIcon,
   UsersIcon,
@@ -30,6 +31,7 @@ import {
   DIRECT_MESSAGE_NEW_PATH,
   HOME_PATH,
   LATER_PATH,
+  THREADS_PATH,
   MENTIONS_PATH,
   SEARCH_PATH,
   buildSearchPath,
@@ -82,7 +84,7 @@ type QuickSwitcherItem =
       title: string;
       searchText: string;
       meta: string;
-      icon: "mentions" | "later" | "search" | "directory" | "new_dm" | "members" | "invites" | "workspace";
+      icon: "threads" | "mentions" | "later" | "search" | "directory" | "new_dm" | "members" | "invites" | "workspace";
     };
 
 /**
@@ -160,6 +162,15 @@ export function QuickSwitcher({
         searchText: "search messages find files attachments",
         meta: `Full-text Search (${formatShortcut(["mod", "shift"], "F")})`,
         icon: "search",
+      },
+      {
+        kind: "action",
+        id: "action:threads",
+        path: THREADS_PATH,
+        title: "Threads",
+        searchText: "threads replies unread",
+        meta: "Threads you take part in",
+        icon: "threads",
       },
       {
         kind: "action",
@@ -306,6 +317,8 @@ export function QuickSwitcher({
         return <DirectMessageAvatar people={item.people} size="xs" />;
       case "action":
         switch (item.icon) {
+          case "threads":
+            return <ReplyThreadIcon size={15} />;
           case "mentions":
             return <AtSignIcon size={15} />;
           case "later":

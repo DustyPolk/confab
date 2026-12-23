@@ -35,6 +35,7 @@ import { readDirectMessageSummaries } from "./dm-summary";
 import { latestRootMessageCreatedAt } from "./messages";
 import {
   countUnreadConversationThreadReplies,
+  listUnreadThreads,
   readConversationReadState,
 } from "./read-state";
 import type { DomainSqlStorage } from "./sql-storage";
@@ -129,6 +130,7 @@ function directMessageConversationSummary(
     unreadCount: readState.unreadCount,
     unreadMentionCount: readState.unreadMentionCount,
     unreadThreadReplyCount: countUnreadConversationThreadReplies(sql, conversationId, actingUserId),
+    unreadThreads: listUnreadThreads(sql, conversationId, actingUserId),
     notificationPreference: readNotificationPreference(
       sql,
       actingUserId,
@@ -170,6 +172,7 @@ function channelConversationSummary(
     unreadCount: readState.unreadCount,
     unreadMentionCount: readState.unreadMentionCount,
     unreadThreadReplyCount: countUnreadConversationThreadReplies(sql, channel.id, actingUserId),
+    unreadThreads: listUnreadThreads(sql, channel.id, actingUserId),
     notificationPreference: readNotificationPreference(
       sql,
       actingUserId,
