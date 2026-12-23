@@ -1830,3 +1830,101 @@
   max-height: none;
   box-shadow: none;
 }
+
+/* Quiet hours and Pause: the mark, the dialog, and the settings */
+
+.alerts-off-mark {
+  display: inline-flex;
+  flex: 0 0 auto;
+  color: var(--sidebar-text-muted);
+}
+
+.tab-bar-item .alerts-off-mark {
+  position: absolute;
+  top: 2px;
+  left: calc(50% + 12px);
+  color: inherit;
+}
+
+.alerts-off-item {
+  display: flex;
+  flex-direction: column;
+  text-align: left;
+}
+
+.alerts-off-until {
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  font-weight: 400;
+}
+
+.pause-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.alerts-off-notice-text {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--text-strong);
+}
+
+.alerts-off-notice-text svg {
+  flex: 0 0 auto;
+}
+
+.quiet-hours-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.quiet-hours-times {
+  display: flex;
+  gap: var(--space-3);
+}
+
+.quiet-hours-times .field {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.quiet-hours-days {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.quiet-hours-days legend {
+  margin-bottom: var(--space-1);
+  padding: 0;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+
+.quiet-hours-days label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: 28px;
+  cursor: pointer;
+}
+
+.quiet-hours-days input {
+  accent-color: var(--accent);
+}
+
+.quiet-hours-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
+.profile-notifications-scope {
+  margin-top: var(--space-4);
+}

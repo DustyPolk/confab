@@ -264,6 +264,7 @@ describe("createBrowserAlertController", () => {
 
     const controller = createBrowserAlertController({
       adapter,
+      areAlertsOff: () => false,
       getCurrentUserId: () => "usr_bob",
       getActiveConversationId: () => activeConversationId,
       getConversations: () => conversations,
@@ -396,6 +397,37 @@ describe("createBrowserAlertController", () => {
     expect(navigated).toEqual(["/channels/alerts", "/", "/dm/cnv_dm_alice"]);
   });
 
+  it("holds everything back while alerts are off, except a Reminder, and sends nothing later", () => {
+    const adapter = createSpyAdapter({ permission: "granted", hidden: true });
+    saveDeviceNotificationSettings(adapter, { desktopEnabled: true, soundEnabled: true });
+    let off = true;
+    const controller = createBrowserAlertController({
+      adapter,
+      areAlertsOff: () => off,
+      getCurrentUserId: () => "usr_bob",
+      getActiveConversationId: () => null,
+      getConversations: () => [dmConversation("cnv_dm_alice", "alice", "Alice", "all")],
+      onNavigate: () => undefined,
+    });
+    const send = (id: string, sequence: number): void =>
+      controller.handleRealtimeEvent(
+        messageCreated(makeMessage({ id, conversationId: "cnv_dm_alice", sequence, body: id })),
+      );
+    send("held back", 1);
+    expect([adapter.notifications.length, adapter.chimeCount]).toEqual([0, 0]);
+
+    const alert = { title: "Reminder", body: "Call Ada", tag: "t", path: "/later" };
+    controller.handleRealtimeEvent({
+      type: "later.updated",
+      payload: { messageId: "msg_1", saved: true, reminder: null, alert },
+    });
+    expect([adapter.notifications.length, adapter.chimeCount]).toEqual([1, 1]);
+
+    off = false;
+    send("on again", 2);
+    expect(adapter.notifications.map(({ body }) => body)).toEqual(["Call Ada", "on again"]);
+  });
+
   it("alerts on Replies in participated Threads under 'mentions' (via read-state.updated correlation) and navigates to the Thread on click", () => {
     const adapter = createSpyAdapter({ permission: "granted", hidden: false });
     saveDeviceNotificationSettings(adapter, { desktopEnabled: true, soundEnabled: true });
@@ -406,6 +438,7 @@ describe("createBrowserAlertController", () => {
 
     const controller = createBrowserAlertController({
       adapter,
+      areAlertsOff: () => false,
       getCurrentUserId: () => "usr_bob",
       getActiveConversationId: () => "cnv_other",
       getConversations: () => [general, dmAlice],
@@ -493,6 +526,7 @@ describe("createBrowserAlertController", () => {
 
     const controller = createBrowserAlertController({
       adapter,
+      areAlertsOff: () => false,
       getCurrentUserId: () => "usr_bob",
       getActiveConversationId: () => "cnv_general",
       getConversations: () => [alertsRoom],
@@ -529,6 +563,7 @@ describe("createBrowserAlertController", () => {
     const opened: string[] = [];
     const controller = createBrowserAlertController({
       adapter,
+      areAlertsOff: () => false,
       getCurrentUserId: () => "usr_bob",
       getActiveConversationId: () => "cnv_quiet",
       getConversations: () => [channelConversation("cnv_quiet", "quiet", "muted")],
@@ -579,6 +614,7 @@ describe("createBrowserAlertController", () => {
     const navigated: string[] = [];
     const controller = createBrowserAlertController({
       adapter,
+      areAlertsOff: () => false,
       getCurrentUserId: () => "usr_bob",
       getActiveConversationId: () => "cnv_general",
       getConversations: () => sidebarStore.getSnapshot().conversations,

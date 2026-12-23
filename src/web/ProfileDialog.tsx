@@ -19,6 +19,7 @@ import {
   uploadAvatar,
 } from "./api";
 import { AvatarCropper } from "./AvatarCropper";
+import type { AlertSettingsControl } from "./alert-settings-control";
 import type {
   BrowserAlertController,
   BrowserNotificationPermission,
@@ -27,7 +28,7 @@ import { CloseIcon } from "./Icons";
 import { PushNotificationSetting } from "./PushNotificationSetting";
 import type { PushStore } from "./push-store";
 import { SignedInDevices } from "./SignedInDevices";
-import { BotsPanel, TwoFactorSettings } from "./later-screens";
+import { BotsPanel, QuietHoursSetting, TwoFactorSettings } from "./later-screens";
 import { useUserIdentity } from "./user-identity";
 import { UserAvatar } from "./UserAvatar";
 import { isTouchPrimary } from "./touch";
@@ -64,6 +65,7 @@ interface ProfileDialogProps {
   initialTab: ProfileTab;
   session: AuthSessionResponse;
   alertController: BrowserAlertController;
+  alertSettings: AlertSettingsControl;
   pushStore: PushStore;
   onSessionChange: (session: AuthSessionResponse) => void;
   onSignedOut: () => void;
@@ -77,13 +79,14 @@ interface ProfileDialogProps {
  *   the left, and a 148x148 Avatar preview with upload/crop/remove on the right.
  * - Password: clean current/new password form, and two-factor sign-in.
  * - Devices: where the Member is signed in.
- * - Notifications: this browser's alert settings.
+ * - Notifications: the Member's Quiet hours, and this browser's alert settings.
  * - Bots: the Member's bots and their keys.
  */
 export function ProfileDialog({
   initialTab,
   session,
   alertController,
+  alertSettings,
   pushStore,
   onSessionChange,
   onSignedOut,
@@ -796,8 +799,10 @@ export function ProfileDialog({
               aria-labelledby="profile-tab-notifications"
               className="profile-notifications-panel"
             >
-              <p className="field-hint">
-                These alert settings apply to this browser only. Per-Conversation mute and mention
+              <QuietHoursSetting control={alertSettings} onSignedOut={onSignedOut} />
+
+              <p className="field-hint profile-notifications-scope">
+                The settings below apply to this browser only. Per-Conversation mute and mention
                 preferences sync automatically across all your devices.
               </p>
 

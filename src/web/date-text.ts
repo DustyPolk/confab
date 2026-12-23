@@ -27,3 +27,16 @@ export function dateText(options = DATE_AND_TIME): (date: Date) => string {
     return formatter.format(date);
   };
 }
+
+const timeOfDay = dateText({ hour: "numeric", minute: "2-digit" });
+const dayAndTime = dateText({
+  weekday: "short",
+  month: "short",
+  day: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+});
+
+/** When something ends: the time, and the day too unless that is today. */
+export const endText = (end: Date, now: Date): string =>
+  end.toDateString() === now.toDateString() ? timeOfDay(end) : dayAndTime(end);

@@ -196,8 +196,15 @@ export function createPushStore(options: {
         return { status: "off" };
       }),
     sendTest: () =>
-      run("Could not send a test notification. Please try again.", async () => ({
-        notice: TEST_NOTICES[(await api.sendTest()).status],
-      })),
+      run("Could not send a test notification. Please try again.", async () => {
+        const { status, alertsOff } = await api.sendTest();
+        const notice = TEST_NOTICES[status];
+        return {
+          notice:
+            alertsOff && status === "sent"
+              ? { ...notice, text: `${notice.text} Your notifications are off right now, so nothing else arrives.` }
+              : notice,
+        };
+      }),
   };
 }

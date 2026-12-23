@@ -2,7 +2,7 @@
 import type { CustomStatus, CustomStatusListResponse } from "../shared/api";
 import { customStatusCounts } from "../shared/custom-status";
 import type { RealtimeEvent } from "../shared/realtime";
-import { dateText } from "./date-text";
+import { endText } from "./date-text";
 
 /** Everyone's Custom status by User ID. Who has none is not in it. */
 export type CustomStatuses = ReadonlyMap<string, CustomStatus>;
@@ -64,24 +64,10 @@ const TEXT_ONLY_EMOJI = "💬";
 
 export const statusEmoji = ({ emoji }: CustomStatus): string => emoji ?? TEXT_ONLY_EMOJI;
 
-const timeOfDay = dateText({ hour: "numeric", minute: "2-digit" });
-const dayAndTime = dateText({
-  weekday: "short",
-  month: "short",
-  day: "numeric",
-  hour: "numeric",
-  minute: "2-digit",
-});
-
 /** The text, or the emoji without one, and when it ends. */
 export function describeStatus({ emoji, text, endsAt }: CustomStatus, now: Date): string {
   const what = text === "" ? (emoji ?? "") : text;
-  if (endsAt === null) {
-    return what;
-  }
-  const end = new Date(endsAt);
-  const time = end.toDateString() === now.toDateString() ? timeOfDay(end) : dayAndTime(end);
-  return `${what} · until ${time}`;
+  return endsAt === null ? what : `${what} · until ${endText(new Date(endsAt), now)}`;
 }
 
 export type StatusEnd = "30m" | "1h" | "today" | "week" | "never" | "custom";

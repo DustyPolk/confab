@@ -78,7 +78,7 @@ are ever sent.
 
 | Method and path | Access | Behavior |
 | --- | --- | --- |
-| `GET /api/opening?at=<address>` | Public | Everything the web app needs to open, in one answer. Always `200` with `setupRequired`, `emailEnabled`, and `opened`. `opened` is `null` without an active session. Otherwise it holds `session` (as `GET /api/auth/me`), `conversations` (as `GET /api/conversations`), `laterIds` (as `GET /api/later/ids`), `customStatuses` (as `GET /api/custom-statuses`), `mark` for the first WebSocket, `keepsDeviceCopy` (whether this session may keep Messages on the device), and `twoFactor` (as `GET /api/auth/me/two-factor`). When `at` is the address of a Channel or DM (path and query string), `channels` holds `GET /api/channels` (only for a Channel the caller is not in), and `conversation` holds its `id`, newest or `?message=` page of `messages`, `members` (for a DM, `GET /api/members`), `pins`, and the `?thread=` Thread. Each part has the body and the access rules of the route it saves a request to, read in one transaction. `conversation` is `null` for one the caller is not in, exactly as for one that does not exist. Refreshes the rolling session cookie. |
+| `GET /api/opening?at=<address>` | Public | Everything the web app needs to open, in one answer. Always `200` with `setupRequired`, `emailEnabled`, and `opened`. `opened` is `null` without an active session. Otherwise it holds `session` (as `GET /api/auth/me`), `conversations` (as `GET /api/conversations`), `laterIds` (as `GET /api/later/ids`), `customStatuses` (as `GET /api/custom-statuses`), `alertSettings` (as `GET /api/auth/me/alert-settings`), `mark` for the first WebSocket, `keepsDeviceCopy` (whether this session may keep Messages on the device), and `twoFactor` (as `GET /api/auth/me/two-factor`). When `at` is the address of a Channel or DM (path and query string), `channels` holds `GET /api/channels` (only for a Channel the caller is not in), and `conversation` holds its `id`, newest or `?message=` page of `messages`, `members` (for a DM, `GET /api/members`), `pins`, and the `?thread=` Thread. Each part has the body and the access rules of the route it saves a request to, read in one transaction. `conversation` is `null` for one the caller is not in, exactly as for one that does not exist. Refreshes the rolling session cookie. |
 | `GET /api/setup` | Public | Reports `{ "setupRequired": boolean, "emailEnabled": boolean }`; `emailEnabled` is the one fact the sign-in page needs to offer "Forgot password?". Reveals no token, mail setting, or Workspace/user data. |
 | `POST /api/setup` | Public while unconfigured | Requires a same-origin `Origin`; is throttled; accepts `setupToken`, `workspaceName`, `email`, `handle`, `displayName`, `password`; creates the Workspace, Admin, session, and `#general` atomically; returns `201` with the session state and `Set-Cookie`. |
 | `POST /api/auth/login` | Public | Requires a same-origin `Origin`; is throttled; accepts `email`, `password`, an optional `code` (from the authenticator app, or a recovery code), and an optional `keepsDeviceCopy` (`false` when the device must keep nothing; default `true`); verifies the password for an active Membership and starts a fresh session; returns the session state with `Set-Cookie`. Wrong password, unknown email, and deactivated Membership all return the same generic `401 invalid_credentials` with no cookie. With the right password, a Member who uses two-factor sign-in gets `401 two_factor_required` without a `code` and `401 two_factor_wrong_code` for a wrong or used one, also with no cookie. Wrong app codes are throttled per User (`TWO_FACTOR_CODE_RATE_LIMIT_*`, `10 / 3600s`). |
@@ -114,6 +114,9 @@ are ever sent.
 | `DELETE /api/auth/me/admin-reset/:resetId` | Active session | Requires a same-origin `Origin` and is throttled per Member (`ADMIN_RESET_CANCEL_RATE_LIMIT_*`, `20 / 900s`); cancels that link. Any other id is `404 password_reset_not_found`. |
 | `GET /api/custom-statuses` | Active session | Everyone's Custom status that counts now: `{ "customStatuses": [{ "userId", "customStatus": { "emoji", "text", "endsAt" } }] }`. See [Custom status](#custom-status). |
 | `PUT /api/auth/me/custom-status`, `DELETE /api/auth/me/custom-status` | Active session | Sets or clears the caller's own. See [Custom status](#custom-status). |
+| `GET /api/auth/me/alert-settings` | Active session | The caller's own Quiet hours and Pause. See [Quiet hours and Pause](#quiet-hours-and-pause). |
+| `PUT /api/auth/me/quiet-hours`, `DELETE /api/auth/me/quiet-hours` | Active session | Sets or removes the caller's own Quiet hours. |
+| `PUT /api/auth/me/pause`, `DELETE /api/auth/me/pause` | Active session | Pauses the caller's alerts, or turns them on again, also during Quiet hours. |
 | `GET /api/channels` | Active session | Lists public Channels including `#general` with `{ "id", "slug", "visibility", "isGeneral", "joined", "topic", "archivedAt", "previousSlugs" }`, ordered `#general` first then slug. Private Channels are never listed. |
 | `POST /api/channels` | Active session | Requires a same-origin `Origin`; accepts `slug` (1–50 lowercase letters, digits, or hyphens, trimmed and lowercased) and `visibility` (`public`/`private`), rejects reserved `general`, duplicates (`409 slug_taken`), and unsupported fields; atomically creates the Channel and the creator's membership and returns `201 { "channel": { … } }`. |
 | `PATCH /api/channels/:channelId/name` | Channel member | Renames a Channel. See [Renaming and archiving](#renaming-and-archiving). |
@@ -1703,7 +1706,7 @@ replay log and mutations remain HTTP-only.
   `reaction.updated`, `conversation.updated`, `channel-members.updated`, `read-state.updated`,
   `user.updated`, `presence.snapshot`, `presence.updated`, `presence.changed`, `pin.updated`, `project.updated`,
   `task.updated`, `whiteboard.updated`, `note.updated`, `notification-preference.updated`,
-  `admin-reset.updated`, `two-factor.updated`, `later.updated`, `opening.outdated`, and `session.revoked`; ticket 17
+  `admin-reset.updated`, `two-factor.updated`, `later.updated`, `alert-settings.updated`, `opening.outdated`, and `session.revoked`; ticket 17
   fills the reserved Mention counts and adds targeted Mention/participation read-state updates
   (Mention data already rides the Message payloads below).
   Ticket 13 adds no new event type: every Message payload carries the canonical Message DTO
@@ -2299,7 +2302,8 @@ subscription belongs to the calling session.
   answers `422`.
 - `DELETE /api/push/subscription` removes the session's device.
 - `POST /api/push/test` sends one test notification and returns `{ status: "sent" | "failed" |
-  "gone" }`. It counts against the Message send limit.
+  "gone", alertsOff }`. It counts against the Message send limit. It also arrives while
+  [Quiet hours or a Pause](#quiet-hours-and-pause) hold other alerts back, and `alertsOff` says whether they do.
 - `PUT` and `POST` answer `409 push_not_configured` when push is off.
 
 Three seconds after a Message is created, the devices of the Members it alerts receive a title, up
@@ -2332,6 +2336,34 @@ Governed by [ADR-0007](adr/0007-ephemeral-websocket-presence.md):
   on sign-out and refreshing from `presence.snapshot` on reconnect) and renders a green online dot
   on `UserAvatar` in DM sidebar rows, DM headers, `MemberPicker`, and `ChannelMembersPanel` — never
   on deactivated Users.
+
+## Quiet hours and Pause
+
+When Confab doesn't alert a Member. Both belong to the Member, not to a device, and only the Member can see them. Migration
+45 adds `alert_settings`, with at most one row for each Member.
+
+- **The settings:** `{ "alertSettings": { "quietHours", "pausedUntil", "alertsOnUntil" } }`, each `null` when unset. Every
+  route below returns them.
+- **Quiet hours (`PUT /api/auth/me/quiet-hours`, body `{ "start", "end", "days", "timeZone" }`):** `start` and `end` are
+  `HH:MM`, and must differ. An end before the start is on the next day, and the hours belong to the day they start on.
+  `days` holds 1 to 7 different numbers, 0 for Sunday. `timeZone` is an IANA name that the server knows, such as
+  `Europe/Paris`; an offset is refused. `DELETE` removes them.
+- **Pause (`PUT /api/auth/me/pause`, body `{ "until" }`):** a UTC instant in the future, at most 31 days ahead.
+- **Turning alerts on (`DELETE /api/auth/me/pause`):** ends a Pause. During Quiet hours, `alertsOnUntil` becomes the end of
+  those hours, and they don't count until then. New Quiet hours or a new Pause clear it.
+- **What they hold back:** push notifications, desktop notifications, and the sound of new Messages, with direct Mentions,
+  `@channel`, `@here`, and DMs. Nothing is sent when they end. Unread marks, badges, and the tab title stay as they are.
+  [Reminders](#later-list) alert anyway.
+- **When it is asked:** `alertsOffUntil` in `src/shared/quiet-hours.ts` answers for the server and the app. The server
+  asks when a push goes out, three seconds after the Message. The clocks of the time zone count, so Quiet hours follow
+  summer time. A time that the clocks skip counts as much later as they skip, and one that comes twice counts the first time.
+- **Privacy:** the settings are in the caller's own routes and `GET /api/opening`, and in `alert-settings.updated`, which
+  only the Member's own connections get. No list, other event, or Admin page has them.
+- **Rate limit:** the changes share `PROFILE_UPDATE_RATE_LIMIT_*` with the Display name. Bots can't have any.
+- **Web app:** "Pause notifications" is in the Member's own menu, and Quiet hours are in the Notifications settings. While
+  alerts are off, a crossed-out bell stands by the Member's own name (on a phone, on the You tab), and the menu and the
+  settings say until when and offer to turn them on. When the device is in another time zone than the stored one, the
+  settings say so and offer to change it. Nothing changes by itself.
 
 ## Custom status
 

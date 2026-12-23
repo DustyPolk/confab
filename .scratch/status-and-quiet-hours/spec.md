@@ -1,6 +1,6 @@
 # Custom status and quiet hours
 
-**Status:** ready-for-agent
+**Status:** done
 
 Members can't say that they are away or busy, and a phone with push notifications on can ring at night. This
 ships in two pull requests that don't depend on each other:

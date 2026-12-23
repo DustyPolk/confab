@@ -5,7 +5,7 @@ import { dateText } from "./date-text";
 const MINUTE_MS = 60_000;
 const MORNING_HOUR = 9;
 
-const timeOfDay = dateText({ hour: "numeric", minute: "2-digit" });
+export const timeOfDayText = dateText({ hour: "numeric", minute: "2-digit" });
 const dayAndTime = dateText({
   weekday: "short",
   month: "short",
@@ -21,7 +21,7 @@ export interface ReminderChoice {
 }
 
 /** 9:00 on the clock that many days from now, also across a change to or from summer time. */
-function morningIn(days: number, now: Date): Date {
+export function morningIn(days: number, now: Date): Date {
   return new Date(now.getFullYear(), now.getMonth(), now.getDate() + days, MORNING_HOUR);
 }
 
@@ -33,8 +33,8 @@ export function reminderChoices(now: Date): ReminderChoice[] {
   return [
     { id: "remind-1h", label: "In 1 hour", at: inHours(1) },
     { id: "remind-3h", label: "In 3 hours", at: inHours(3) },
-    { id: "remind-tomorrow", label: `Tomorrow at ${timeOfDay(tomorrow)}`, at: tomorrow },
-    { id: "remind-monday", label: `Next Monday at ${timeOfDay(monday)}`, at: monday },
+    { id: "remind-tomorrow", label: `Tomorrow at ${timeOfDayText(tomorrow)}`, at: tomorrow },
+    { id: "remind-monday", label: `Next Monday at ${timeOfDayText(monday)}`, at: monday },
   ];
 }
 
@@ -50,6 +50,7 @@ export function toLocalInput(date: Date): string {
 export function readLocalInput(
   value: string,
   now: Date,
+  longest = { ms: REMINDER_MAX_AHEAD_MS, text: "Choose a time within the next year." },
 ): { ok: true; at: Date } | { ok: false; error: string } {
   const at = new Date(value);
   if (value === "" || Number.isNaN(at.getTime())) {
@@ -58,8 +59,8 @@ export function readLocalInput(
   if (at <= now) {
     return { ok: false, error: "Choose a time in the future." };
   }
-  if (at.getTime() - now.getTime() > REMINDER_MAX_AHEAD_MS) {
-    return { ok: false, error: "Choose a time within the next year." };
+  if (at.getTime() - now.getTime() > longest.ms) {
+    return { ok: false, error: longest.text };
   }
   return { ok: true, at };
 }

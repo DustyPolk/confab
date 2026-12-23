@@ -105,6 +105,8 @@ export interface BrowserAlertControllerOptions {
   getCurrentUserId: () => string;
   getActiveConversationId: () => string | null;
   getConversations: () => readonly ConversationSummary[] | null;
+  /** Whether Quiet hours or a Pause hold alerts back at this moment. */
+  areAlertsOff: () => boolean;
   onNavigate: (path: string) => void;
 }
 
@@ -127,13 +129,19 @@ export interface BrowserAlertController {
 /**
  * Evaluates incoming realtime events against per-Conversation Notification
  * preferences, authorship, direct Mentions / Thread participation, view
- * visibility, and per-device settings to fire desktop Notifications and chimes.
+ * visibility, Quiet hours and a Pause, and per-device settings to fire desktop Notifications and chimes.
  */
 export function createBrowserAlertController(
   options: BrowserAlertControllerOptions,
 ): BrowserAlertController {
-  const { adapter, getCurrentUserId, getActiveConversationId, getConversations, onNavigate } =
-    options;
+  const {
+    adapter,
+    getCurrentUserId,
+    getActiveConversationId,
+    getConversations,
+    areAlertsOff,
+    onNavigate,
+  } = options;
 
   let settings: DeviceNotificationSettings = loadDeviceNotificationSettings(adapter);
   let permission: BrowserNotificationPermission = adapter.getPermission();
@@ -188,6 +196,9 @@ export function createBrowserAlertController(
   }
 
   function deliverAlert(conversation: ConversationSummary, message: Message): void {
+    if (areAlertsOff()) {
+      return;
+    }
     const isHidden = adapter.isDocumentHidden();
     const activeConversationId = getActiveConversationId();
     if (!isHidden && activeConversationId === message.conversationId) {
@@ -267,7 +278,7 @@ export function createBrowserAlertController(
       handleMessageCreated(event.payload);
       return;
     }
-    // The Member picked the time of a Reminder, so what is on screen or muted doesn't matter.
+    // The Member picked the time of a Reminder, so what is on screen, muted, or held back doesn't matter.
     if (event.type === "later.updated" && event.payload.alert !== null) {
       alertDevice(event.payload.alert);
       return;

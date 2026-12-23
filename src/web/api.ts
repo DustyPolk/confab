@@ -25,6 +25,7 @@ import type {
   LogoutResponse,
   MemberDirectoryResponse,
   MembershipStatus,
+  AlertSettingsResponse,
   CustomStatus,
   CustomStatusListResponse,
   CustomStatusResponse,
@@ -42,6 +43,7 @@ import type {
   PasswordResetRequestResponse,
   PinMessageResponse,
   ReactionMutationResponse,
+  QuietHours,
   RemoveChannelMemberResponse,
   ResendInviteResponse,
   RevokeInviteResponse,
@@ -634,6 +636,37 @@ export function setCustomStatus(customStatus: CustomStatus): Promise<CustomStatu
 /** DELETE /api/auth/me/custom-status */
 export function clearCustomStatus(): Promise<CustomStatusResponse> {
   return requestJson<CustomStatusResponse>(OWN_CUSTOM_STATUS_PATH, { method: "DELETE" });
+}
+
+/** GET /api/auth/me/alert-settings: the acting Member's own Quiet hours and Pause. */
+export function fetchAlertSettings(signal?: AbortSignal): Promise<AlertSettingsResponse> {
+  return requestJson<AlertSettingsResponse>("/api/auth/me/alert-settings", { method: "GET", signal });
+}
+
+/** PUT /api/auth/me/quiet-hours */
+export function setQuietHours(quietHours: QuietHours): Promise<AlertSettingsResponse> {
+  return requestJson<AlertSettingsResponse>("/api/auth/me/quiet-hours", {
+    method: "PUT",
+    body: JSON.stringify(quietHours),
+  });
+}
+
+/** DELETE /api/auth/me/quiet-hours */
+export function removeQuietHours(): Promise<AlertSettingsResponse> {
+  return requestJson<AlertSettingsResponse>("/api/auth/me/quiet-hours", { method: "DELETE" });
+}
+
+/** PUT /api/auth/me/pause */
+export function setPause(until: Date): Promise<AlertSettingsResponse> {
+  return requestJson<AlertSettingsResponse>("/api/auth/me/pause", {
+    method: "PUT",
+    body: JSON.stringify({ until: until.toISOString() }),
+  });
+}
+
+/** DELETE /api/auth/me/pause: turns alerts on, also during Quiet hours until those end. */
+export function turnAlertsOn(): Promise<AlertSettingsResponse> {
+  return requestJson<AlertSettingsResponse>("/api/auth/me/pause", { method: "DELETE" });
 }
 
 /**
