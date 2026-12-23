@@ -10,7 +10,7 @@ body:
     id: version
     attributes:
       label: Version
-      description: Release or commit, for example 0.5.0-beta.1.
+      description: Release or commit, for example 0.6.0-beta.1.
     validations:
       required: true
   - type: dropdown
