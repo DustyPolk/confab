@@ -13,6 +13,8 @@
  * A body whose Markdown renders no visible text (only backticks, say, or
  * `~~`) is shown as its source text instead, so a result is never blank.
  *
+ * A Custom emoji stays the text it was typed as, so its name can be marked too.
+ *
  * Match positions are found in the visible text, so Markdown syntax never
  * shifts the window. The window holds at most `maxLength` visible UTF-16 units
  * and is marked with "…" at each cut end (the ellipses are extra).
@@ -48,6 +50,22 @@ function flattenBlocks(blocks: readonly BlockNode[], out: InlineNode[]): void {
         break;
     }
   }
+}
+
+/** Puts `:name:` back into the text around it, so a match may reach across it. */
+function emojiAsText(nodes: readonly InlineNode[]): InlineNode[] {
+  const result: InlineNode[] = [];
+  for (const node of nodes) {
+    const last = result.at(-1);
+    if (node.type !== "emoji" && node.type !== "text") {
+      result.push("children" in node ? { ...node, children: emojiAsText(node.children) } : node);
+    } else if (last?.type === "text") {
+      last.text += node.text;
+    } else {
+      result.push({ type: "text", text: node.text });
+    }
+  }
+  return result;
 }
 
 interface CollapseState {
@@ -167,7 +185,7 @@ export function buildSearchExcerpt(
 ): InlineNode[] {
   const flat: InlineNode[] = [];
   flattenBlocks(parseMarkdown(body), flat);
-  let nodes = collapseWhitespace(flat, { previousWasSpace: true });
+  let nodes = collapseWhitespace(emojiAsText(flat), { previousWasSpace: true });
   if (nodes.length === 0) {
     nodes = collapseWhitespace([{ type: "text", text: body }], { previousWasSpace: true });
   }

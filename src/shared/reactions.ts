@@ -70,6 +70,20 @@ const EMOJI_CORE = `(?:${PICTOGRAPHIC}${VARIATION_SELECTOR_16}?${EMOJI_MODIFIER}
  */
 const REACTION_EMOJI_PATTERN = new RegExp(`^(?:${EMOJI_CORE})(?:${ZERO_WIDTH_JOINER}${EMOJI_CORE})*$`, "u");
 
+const ONLY_EMOJI_PATTERN = new RegExp(`${EMOJI_CORE}(?:${ZERO_WIDTH_JOINER}${EMOJI_CORE})*|\\s+|(.)`, "gsu");
+
+/** How many Unicode emoji a text holds, or null when it holds anything else but spaces. */
+export function countOnlyEmoji(text: string): number | null {
+  let count = 0;
+  for (const [part, other] of text.matchAll(ONLY_EMOJI_PATTERN)) {
+    if (other !== undefined) {
+      return null;
+    }
+    count += part.trim() === "" ? 0 : 1;
+  }
+  return count;
+}
+
 /** Validates one Reaction emoji: a Unicode emoji, or `:name:` in the form of a Custom emoji's. */
 export function validateReactionEmoji(raw: unknown): ValidationResult<string> {
   return typeof raw === "string" && customEmojiNameIn(raw) !== null

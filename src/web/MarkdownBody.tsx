@@ -3,8 +3,10 @@ import { Fragment, useMemo, type ReactNode } from "react";
 import type { ChannelMention, MessageMention } from "../shared/api";
 import { parseMarkdown, type BlockNode, type InlineNode } from "../shared/markdown";
 import { isPartOfChannelMention } from "../shared/mentions";
+import { countOnlyEmoji } from "../shared/reactions";
 import { buildSearchExcerpt } from "../shared/search-excerpt";
 import type { SearchTerm } from "../shared/search";
+import { MessageEmoji, useAllCustomEmojiExist } from "./custom-emoji";
 import { useUserIdentity } from "./user-identity";
 
 export interface MarkdownBodyProps {
@@ -42,7 +44,8 @@ const plainText = (text: string): ReactNode => text;
  * Mention chips are rendered only when the parsed `@handle` token matches a
  * structured Mention from the Message DTO, or is a word of the Channel-wide
  * Mention the Message was sent with; every other handle is rendered as the
- * original plain text.
+ * original plain text. `:name:` works the same way with the Custom emoji that
+ * exist, whose picture comes from their ID and never from the Message.
  */
 export function MarkdownBody({
   body,
@@ -52,8 +55,53 @@ export function MarkdownBody({
   renderText = plainText,
 }: MarkdownBodyProps): React.JSX.Element {
   const blocks = useMemo(() => parseMarkdown(body), [body]);
+  const largeNames = useMemo(() => onlyEmojiIn(blocks), [blocks]);
   const context = useRenderContext(mentions, channelMention, currentUserId, renderText);
-  return <>{renderBlocks(blocks, context)}</>;
+  const content = renderBlocks(blocks, context);
+  return largeNames === null ? <>{content}</> : <LargeEmoji names={largeNames}>{content}</LargeEmoji>;
+}
+
+/** With more emoji than this they are no larger than text. */
+const LARGE_EMOJI_MAX = 3;
+
+/** The names of the Custom emoji in a Message of nothing but one to three emoji, or null for any other. */
+function onlyEmojiIn(blocks: readonly BlockNode[]): string[] | null {
+  const [block, ...others] = blocks;
+  if (block?.type !== "paragraph" || others.length > 0) {
+    return null;
+  }
+  const names: string[] = [];
+  let count = 0;
+  for (const node of block.children) {
+    if (node.type === "emoji") {
+      names.push(node.name);
+      count += 1;
+    } else {
+      const unicode = node.type === "text" ? countOnlyEmoji(node.text) : null;
+      if (unicode === null) {
+        return null;
+      }
+      count += unicode;
+    }
+  }
+  return count >= 1 && count <= LARGE_EMOJI_MAX ? names : null;
+}
+
+/** A name that shows as text makes it a Message with text, so nothing is large then. */
+function LargeEmoji({
+  names,
+  children,
+}: {
+  names: readonly string[];
+  children: ReactNode;
+}): React.JSX.Element {
+  return useAllCustomEmojiExist(names) ? (
+    <div className="large-emoji" data-testid="large-emoji">
+      {children}
+    </div>
+  ) : (
+    <>{children}</>
+  );
 }
 
 export interface MarkdownExcerptProps extends Omit<MarkdownBodyProps, "renderText"> {
@@ -142,6 +190,8 @@ function renderInline(nodes: readonly InlineNode[], context: RenderContext): Rea
             {renderInline(node.children, context)}
           </a>
         );
+      case "emoji":
+        return <MessageEmoji key={index} name={node.name} text={node.text} />;
       case "mention": {
         if (isPartOfChannelMention(context.channelMention, node.handle)) {
           return (

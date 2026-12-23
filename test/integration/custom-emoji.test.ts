@@ -13,6 +13,7 @@ import type {
   CustomEmojiListResponse,
   CustomEmojiResponse,
   OpeningResponse,
+  SearchResponse,
 } from "../../src/shared/api";
 import { CUSTOM_EMOJI_MAX_BYTES, CUSTOM_EMOJI_MAX_COUNT } from "../../src/shared/custom-emoji";
 import {
@@ -225,6 +226,17 @@ it("comes with the opening answer, which stays small with all 500", async () => 
     await full.stop();
   }
 }, 60_000);
+
+it("is text in a Message: as it was typed, and found by its name", async () => {
+  await add(bob, "wombat_dance");
+  const body = "Friday :wombat_dance: and `:wombat_dance:`";
+  const { message } = await sendMessage(bob, generalId, { body });
+  expect(message.body).toBe(body);
+  for (const query of ["wombat_dance", ":wombat_dance:", "wombat"]) {
+    const found = (await carol.get(`/api/search?q=${encodeURIComponent(query)}`)).json<SearchResponse>();
+    expect(JSON.stringify(found), query).toContain(message.id);
+  }
+});
 
 /** How many uploads the server has reserved and not finished. */
 async function pendingCount(): Promise<number> {

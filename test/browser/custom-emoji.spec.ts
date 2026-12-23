@@ -406,3 +406,97 @@ test("a phone adds one and reacts with it", async ({ browser }) => {
     await context.close();
   });
 });
+
+test("a Message shows the picture for its name, suggests names, and is copied as it was typed", async ({ page, context }) => {
+  test.setTimeout(60_000);
+  await withApp(async (app) => {
+    const { admin, bob, generalId } = await setUp(app);
+    await upload(admin, "party_parrot", MOVING_GIF);
+    await upload(admin, "parking", png(20, 20));
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    const problems = monitorPage(page, app, [401]);
+    await signInThroughUi(page, app, bob.email, bob.password);
+    await waitForRealtimeConnected(page);
+    const emoji = (text: string) => message(page, text).getByTestId("message-emoji");
+
+    // Suggested after two letters. Enter chooses, and only the next one sends.
+    const box = page.getByRole("combobox", { name: /^Message/ });
+    const list = page.getByRole("listbox", { name: "Emoji suggestions" });
+    await box.pressSequentially("Party time :p");
+    await expect(list).toHaveCount(0);
+    await box.pressSequentially("a");
+    const options = list.getByRole("option");
+    await expect(options).toHaveText([":parking:", ":party_parrot:"]);
+    // The list opened under the resting mouse, which chooses nothing until it moves.
+    const second = (await options.nth(1).boundingBox())!;
+    await box.press("Backspace");
+    await expect(list).toHaveCount(0);
+    await page.mouse.move(second.x + 20, second.y + 10);
+    await box.pressSequentially("a");
+    await expect(options.first()).toHaveAttribute("aria-selected", "true");
+    await page.mouse.move(second.x + 24, second.y + 10);
+    await expect(options.nth(1)).toHaveAttribute("aria-selected", "true");
+    await page.keyboard.press("ArrowUp");
+    await expect(list.locator("img").first()).toHaveJSProperty("naturalWidth", 20);
+    await shot(page, "suggestions");
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    await expect(box).toHaveValue("Party time :party_parrot: ");
+    await expect(message(page, "Party time")).toHaveCount(0);
+    await box.pressSequentially("at 10:30:45 `:parking:` :no_such:");
+    await page.keyboard.press("Enter");
+    await expect(emoji("Party time")).toHaveCount(1);
+    await expect(emoji("Party time").locator("img")).toHaveJSProperty("naturalWidth", 16);
+    const body = message(page, "Party time").getByTestId("message-body");
+    await expect(body).toContainText("at 10:30:45 :parking: :no_such:");
+    await expect(body.locator("code")).toHaveText(":parking:");
+
+    // Read out by name, and copied as text, on the same line.
+    await expect(body).toMatchAriaSnapshot(`- paragraph: "/Party time :party_parrot: at/"`);
+    await body.locator("p").evaluate((paragraph) => getSelection()!.selectAllChildren(paragraph));
+    await page.keyboard.press("ControlOrMeta+c");
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
+      "Party time :party_parrot: at 10:30:45 :parking: :no_such:",
+    );
+
+    // A line with one is no higher than a line without.
+    await sendMessage(admin, generalId, { body: "plain line\n\nline with :parking: in it" });
+    const lines = message(page, "plain line").locator("p");
+    await expect(lines).toHaveCount(2);
+    const heights = await lines.evaluateAll((all) => all.map((line) => line.getBoundingClientRect().height));
+    expect(Math.abs(heights[1]! - heights[0]!)).toBeLessThanOrEqual(1);
+
+    // Alone they are large, Unicode ones too, up to three.
+    const { message: alone } = await sendMessage(admin, generalId, { body: ":parking: 🎉" });
+    const { message: many } = await sendMessage(admin, generalId, { body: "🎉🎉🎉🎉" });
+    const { message: unknown } = await sendMessage(admin, generalId, { body: ":no_such: 🎉" });
+    const large = (id: string) => page.locator(`li[data-message-id="${id}"]`).getByTestId("large-emoji");
+    await expect(large(alone.id)).toBeVisible();
+    await expect(page.locator(`li[data-message-id="${unknown.id}"]`)).toBeVisible();
+    await expect(large(many.id)).toHaveCount(0);
+    await expect(large(unknown.id)).toHaveCount(0);
+    await shot(page, "messages");
+
+    // Added and removed by somebody else, it changes the open Messages at once.
+    const id = await upload(admin, "no_such", png(20, 20));
+    await expect(emoji("Party time")).toHaveCount(2);
+    await expect(large(unknown.id)).toBeVisible();
+    expect((await admin.delete(`/api/custom-emoji/${id}`)).status).toBe(200);
+    await expect(emoji("Party time")).toHaveCount(1);
+    await expect(body).toContainText(":no_such:");
+    await expect(large(unknown.id)).toHaveCount(0);
+
+    // An edit has the text.
+    await message(page, "Party time").hover();
+    await message(page, "Party time").getByRole("button", { name: "Edit", exact: true }).click({ timeout: 5_000 });
+    await expect(page.getByLabel("Edit message text")).toHaveValue(
+      "Party time :party_parrot: at 10:30:45 `:parking:` :no_such:",
+    );
+    await page.keyboard.press("Escape");
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await expect(emoji("Party time").locator("canvas")).toHaveCount(1);
+    await expect(emoji("Party time").locator("img")).toBeHidden();
+    expect(problems.externalRequests).toEqual([]);
+    expect(problems.consoleErrors).toEqual([]);
+  });
+});

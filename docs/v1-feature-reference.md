@@ -2418,6 +2418,12 @@ A small picture with a name, such as `:party_parrot:`, for everyone in the Works
   `custom-emoji.added` and `custom-emoji.removed`. The Device copy has none, so a Reaction on it shows the name for a moment.
 - **As a Reaction,** `:name:` is accepted while that emoji exists, checked in the same transaction and by a trigger. After
   that its Reactions stay. People can take their own back, but nobody can add another.
+- **In a Message,** `:name:` is stored as it was typed, and only the web app turns it into a picture, wherever it shows the
+  Message. Alerts, search results, and bots get the text, and searching for the name finds it. It stays text when no emoji has
+  that name, in code, in a web address, and when it touches a letter or digit, as in `10:30:45`. The picture's address comes from
+  the emoji's ID, never from the Message. Copying gives `:name:`, and so does an edit. A Message of nothing but one to
+  three emoji, Unicode ones too, shows them larger.
+- **While writing,** `:` and two characters suggest up to 20 names, as `@` does for people. Enter or Tab chooses one.
 - **Web app:** "Custom emoji" in the Member's own menu, in the Quick Switcher, and "Add emoji" in the emoji picker lead to
   `/emoji`. Still pictures are drawn again in the browser, at most 128 pixels wide and high, which also leaves out where a
   photo was taken. A moving one is sent as it is, or refused when it is over 256 KB or 1024 pixels. Pictures stand still for people who asked for less

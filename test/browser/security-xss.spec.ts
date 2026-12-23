@@ -26,6 +26,8 @@ const HTML_PAYLOADS = [
   `<iframe srcdoc="<script>parent.__xss='iframe'</script>"></iframe>`,
   `<a href="javascript:window.__xss='a'">raw anchor</a>`,
   `"><script>window.__xss='script'</script>`,
+  // Only the name of an emoji that exists becomes a picture.
+  `:x" onerror="window.__xss='emoji': :../../avatars/x: :xss_no_such_emoji:`,
 ];
 
 const MARKDOWN_LINK_PAYLOADS = [

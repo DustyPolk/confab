@@ -54,9 +54,10 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   also when someone mentions you. Messages wait as unread, and nothing is sent later. Your Reminders still arrive. A small
   bell by your name shows you that notifications are off, and you can turn them on again at any time. Nobody else sees it.
 - **Custom emoji.** Any Member can add a picture with a name, such as `:party_parrot:`, and everyone in the Workspace can
-  react with it. The emoji picker shows them and finds them by name. "Custom emoji" in your own menu lists them all, with who added
+  react with it or write it in a Message. Type `:` and two letters for suggestions. The emoji picker shows them and finds them by name. "Custom emoji" in your own menu lists them all, with who added
   each. Choose, drop, or paste a PNG, JPEG, WebP, or GIF. Whoever added one, or an Admin, can remove it, and its name shows
-  in place of the picture. Moving ones stand still if your device asks for less motion. Bots can react with them too.
+  in place of the picture. Moving ones stand still if your device asks for less motion. Bots can use them too.
+- **A Message of one to three emoji and nothing else** shows them larger.
 
 ### Changed
 
@@ -67,6 +68,8 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 
 ### Fixed
 
+- The list that suggests people after `@` no longer selects whoever happens to be under a resting mouse, so Enter
+  chooses the best match.
 - A name or Task title with a control character in it, which no keyboard types, is refused with a clear message.
   Projects, Tasks, Whiteboards, and Notes answered some of these with a server error and stored others.
 - The server refuses a profile picture of more than 1024 pixels a side. A small file can claim to be a picture

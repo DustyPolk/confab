@@ -191,6 +191,13 @@ describe("buildSearchExcerpt", () => {
     expect(visible(backticks)).toBe(`${"`".repeat(BUDGET)}…`);
   });
 
+  it("shows a Custom emoji as its name, in one piece with the text around it", () => {
+    expect(excerpt("so **much :party_parrot: fun**", "parrot")).toEqual([
+      { type: "text", text: "so " },
+      { type: "strong", children: [{ type: "text", text: "much :party_parrot: fun" }] },
+    ]);
+  });
+
   it("keeps mentions whole and never splits an emoji", () => {
     const nodes = excerpt(`${"😀".repeat(200)} @ada ${"😀".repeat(200)}`, "ada");
     const text = visible(nodes);

@@ -25,6 +25,7 @@ function inlineText(nodes: readonly InlineNode[]): string {
         case "code":
           return node.text;
         case "mention":
+        case "emoji":
           return node.text;
         case "strong":
         case "em":
@@ -620,5 +621,62 @@ describe("linear-time worst-case inline parsing on 10,000-code-point adversarial
       { type: "text", text: "x" },
       { type: "html", text: "</script>" },
     ]);
+  });
+});
+
+describe("Custom emoji", () => {
+  /** The names marked anywhere in the text, in order. */
+  const names = (source: string): string[] => {
+    const inline = (nodes: readonly InlineNode[]): string[] =>
+      nodes.flatMap((node) =>
+        node.type === "emoji" ? [node.name] : "children" in node ? inline(node.children) : [],
+      );
+    return parseMarkdown(source).flatMap((block) => (block.type === "paragraph" ? inline(block.children) : []));
+  };
+
+  it.each<[string, string[]]>([
+    [":party_parrot:", ["party_parrot"]],
+    ["Done :ship-it:, thanks (:a1:)!", ["ship-it", "a1"]],
+    [":one::two: :three:", ["one", "two", "three"]],
+    ["**bold :one:** _it :two_x:_ ~~:three:~~", ["one", "two_x", "three"]],
+    ["[docs :book:](https://example.test/:nope:/)", ["book"]],
+    ["see https://example.test/a?b=:nope: then :yes:", ["yes"]],
+  ])("are marked in %s", (source, expected) => {
+    expect(names(source)).toEqual(expected);
+  });
+
+  it.each([
+    "10:30:45",
+    "at 10:ab:45",
+    "16:9:4",
+    ":123:",
+    "std::ab::cd",
+    "a:bc:d",
+    ":Party:",
+    ":a:",
+    `:${"a".repeat(31)}:`,
+    ":not closed",
+    ": spaced :",
+    "\\:escaped:",
+    "`:code:`",
+    "https://example.test/:path:/x",
+    "<b title=\":html:\">",
+  ])("are not marked in %s", (source) => {
+    expect(names(source)).toEqual([]);
+  });
+
+  it("are not marked in a code block, and keep every character of the text", () => {
+    expect(parseMarkdown("```\n:code:\n```")).toEqual([{ type: "code-block", language: null, code: ":code:" }]);
+    for (const source of [":one::two: x :no", "a :b_c: d:e:f", "::ab::"]) {
+      expect(inlineText(paragraphNodes(source))).toBe(source);
+    }
+  });
+
+  it("stay quick to find in a long Message", () => {
+    const started = performance.now();
+    parseMarkdown(":ab".repeat(4_000));
+    parseMarkdown(":ab:".repeat(3_000));
+    parseMarkdown(`https://x.test/${":ab:".repeat(3_000)}`);
+    expect(performance.now() - started).toBeLessThan(500);
   });
 });
