@@ -5,6 +5,7 @@ import {
   formatUnreadMessageCount,
   formatUnreadReplyCount,
   isNewerReadState,
+  isStaleRead,
   mentionParticipantReadSequence,
   resolveReadAdvance,
   UNREAD_COUNT_CAP,
@@ -88,37 +89,53 @@ describe("mentionParticipantReadSequence", () => {
   });
 });
 
+describe("isStaleRead", () => {
+  it("refuses only who has not seen the newest marking", () => {
+    expect(isStaleRead({ seenRevision: 4, unreadRevision: 5 })).toBe(true);
+    expect(isStaleRead({ seenRevision: null, unreadRevision: 1 })).toBe(true);
+    expect(isStaleRead({ seenRevision: 5, unreadRevision: 5 })).toBe(false);
+    expect(isStaleRead({ seenRevision: null, unreadRevision: 0 })).toBe(false);
+  });
+});
+
 describe("isNewerReadState", () => {
+  it("goes by the revision first, so a position that moved back is newer", () => {
+    const read = { readRevision: 3, readSequence: 9, latestSequence: 9 };
+    const markedUnread = { readRevision: 4, readSequence: 2, latestSequence: 9 };
+    expect(isNewerReadState(read, markedUnread)).toBe(true);
+    expect(isNewerReadState(markedUnread, read)).toBe(false);
+  });
+
   it("accepts the first state and orders by latest sequence then read sequence", () => {
-    expect(isNewerReadState(null, { readSequence: 0, latestSequence: 1 })).toBe(true);
+    expect(isNewerReadState(null, { readRevision: 0, readSequence: 0, latestSequence: 1 })).toBe(true);
     expect(
       isNewerReadState(
-        { readSequence: 2, latestSequence: 5 },
-        { readSequence: 2, latestSequence: 5 },
+        { readRevision: 0, readSequence: 2, latestSequence: 5 },
+        { readRevision: 0, readSequence: 2, latestSequence: 5 },
       ),
     ).toBe(true);
     expect(
       isNewerReadState(
-        { readSequence: 2, latestSequence: 5 },
-        { readSequence: 1, latestSequence: 5 },
+        { readRevision: 0, readSequence: 2, latestSequence: 5 },
+        { readRevision: 0, readSequence: 1, latestSequence: 5 },
       ),
     ).toBe(false);
     expect(
       isNewerReadState(
-        { readSequence: 2, latestSequence: 5 },
-        { readSequence: 3, latestSequence: 5 },
+        { readRevision: 0, readSequence: 2, latestSequence: 5 },
+        { readRevision: 0, readSequence: 3, latestSequence: 5 },
       ),
     ).toBe(true);
     expect(
       isNewerReadState(
-        { readSequence: 5, latestSequence: 6 },
-        { readSequence: 0, latestSequence: 5 },
+        { readRevision: 0, readSequence: 5, latestSequence: 6 },
+        { readRevision: 0, readSequence: 0, latestSequence: 5 },
       ),
     ).toBe(false);
     expect(
       isNewerReadState(
-        { readSequence: 5, latestSequence: 6 },
-        { readSequence: 0, latestSequence: 7 },
+        { readRevision: 0, readSequence: 5, latestSequence: 6 },
+        { readRevision: 0, readSequence: 0, latestSequence: 7 },
       ),
     ).toBe(true);
   });
@@ -126,14 +143,14 @@ describe("isNewerReadState", () => {
   it("treats a non-participant null read sequence as less read than any read sequence", () => {
     expect(
       isNewerReadState(
-        { readSequence: 0, latestSequence: 4 },
-        { readSequence: null, latestSequence: 4 },
+        { readRevision: 0, readSequence: 0, latestSequence: 4 },
+        { readRevision: 0, readSequence: null, latestSequence: 4 },
       ),
     ).toBe(false);
     expect(
       isNewerReadState(
-        { readSequence: null, latestSequence: 4 },
-        { readSequence: 0, latestSequence: 4 },
+        { readRevision: 0, readSequence: null, latestSequence: 4 },
+        { readRevision: 0, readSequence: 0, latestSequence: 4 },
       ),
     ).toBe(true);
   });

@@ -479,6 +479,8 @@ describe("harness contract assertions", () => {
     const convState: ConversationReadState = {
       conversationId: "chn_general",
       readSequence: 2,
+      readRevision: 0,
+      markedUnread: false,
       latestSequence: 5,
       unreadCount: 3,
       unreadMentionCount: 1,
@@ -494,6 +496,8 @@ describe("harness contract assertions", () => {
       rootMessageId: "msg_01",
       participant: false,
       readSequence: null,
+      readRevision: 0,
+      markedUnread: false,
       latestSequence: 5,
       unreadReplyCount: 0,
       unreadMentionCount: 0,

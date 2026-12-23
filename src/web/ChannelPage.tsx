@@ -25,6 +25,7 @@ import { CreateTaskDialog } from "./CreateTaskDialog";
 import { useContextMenuController } from "./context-menu/ContextMenuProvider";
 import { channelSettingsItems } from "./context-menu/menus/channel";
 import { ConversationPinsPanel } from "./ConversationPinsPanel";
+import type { MarkedUnread } from "./conversation-sync";
 import { ConversationTimeline } from "./ConversationTimeline";
 import { ChannelNotes, ChannelProjects, ChannelWhiteboards } from "./later-screens";
 import { LeaveChannelConfirm } from "./LeaveChannelConfirm";
@@ -64,6 +65,7 @@ interface ChannelPageProps {
   onArchive: (channel: ChannelSummary) => void;
   onWebhooks: (channel: ChannelSummary) => void;
   onConversationReadState?: (state: ConversationReadState) => void;
+  onMarkedUnread?: (marked: MarkedUnread) => () => void;
   onNotificationPreferenceChange?: (
     conversationId: string,
     level: NotificationPreferenceLevel,
@@ -105,6 +107,7 @@ export function ChannelPage({
   onArchive,
   onWebhooks,
   onConversationReadState,
+  onMarkedUnread,
   onNotificationPreferenceChange,
   initialThreadRootId = null,
   targetMessageSequence = null,
@@ -609,6 +612,7 @@ export function ChannelPage({
             onAccessLost={handleAccessLost}
             mentionScope={{ kind: "channel", members }}
             onConversationReadState={onConversationReadState}
+            onMarkedUnread={onMarkedUnread}
             initialThreadRootId={initialThreadRootId}
             targetMessageSequence={targetMessageSequence}
             targetReplyMessageId={targetReplyMessageId}

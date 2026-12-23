@@ -109,6 +109,13 @@ describe("push notifications", () => {
     // Carol reads this one on her computer before the grace period ends.
     const { message: seen } = await sendMessage(admin, room.channel.id, { body: "@carol seen already" });
     await markConversationRead(carol.client, room.channel.id, { sequence: seen.sequence });
+    // The same goes for one that she saw and then marked unread.
+    const { message: again } = await sendMessage(admin, room.channel.id, { body: "@carol for later" });
+    await markConversationRead(carol.client, room.channel.id, { sequence: again.sequence });
+    const unread = await carol.client.post(`/api/conversations/${room.channel.id}/unread`, {
+      json: { messageId: again.id },
+    });
+    expect(unread.status).toBe(200);
     await quiet();
     expect(carol.device.received).toHaveLength(2);
     expect(dan.device.received).toHaveLength(0);

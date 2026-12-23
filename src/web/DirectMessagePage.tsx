@@ -9,6 +9,7 @@ import type {
 import { directMessageName, directMessagePeople } from "../shared/dm";
 import { LoadingNote, useConnection } from "./connection";
 import { ConversationPinsPanel } from "./ConversationPinsPanel";
+import type { MarkedUnread } from "./conversation-sync";
 import { ConversationTimeline } from "./ConversationTimeline";
 import { DirectMessageAvatar } from "./DirectMessageAvatar";
 import { GroupPeoplePanel } from "./GroupPeoplePanel";
@@ -29,6 +30,7 @@ interface DirectMessagePageProps {
   onRefreshConversations: () => Promise<ConversationSummary[] | null>;
   /** Reports updated Conversation read state so the sidebar badge clears. */
   onConversationReadState?: (state: ConversationReadState) => void;
+  onMarkedUnread?: (marked: MarkedUnread) => () => void;
   onNotificationPreferenceChange?: (
     conversationId: string,
     level: NotificationPreferenceLevel,
@@ -63,6 +65,7 @@ export function DirectMessagePage({
   conversationsError,
   onRefreshConversations,
   onConversationReadState,
+  onMarkedUnread,
   onNotificationPreferenceChange,
   initialThreadRootId = null,
   targetMessageSequence = null,
@@ -206,6 +209,7 @@ export function DirectMessagePage({
           onAccessLost={handleAccessLost}
           mentionScope={mentionScope}
           onConversationReadState={onConversationReadState}
+          onMarkedUnread={onMarkedUnread}
           initialThreadRootId={initialThreadRootId}
           targetMessageSequence={targetMessageSequence}
           targetReplyMessageId={targetReplyMessageId}

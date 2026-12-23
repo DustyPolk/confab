@@ -125,6 +125,10 @@ export const WRITE_ROUTES: Readonly<Record<string, WriteRoute>> = {
   "DELETE /api/conversations/:conversationId/pins/:messageId": {},
   "POST /api/conversations/:conversationId/read": { json: {} },
   "POST /api/conversations/:conversationId/threads/:rootMessageId/read": { json: {} },
+  "POST /api/conversations/:conversationId/unread": { json: { messageId: "msg_unknown" } },
+  "POST /api/conversations/:conversationId/threads/:rootMessageId/unread": {
+    json: { messageId: "msg_unknown" },
+  },
 
   // Push notifications: the test notification needs the device registered, so it comes after.
   "PUT /api/push/subscription": { json: pushSubscription },

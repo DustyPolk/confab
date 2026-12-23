@@ -86,7 +86,7 @@ export function ConversationPinsPanel({
     resolveMessageRegionMenu(target, {
       viewerId: currentUserId,
       canModeratePublicChannel: false,
-      wired: { openThread: false, edit: false, delete: false, react: false, pin: !archived, createTask: false },
+      wired: { openThread: false, edit: false, delete: false, react: false, pin: !archived, createTask: false, markUnread: false },
       findMessage: (messageId) =>
         pins?.find((pin) => pin.message.id === messageId)?.message ?? null,
       isPinned: () => true,

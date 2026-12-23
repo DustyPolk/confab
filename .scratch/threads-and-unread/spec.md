@@ -1,6 +1,6 @@
 # Threads view and mark unread
 
-**Status:** ready-for-agent
+**Status:** done
 
 Unread Replies show only on their Thread, so people miss them. And a Message that was opened can't be put
 back for later. This ships in two pull requests:

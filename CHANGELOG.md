@@ -12,9 +12,11 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 ### Upgrade notes
 
 - **Take and check a backup first. You can't go back by starting the older version.** The database
-  migrates from schema 38 to 42 (Migration 39: the Message a Task was made from; Migration 40: the Later list;
-  Migration 41: Reminders; Migration 42: the newest Reply of each Thread, for the Threads view).
+  migrates from schema 38 to 43 (Migration 39: the Message a Task was made from; Migration 40: the Later list;
+  Migration 41: Reminders; Migration 42: the newest Reply of each Thread, for the Threads view; Migration 43: read positions that can move
+  back).
 - A tab that was open during the upgrade doesn't show others' changes to Tasks live until it is reloaded.
+  It also can't mark as read what you marked unread since.
 
 ### Added
 
@@ -34,6 +36,10 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 - **Threads view.** "Threads" in the sidebar lists every Thread you started, replied in, or were mentioned in,
   the newest Reply first. A badge counts the ones with unread Replies, except in muted Conversations, and you can show
   only those. Opening one takes you to the first Reply you haven't read.
+- **Mark unread.** "Mark unread" in the menu of someone else's Message or Reply makes it and everything after it
+  unread again, on all your devices. It stays unread, also when new Messages arrive, until you open the
+  Conversation or Thread again or send something there. A line shows where the new Messages start. For a Reply,
+  you need to take part in the Thread. Nobody else sees it, and it sends no notification.
 
 ### Changed
 

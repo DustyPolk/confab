@@ -99,6 +99,8 @@ async function readConversationEntry(
 const CONVERSATION_READ_STATE_KEYS = [
   "conversationId",
   "latestSequence",
+  "markedUnread",
+  "readRevision",
   "readSequence",
   "unreadCount",
   "unreadMentionCount",
@@ -148,6 +150,8 @@ describe("Conversation read state and unread counts", () => {
       expect(bobRead.readState).toEqual({
         conversationId: room.channel.id,
         readSequence: 1,
+        readRevision: expect.any(Number),
+        markedUnread: false,
         latestSequence: 4,
         unreadCount: 0,
         unreadMentionCount: 0,
@@ -226,6 +230,8 @@ describe("Conversation read state and unread counts", () => {
       expect(partial.readState).toEqual({
         conversationId: room.channel.id,
         readSequence: 2,
+        readRevision: expect.any(Number),
+        markedUnread: false,
         latestSequence: 3,
         unreadCount: 1,
         unreadMentionCount: 0,
@@ -243,6 +249,8 @@ describe("Conversation read state and unread counts", () => {
       expect(beyond.readState).toEqual({
         conversationId: room.channel.id,
         readSequence: 3,
+        readRevision: expect.any(Number),
+        markedUnread: false,
         latestSequence: 3,
         unreadCount: 0,
         unreadMentionCount: 0,
@@ -253,6 +261,8 @@ describe("Conversation read state and unread counts", () => {
       expect(bobNewest.readState).toEqual({
         conversationId: room.channel.id,
         readSequence: 3,
+        readRevision: expect.any(Number),
+        markedUnread: false,
         latestSequence: 3,
         unreadCount: 0,
         unreadMentionCount: 0,
@@ -268,6 +278,8 @@ describe("Conversation read state and unread counts", () => {
       expect(afterNewRoot.readState).toEqual({
         conversationId: room.channel.id,
         readSequence: 4,
+        readRevision: expect.any(Number),
+        markedUnread: false,
         latestSequence: 4,
         unreadCount: 0,
         unreadMentionCount: 0,
@@ -406,6 +418,8 @@ describe("Conversation read state and unread counts", () => {
       expect(creatorOlder.readState).toEqual({
         conversationId: dmId,
         readSequence: 1,
+        readRevision: expect.any(Number),
+        markedUnread: false,
         latestSequence: 1,
         unreadCount: 0,
         unreadMentionCount: 0,

@@ -7,7 +7,7 @@ import { buildPinUpdatedEvent, parseRealtimeEvent } from "../../src/shared/realt
 import {
   CHANNEL_TOPIC_MAX_LENGTH,
   validateChannelTopicInput,
-  validatePinMessageInput,
+  validateMessageIdInput,
 } from "../../src/shared/validation";
 import {
   createChannel,
@@ -173,20 +173,20 @@ describe("Channel topic validation", () => {
 describe("Pin message validation", () => {
   it("accepts a trimmed non-empty messageId and rejects missing, blank, or extra fields", () => {
     expect(MAX_PINS_PER_CONVERSATION).toBe(25);
-    expect(validatePinMessageInput({ messageId: "  msg_123  " })).toEqual({
+    expect(validateMessageIdInput({ messageId: "  msg_123  " })).toEqual({
       ok: true,
       values: { messageId: "msg_123" },
     });
 
     for (const raw of [{}, { messageId: "" }, { messageId: "   " }, { messageId: 42 }, { messageId: null }]) {
-      const result = validatePinMessageInput(raw);
+      const result = validateMessageIdInput(raw);
       expect(result.ok, JSON.stringify(raw)).toBe(false);
       if (!result.ok) {
         expect(Object.keys(result.fields)).toEqual(["messageId"]);
       }
     }
 
-    const extra = validatePinMessageInput({
+    const extra = validateMessageIdInput({
       messageId: "msg_123",
       pinnedBy: "usr_spoof",
     });

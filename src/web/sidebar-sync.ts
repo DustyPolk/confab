@@ -14,9 +14,12 @@ import type {
   ThreadReadState,
 } from "../shared/api";
 import type { RealtimeEvent } from "../shared/realtime";
+import { isNewerReadState } from "../shared/read-state";
+import type { MarkedUnread } from "./conversation-sync";
 import {
   applyConversationReadStateToSummaries,
   applyConversationUpdated,
+  applyMarkedUnreadToSummaries,
   applyMessageActivity,
   applyNotificationPreferenceToSummaries,
   applyThreadReadStateToSummaries,
@@ -73,6 +76,11 @@ export interface SidebarSyncStore {
   refresh(): Promise<ConversationSummary[] | null>;
   /** Applies a local Conversation read-state update immediately (e.g. after marking read). */
   applyConversationReadState(state: ConversationReadState): void;
+  /**
+   * Shows at once what the Member marked unread, until the server's answer. Returns how to take
+   * that back when there is none.
+   */
+  showMarkedUnread(marked: MarkedUnread): () => void;
   /** Applies a local Notification preference update immediately (e.g. after PUT). */
   applyNotificationPreference(conversationId: string, level: NotificationPreferenceLevel): void;
   /**
@@ -102,6 +110,8 @@ export function createSidebarSyncStore(options: CreateSidebarSyncOptions): Sideb
   // Tracks live non-participated Replies by others in `"all"` Conversations:
   // conversationId -> rootMessageId -> Map<messageId, sequence>.
   const liveAllThreadRepliesByConversation = new Map<string, Map<string, Map<string, number>>>();
+  /** The newest read state of each Conversation, so that a late answer never undoes a newer one. */
+  const readStates = new Map<string, ConversationReadState>();
   let snapshot: SidebarSyncSnapshot = {
     conversations,
     alertUnreadCount: computeAlertUnreadCount(conversations, new Map(), new Map()),
@@ -364,7 +374,19 @@ export function createSidebarSyncStore(options: CreateSidebarSyncOptions): Sideb
     }
   }
 
+  /** False when a newer state is known already. */
+  function isNews(state: ConversationReadState): boolean {
+    if (!isNewerReadState(readStates.get(state.conversationId), state)) {
+      return false;
+    }
+    readStates.set(state.conversationId, state);
+    return true;
+  }
+
   function handleConversationReadState(state: ConversationReadState): void {
+    if (!isNews(state)) {
+      return;
+    }
     pruneLiveAllThreadRepliesUpTo(state.conversationId, state.readSequence);
     if (state.unreadCount === 0) {
       clearLiveAllThreadRepliesForTarget(state.conversationId);
@@ -379,6 +401,41 @@ export function createSidebarSyncStore(options: CreateSidebarSyncOptions): Sideb
     if (!update.matched) {
       scheduleRefresh();
     }
+  }
+
+  function showMarkedUnread(marked: MarkedUnread): () => void {
+    if (conversations === null) {
+      return () => undefined;
+    }
+    const before = conversations;
+    const { conversationId, rootMessageId, unreadCount, unreadMentionCount } = marked;
+    const threadsBefore = threadUnreadByConversation.get(conversationId);
+    conversations = applyMarkedUnreadToSummaries(conversations, marked);
+    if (rootMessageId !== null) {
+      threadUnreadByConversation.set(
+        conversationId,
+        new Map(threadsBefore).set(rootMessageId, {
+          unreadReplyCount: unreadCount,
+          unreadMentionCount,
+        }),
+      );
+    }
+    publish();
+    const shown = conversations;
+    return () => {
+      if (conversations !== shown) {
+        // Something else changed meanwhile, so only the server can tell how it was.
+        void loadConversations();
+        return;
+      }
+      conversations = before;
+      if (threadsBefore === undefined) {
+        threadUnreadByConversation.delete(conversationId);
+      } else {
+        threadUnreadByConversation.set(conversationId, threadsBefore);
+      }
+      publish();
+    };
   }
 
   function handleNotificationPreference(
@@ -513,7 +570,7 @@ export function createSidebarSyncStore(options: CreateSidebarSyncOptions): Sideb
           }
         }
       }
-      if (readState === null) {
+      if (readState === null || !isNews(readState)) {
         if (conversations !== null) {
           publish();
         }
@@ -592,6 +649,7 @@ export function createSidebarSyncStore(options: CreateSidebarSyncOptions): Sideb
       return loadConversations();
     },
     applyConversationReadState: handleConversationReadState,
+    showMarkedUnread,
     applyNotificationPreference: handleNotificationPreference,
     clearLiveThreadReplies: handleClearLiveThreadReplies,
     setCurrentUserId(userId) {

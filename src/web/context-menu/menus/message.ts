@@ -29,6 +29,7 @@ export interface MessageMenuContext {
     togglePin: () => void;
     toggleLater: () => void;
     createTask: () => void;
+    markUnread: () => void;
     edit: () => void;
     remove: () => void;
   };
@@ -65,6 +66,8 @@ export function buildMessageMenu(context: MessageMenuContext): ContextMenuItem[]
     context.hasText && action("copy-text", "Copy text", actions.copyText, { icon: "copy" }),
     context.canCopyLink && action("copy-link", "Copy link to message", actions.copyLink, { icon: "link" }),
     SEPARATOR,
+    capabilities.canMarkUnread &&
+      action("mark-unread", "Mark unread", actions.markUnread, { icon: "message" }),
     context.savedForLater !== null &&
       action(
         "later",

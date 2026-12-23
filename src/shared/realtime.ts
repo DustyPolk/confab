@@ -730,6 +730,8 @@ function isConversationReadState(
     isNonNegativeInteger(value.readSequence) &&
     isNonNegativeInteger(value.latestSequence) &&
     value.readSequence <= value.latestSequence &&
+    isNonNegativeInteger(value.readRevision) &&
+    typeof value.markedUnread === "boolean" &&
     isNonNegativeInteger(value.unreadCount) &&
     isNonNegativeInteger(value.unreadMentionCount)
   );
@@ -750,6 +752,8 @@ function isThreadReadState(value: unknown, conversationId: string): value is Thr
   }
   if (
     !isNonNegativeInteger(value.latestSequence) ||
+    !isNonNegativeInteger(value.readRevision) ||
+    typeof value.markedUnread !== "boolean" ||
     !isNonNegativeInteger(value.unreadReplyCount) ||
     !isNonNegativeInteger(value.unreadMentionCount)
   ) {

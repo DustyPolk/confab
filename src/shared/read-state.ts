@@ -7,7 +7,8 @@
  * - direct Mention unread evaluation (`isMentionUnread`),
  * - monotonic, capped read-position advance (`resolveReadAdvance`),
  * - mention-created Thread participant initial position (`mentionParticipantReadSequence`),
- * - client read-state ordering (`isNewerReadState`), and
+ * - client read-state ordering (`isNewerReadState`),
+ * - whether a "mark read" request is out of date (`isStaleRead`), and
  * - unread label and badge formatting.
  */
 
@@ -95,8 +96,18 @@ export function mentionParticipantReadSequence(mentioningSequence: number): numb
   return Math.max(0, normalizeSequence(mentioningSequence) - 1);
 }
 
+/**
+ * Whether a "mark read" request was sent by a tab that did not yet know that the
+ * Member marked something unread. Such a request changes nothing. A tab that never
+ * says which revision it saw counts as one that saw none.
+ */
+export function isStaleRead(input: { seenRevision: number | null; unreadRevision: number }): boolean {
+  return normalizeSequence(input.seenRevision) < input.unreadRevision;
+}
+
 /** Ordering fields carried by Conversation and Thread read states. */
 export interface ReadStateOrder {
+  readRevision: number;
   readSequence: number | null;
   latestSequence: number;
 }
@@ -110,8 +121,9 @@ function compareReadSequences(left: number | null, right: number | null): number
 /**
  * Whether an incoming read state is at least as new as the one already held,
  * so a stale event or in-flight fetch snapshot never regresses a newer read
- * position or unread count. States are ordered by the Thread/Conversation
- * newest sequence and then by the read position; ties accept the incoming
+ * position or unread count. States are ordered by the revision of the read
+ * position, which grows with every change in either direction, then by the
+ * Thread/Conversation newest sequence, then by the read position; ties accept the incoming
  * state so replayed events and idempotent responses stay harmless. A missing
  * position (`null`, non-participant) sorts below any stored position.
  */
@@ -121,6 +133,9 @@ export function isNewerReadState(
 ): boolean {
   if (current === null || current === undefined) {
     return true;
+  }
+  if (incoming.readRevision !== current.readRevision) {
+    return incoming.readRevision > current.readRevision;
   }
   if (incoming.latestSequence !== current.latestSequence) {
     return incoming.latestSequence > current.latestSequence;

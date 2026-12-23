@@ -76,6 +76,8 @@ export interface FetchMessagesTransportOptions extends FetchPageTransportOptions
 
 export interface MarkReadTransportInput {
   sequence?: number | null;
+  /** The newest `readRevision` this tab knows. */
+  seenRevision?: number | null;
 }
 
 /**
@@ -97,6 +99,10 @@ export interface WebTransportPort {
     conversationId: string,
     input?: MarkReadTransportInput,
   ): Promise<ConversationReadResponse>;
+  markConversationUnread(
+    conversationId: string,
+    messageId: string,
+  ): Promise<ConversationReadResponse>;
   sendMessage(
     conversationId: string,
     input: SendMessageTransportInput,
@@ -114,6 +120,11 @@ export interface WebTransportPort {
     conversationId: string,
     rootMessageId: string,
     input?: MarkReadTransportInput,
+  ): Promise<ThreadReadResponse>;
+  markThreadUnread(
+    conversationId: string,
+    rootMessageId: string,
+    messageId: string,
   ): Promise<ThreadReadResponse>;
   sendReply(
     conversationId: string,

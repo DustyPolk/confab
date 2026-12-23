@@ -31,7 +31,18 @@ import type {
   RealtimeEvent,
   ReadStateUpdatedPayload,
 } from "../shared/realtime";
+import { UNREAD_COUNT_CAP } from "../shared/read-state";
 import { mergeThreadSummaries } from "../shared/threads";
+import {
+  hear,
+  markUnreadFrom,
+  NOTHING_READ,
+  openAgain,
+  readUpTo,
+  sentSomething,
+  type HeardReadState,
+  type Reading,
+} from "./reading";
 import {
   applyThreadReadStateToViewerStates,
   replaceRootThreadViewerStatesFromMessages,
@@ -88,7 +99,7 @@ export interface TimelineSyncSnapshot {
   /** Live root Messages observed while viewing an anchored historical window (`hasNewer === true`). */
   readonly newMessageCount: number;
   readonly sending: boolean;
-  readonly knownReadSequence: number | null;
+  readonly reading: Reading;
   readonly newestReadableSequence: number | null;
 }
 
@@ -103,7 +114,9 @@ export interface ThreadSyncSnapshot {
   readonly entries: readonly TimelineEntry[];
   readonly older: StreamOlderSnapshot;
   readonly sending: boolean;
-  readonly knownReadSequence: number | null;
+  /** Whether the viewer takes part in the Thread, so that Replies can be unread for them. */
+  readonly takesPart: boolean;
+  readonly reading: Reading;
   readonly newestReadableSequence: number | null;
 }
 
@@ -112,12 +125,26 @@ export interface ConversationSyncSnapshot {
   readonly thread: ThreadSyncSnapshot | null;
 }
 
+interface UnreadCounts {
+  readonly unreadCount: number;
+  readonly unreadMentionCount: number;
+}
+
+/** What the Member marked unread, before the server has counted it. */
+export interface MarkedUnread extends UnreadCounts {
+  readonly conversationId: string;
+  /** The Thread, or null when a root Message was marked. */
+  readonly rootMessageId: string | null;
+}
+
 export interface ConversationSyncCallbacks {
   onSignedOut?: () => void;
   /** `caught` is what the server answered, when it was a request that was refused. */
   onAccessLost?: (caught?: unknown) => Promise<void> | void;
   onRefreshConversations?: () => Promise<ConversationSummary[] | null>;
   onConversationReadState?: (state: ConversationReadState) => void;
+  /** Shows at once what the Member marked unread. Returns how to take that back. */
+  onMarkedUnread?: (marked: MarkedUnread) => () => void;
   onDirectMessageSent?: (
     conversation: ConversationSummary,
     message: Message,
@@ -193,9 +220,16 @@ export interface ConversationSyncEngine {
   send(input: SendMessageCommand): Promise<void>;
   retry(entry: LocalEntry): Promise<void>;
   markConversationRead(sequence: number): Promise<number | null>;
-  recordConversationReadSequence(sequence: number): void;
+  /**
+   * Makes a loaded Message, and everything after it, unread again: in the Conversation, or in the
+   * open Thread for a Reply. It stays so until the Member opens it again or sends something there.
+   */
+  markUnread(messageId: string): Promise<void>;
+  /** The Member asked for the Conversation that is on screen already: it may be marked read again. */
+  openAgain(): void;
 
   // Thread operations (directly coordinated with Timeline)
+  /** Opens a Thread. For the one that is open already, it may be marked read again. */
   openThread(rootMessageId: string): void;
   closeThread(): void;
   retryThreadLoad(): void;
@@ -203,7 +237,6 @@ export interface ConversationSyncEngine {
   sendReply(input: SendMessageCommand): Promise<void>;
   retryReply(entry: LocalEntry): Promise<void>;
   markThreadRead(sequence: number): Promise<number | null>;
-  recordThreadReadSequence(sequence: number): void;
 
   // Unified message mutations (atomically sync both Timeline and open Thread)
   editMessage(messageId: string, body: string): Promise<void>;
@@ -241,7 +274,7 @@ interface InternalThreadState {
   loadingOlder: boolean;
   olderError: string | null;
   sending: boolean;
-  knownReadSequence: number | null;
+  reading: Reading;
   abortController: AbortController | null;
 }
 
@@ -311,7 +344,7 @@ function createInitialThreadState(rootMessageId: string): InternalThreadState {
     loadingOlder: false,
     olderError: null,
     sending: false,
-    knownReadSequence: null,
+    reading: NOTHING_READ,
     abortController: null,
   };
 }
@@ -348,7 +381,7 @@ export function createConversationSyncEngine(
   let timelineLoadingNewer = false;
   let timelineNewerError: string | null = null;
   let timelineSending = false;
-  let timelineKnownReadSequence: number | null = null;
+  let timelineReading: Reading = NOTHING_READ;
   let conversationReadRealtimeSeq = 0;
   let viewerThreadStates: RootThreadViewerStates = {};
   const pendingRootThreads = new Map<string, ThreadSummary>();
@@ -406,7 +439,7 @@ export function createConversationSyncEngine(
       latestSequence: timelineObservedSequence,
       newMessageCount: timelineNewMessageCount,
       sending: timelineSending,
-      knownReadSequence: timelineKnownReadSequence,
+      reading: timelineReading,
       newestReadableSequence:
         target.kind === "conversation" && timelineLoaded && !onlySaved
           ? newestSentSequence(timelineRawEntries)
@@ -431,7 +464,8 @@ export function createConversationSyncEngine(
               error: activeThread.olderError,
             },
             sending: activeThread.sending,
-            knownReadSequence: activeThread.knownReadSequence,
+            takesPart: viewerThreadStates[activeThread.rootMessageId]?.threadParticipant ?? false,
+            reading: activeThread.reading,
             newestReadableSequence:
               activeThread.root === null
                 ? null
@@ -473,20 +507,26 @@ export function createConversationSyncEngine(
     );
   }
 
-  function applyThreadReadState(state: ThreadReadState): void {
+  /** `onOpening` when the state came with the first Replies of a Thread that was just opened. */
+  function applyThreadReadState(state: ThreadReadState, onOpening = false): void {
     const next = applyThreadReadStateToViewerStates(viewerThreadStates, state);
     if (next !== viewerThreadStates) {
       viewerThreadStates = next;
     }
     if (activeThread !== null && activeThread.rootMessageId === state.rootMessageId) {
-      const handledSequence = state.participant
-        ? (state.readSequence ?? 0)
-        : state.latestSequence;
-      activeThread.knownReadSequence = Math.max(
-        activeThread.knownReadSequence ?? 0,
-        handledSequence,
-      );
+      // The revisions start again for someone who takes part again later.
+      const known = state.participant
+        ? activeThread.reading
+        : { ...activeThread.reading, revision: null };
+      activeThread.reading = hear(known, threadReadState(state), onOpening);
     }
+  }
+
+  /** Nothing is ever unread in a Thread for someone who takes no part in it. */
+  function threadReadState(state: ThreadReadState): HeardReadState & { state: ThreadReadState } {
+    const { readRevision, markedUnread, latestSequence } = state;
+    const readSequence = state.participant ? (state.readSequence ?? 0) : latestSequence;
+    return { readRevision, markedUnread, readSequence, state };
   }
 
   function recordRootThread(targetRootId: string, summary: ThreadSummary): void {
@@ -1023,7 +1063,7 @@ export function createConversationSyncEngine(
         return;
       }
       applyThreadRootSnapshot(threadState, page.root);
-      applyThreadReadState(page.threadState);
+      applyThreadReadState(page.threadState, !threadState.loaded);
       threadState.observedSequence = trackObservedSequence(
         threadState.observedSequence,
         page.latestSequence,
@@ -1147,6 +1187,7 @@ export function createConversationSyncEngine(
           timelineNewMessageCount = 0;
         }
         reconcileTimelineMessage(result.message);
+        timelineReading = sentSomething(timelineReading);
         publish();
         if (wasAnchored) {
           void loadNewestTimeline({ resync: true, refreshViewerStates: true });
@@ -1253,6 +1294,7 @@ export function createConversationSyncEngine(
         currentUser.id,
       );
       applyThreadMetadata(threadState, result.thread);
+      threadState.reading = sentSomething(threadState.reading);
       publish();
     } catch (caught) {
       if (generation !== threadGeneration || activeThread !== threadState) {
@@ -1333,25 +1375,26 @@ export function createConversationSyncEngine(
     }
     const realtimeSeqBefore = conversationReadRealtimeSeq;
     try {
-      const result = await transport.markConversationRead(conversationId, { sequence });
+      const readState = await readUpTo(sequence, {
+        get: () => timelineReading,
+        set: (next) => {
+          timelineReading = next;
+        },
+        ask: async (seenRevision) =>
+          (await transport.markConversationRead(conversationId, { sequence, seenRevision }))
+            .readState,
+      });
+      publish();
       // Do not overwrite a newer realtime `read-state.updated` frame (for
       // example a concurrent Thread read that already cleared Reply Mentions)
       // with a stale HTTP response from an earlier Conversation read.
       if (conversationReadRealtimeSeq === realtimeSeqBefore) {
-        callbacks.onConversationReadState?.(result.readState);
+        callbacks.onConversationReadState?.(readState);
       }
-      return result.readState.readSequence;
+      return readState.readSequence;
     } catch (caught) {
       void handleStreamRequestError(caught, { fallbackMessage: "" });
       return null;
-    }
-  }
-
-  function recordConversationReadSequence(sequence: number): void {
-    const next = Math.max(timelineKnownReadSequence ?? 0, sequence);
-    if (next !== timelineKnownReadSequence) {
-      timelineKnownReadSequence = next;
-      publish();
     }
   }
 
@@ -1359,27 +1402,147 @@ export function createConversationSyncEngine(
     if (conversationId === null || activeThread === null) {
       return null;
     }
-    const targetRootId = activeThread.rootMessageId;
+    const thread = activeThread;
     try {
-      const result = await transport.markThreadRead(conversationId, targetRootId, { sequence });
-      applyThreadReadState(result.threadState);
+      const { state, readSequence } = await readUpTo(sequence, {
+        get: () => thread.reading,
+        set: (next) => {
+          thread.reading = next;
+        },
+        ask: async (seenRevision) => {
+          const { threadState } = await transport.markThreadRead(
+            conversationId,
+            thread.rootMessageId,
+            { sequence, seenRevision },
+          );
+          return threadReadState(threadState);
+        },
+      });
+      applyThreadReadState(state);
       publish();
-      return result.threadState.participant
-        ? (result.threadState.readSequence ?? sequence)
-        : sequence;
+      return readSequence;
     } catch (caught) {
       void handleStreamRequestError(caught, { fallbackMessage: "" });
       return null;
     }
   }
 
-  function recordThreadReadSequence(sequence: number): void {
-    if (activeThread === null) {
+  // --- Marking unread ---
+
+  /** What is unread from `sequence` on, as far as it is loaded: others' Messages. */
+  function countFrom(entries: readonly TimelineEntry[], sequence: number): UnreadCounts {
+    const unread = entries.flatMap((entry) =>
+      entry.kind === "sent" &&
+      entry.message.sequence >= sequence &&
+      entry.message.deletedAt === null &&
+      entry.message.author.id !== currentUser.id
+        ? [entry.message]
+        : [],
+    );
+    return {
+      unreadCount: Math.min(unread.length, UNREAD_COUNT_CAP),
+      unreadMentionCount: unread.filter(({ mentions }) =>
+        mentions.some(({ id }) => id === currentUser.id),
+      ).length,
+    };
+  }
+
+  /** Shows it at once, and takes it back when the server refuses. */
+  async function markUnreadIn(place: {
+    message: Message;
+    entries: readonly TimelineEntry[];
+    get: () => Reading;
+    set: (reading: Reading) => void;
+    request: (ofConversationId: string) => Promise<void>;
+  }): Promise<void> {
+    if (conversationId === null) {
       return;
     }
-    const next = Math.max(activeThread.knownReadSequence ?? 0, sequence);
-    if (next !== activeThread.knownReadSequence) {
-      activeThread.knownReadSequence = next;
+    const { sequence, rootMessageId } = place.message;
+    const before = place.get();
+    const marked = markUnreadFrom(before, sequence);
+    const counts = countFrom(place.entries, sequence);
+    const threadBefore = rootMessageId === null ? undefined : viewerThreadStates[rootMessageId];
+    place.set(marked);
+    if (rootMessageId !== null && threadBefore !== undefined) {
+      viewerThreadStates = {
+        ...viewerThreadStates,
+        [rootMessageId]: { ...threadBefore, unreadReplyCount: counts.unreadCount },
+      };
+    }
+    const takeBack = callbacks.onMarkedUnread?.({ conversationId, rootMessageId, ...counts });
+    publish();
+    try {
+      await place.request(conversationId);
+      place.set({ ...place.get(), marking: false });
+      publish();
+    } catch (caught) {
+      const now = place.get();
+      if (now.visit === marked.visit) {
+        place.set({ ...before, revision: now.revision, visit: now.visit + 1 });
+      }
+      if (rootMessageId !== null && threadBefore !== undefined) {
+        viewerThreadStates = { ...viewerThreadStates, [rootMessageId]: threadBefore };
+      }
+      takeBack?.();
+      publish();
+      await handleMutationError(caught);
+    }
+  }
+
+  async function markUnread(messageId: string): Promise<void> {
+    const thread = activeThread;
+    const find = (entries: readonly TimelineEntry[]): Message | null =>
+      entries.flatMap((entry) =>
+        entry.kind === "sent" && entry.message.id === messageId ? [entry.message] : [],
+      )[0] ?? null;
+    const reply = thread === null ? null : find(thread.entries);
+    if (thread !== null && reply !== null) {
+      await markUnreadIn({
+        message: reply,
+        entries: thread.entries,
+        get: () => thread.reading,
+        set: (next) => {
+          thread.reading = next;
+        },
+        request: async (ofConversationId) => {
+          const { threadState } = await transport.markThreadUnread(
+            ofConversationId,
+            thread.rootMessageId,
+            messageId,
+          );
+          applyThreadReadState(threadState);
+        },
+      });
+      return;
+    }
+    const message =
+      find(timelineRawEntries) ?? (thread?.root?.id === messageId ? thread.root : null);
+    if (message === null) {
+      return;
+    }
+    await markUnreadIn({
+      message,
+      entries: timelineRawEntries,
+      get: () => timelineReading,
+      set: (next) => {
+        timelineReading = next;
+      },
+      request: async (ofConversationId) => {
+        const realtimeSeqBefore = conversationReadRealtimeSeq;
+        const { readState } = await transport.markConversationUnread(ofConversationId, messageId);
+        timelineReading = hear(timelineReading, readState);
+        if (conversationReadRealtimeSeq === realtimeSeqBefore) {
+          callbacks.onConversationReadState?.(readState);
+        }
+      },
+    });
+  }
+
+  function openConversationAgain(): void {
+    const next = openAgain(timelineReading);
+    if (next !== timelineReading) {
+      timelineReading = next;
       publish();
     }
   }
@@ -1436,12 +1599,9 @@ export function createConversationSyncEngine(
     let changed = false;
     if (payload.conversationReadState !== null) {
       conversationReadRealtimeSeq += 1;
-      const next = Math.max(
-        timelineKnownReadSequence ?? 0,
-        payload.conversationReadState.readSequence,
-      );
-      if (next !== timelineKnownReadSequence) {
-        timelineKnownReadSequence = next;
+      const next = hear(timelineReading, payload.conversationReadState);
+      if (next !== timelineReading) {
+        timelineReading = next;
         changed = true;
       }
     }
@@ -1694,7 +1854,6 @@ export function createConversationSyncEngine(
     timelineNextAfterCursor = null;
     timelineHasNewer = false;
     timelineNewMessageCount = 0;
-    timelineKnownReadSequence = null;
     viewerThreadStates = {};
     timelineLoadError = null;
     timelineOlderError = null;
@@ -1711,11 +1870,20 @@ export function createConversationSyncEngine(
     }
   }
 
+  function openThreadAgain(thread: InternalThreadState): void {
+    const next = openAgain(thread.reading);
+    if (next !== thread.reading) {
+      thread.reading = next;
+      publish();
+    }
+  }
+
   function openThread(rootMessageId: string): void {
     if (conversationId === null) {
       return;
     }
     if (activeThread !== null && activeThread.rootMessageId === rootMessageId) {
+      openThreadAgain(activeThread);
       return;
     }
     if (activeThread !== null) {
@@ -1835,6 +2003,7 @@ export function createConversationSyncEngine(
     placeSequence: () => number | null;
   }): void {
     paused = false;
+    openConversationAgain();
     if (!connected) {
       if (anchorSequence !== null && !timelineLoaded) {
         timelineAnchoredSequence = anchorSequence;
@@ -1979,7 +2148,8 @@ export function createConversationSyncEngine(
     send: sendTimelineMessage,
     retry: retryTimelineMessage,
     markConversationRead,
-    recordConversationReadSequence,
+    markUnread,
+    openAgain: openConversationAgain,
     openThread,
     closeThread,
     retryThreadLoad,
@@ -1987,7 +2157,6 @@ export function createConversationSyncEngine(
     sendReply: sendThreadReply,
     retryReply: retryThreadReply,
     markThreadRead,
-    recordThreadReadSequence,
     editMessage,
     deleteMessage,
     addReaction(messageId, emoji) {

@@ -4,7 +4,7 @@
  * Root Messages carry viewer-specific `threadParticipant` and `unreadReplyCount`
  * fields computed by the server. Live updates arrive through
  * `read-state.updated` events and read responses, which carry the server-side
- * ordering fields (`readSequence`, `latestSequence`). The timeline keeps this
+ * ordering fields (`readRevision`, `readSequence`, `latestSequence`). The timeline keeps this
  * small overlay map keyed by root Message ID so a live read-state change is
  * never overwritten by an older Message snapshot (for example an in-flight
  * fetch or a late edit/reaction event) and so `ThreadSummary` stays the shared,
@@ -63,7 +63,7 @@ export function replaceRootThreadViewerStatesFromMessages(
 /**
  * Applies an ordered Thread read state (a `read-state.updated` event, a Thread
  * read response, or a Thread fetch's `threadState`). States are merged by
- * `(latestSequence, readSequence)` so a stale event or late HTTP response never
+ * revision, then `(latestSequence, readSequence)`, so a stale event or late HTTP response never
  * regresses a newer read position or unread count; ties accept the incoming
  * state so replayed events stay idempotent.
  *
@@ -80,6 +80,7 @@ export function applyThreadReadStateToViewerStates(
 ): RootThreadViewerStates {
   const existing = states[state.rootMessageId];
   const incomingOrder: ReadStateOrder = {
+    readRevision: state.readRevision,
     readSequence: state.readSequence,
     latestSequence: state.latestSequence,
   };

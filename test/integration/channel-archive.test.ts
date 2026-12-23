@@ -37,6 +37,8 @@ const STILL_ALLOWED = [
   "PUT /api/conversations/:conversationId/notifications",
   "POST /api/conversations/:conversationId/read",
   "POST /api/conversations/:conversationId/threads/:rootMessageId/read",
+  "POST /api/conversations/:conversationId/unread",
+  "POST /api/conversations/:conversationId/threads/:rootMessageId/unread",
   "PUT /api/later/:messageId",
   "DELETE /api/later/:messageId",
   // Taking back what one wrote.
@@ -195,10 +197,11 @@ describe("an archived Channel", () => {
     expect((await send(alice, "PATCH /api/messages/:messageId", ids)).status).toBe(200);
   });
 
+  // Marking unread takes somebody else's Message: test/integration/mark-unread.test.ts has it.
   it("still allows leaving, reading, muting, and deleting one's own Message", async () => {
     const ids = await fullChannel("public");
     await created(alice.post(`/api/channels/${ids.channelId}/archive`));
-    for (const route of STILL_ALLOWED.filter((route) => !/\/(leave|restore)$/.test(route))) {
+    for (const route of STILL_ALLOWED.filter((route) => !/\/(leave|restore|unread)$/.test(route))) {
       const response = await send(alice, route, ids);
       expect([route, response.status], response.bodyText).toEqual([route, 200]);
     }

@@ -188,8 +188,8 @@ export interface ConversationListResponse {
 
 /**
  * Viewer-specific Conversation read state: the requesting Member's highest
- * read Conversation sequence plus derived counts. `readSequence` is monotonic
- * and capped at the newest Message; it is `0` when the Member has no stored
+ * read Conversation sequence plus derived counts. `readSequence` is
+ * capped at the newest Message; it is `0` when the Member has no stored
  * position (for example a newly created DM's recipient). `latestSequence` is
  * the Conversation's sequence counter (including Replies). `unreadCount`
  * counts root Messages after `readSequence` excluding the Member's own
@@ -203,6 +203,10 @@ export interface ConversationListResponse {
 export interface ConversationReadState {
   conversationId: string;
   readSequence: number;
+  /** Grows with every change of `readSequence`, so it says which of two states is newer. */
+  readRevision: number;
+  /** The last change was the Member marking a Message unread. */
+  markedUnread: boolean;
   latestSequence: number;
   unreadCount: number;
   unreadMentionCount: number;
@@ -228,6 +232,9 @@ export interface ThreadReadState {
   rootMessageId: string;
   participant: boolean;
   readSequence: number | null;
+  /** As in `ConversationReadState`; 0 for someone who takes no part in the Thread. */
+  readRevision: number;
+  markedUnread: boolean;
   latestSequence: number;
   unreadReplyCount: number;
   unreadMentionCount: number;
@@ -251,6 +258,15 @@ export interface ConversationReadResponse {
  */
 export interface ThreadReadResponse {
   threadState: ThreadReadState;
+}
+
+/**
+ * Body of POST /api/conversations/:conversationId/unread and of
+ * POST /api/conversations/:conversationId/threads/:rootMessageId/unread: the
+ * first Message (or Reply) that is unread again. They answer like the "read" routes.
+ */
+export interface MarkUnreadRequest {
+  messageId: string;
 }
 
 /** Email-free author reference attached to a Message. */

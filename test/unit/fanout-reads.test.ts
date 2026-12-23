@@ -209,14 +209,26 @@ function createFixture(schemaVersion = Number.POSITIVE_INFINITY): Fixture {
   return { db, sql, users, conversations, roots, messageIds };
 }
 
+interface PositionRow {
+  read_sequence: number;
+  /** Missing in a database from before Messages could be marked unread. */
+  read_revision?: number;
+  unread_revision?: number;
+}
+
+function referenceRevision(position: PositionRow | undefined) {
+  const readRevision = position?.read_revision ?? 0;
+  return { readRevision, markedUnread: readRevision > 0 && position?.unread_revision === readRevision };
+}
+
 function referenceConversationReadState(db: DatabaseSync, conversationId: string, userId: string) {
   const latestSequence = Number(
     (db.prepare("SELECT last_sequence FROM conversations WHERE id = ?").get(conversationId) as { last_sequence: number } | undefined)
       ?.last_sequence ?? 0,
   );
   const position = db
-    .prepare("SELECT read_sequence FROM conversation_read_positions WHERE conversation_id = ? AND user_id = ?")
-    .get(conversationId, userId) as { read_sequence: number } | undefined;
+    .prepare("SELECT * FROM conversation_read_positions WHERE conversation_id = ? AND user_id = ?")
+    .get(conversationId, userId) as PositionRow | undefined;
   const readSequence = Number(position?.read_sequence ?? 0);
   const unread = db
     .prepare(
@@ -239,6 +251,7 @@ function referenceConversationReadState(db: DatabaseSync, conversationId: string
   return {
     conversationId,
     readSequence,
+    ...referenceRevision(position),
     latestSequence,
     unreadCount: Math.min(Number(unread.count), UNREAD_COUNT_CAP),
     unreadMentionCount: Number(mentions.count),
@@ -253,10 +266,10 @@ function referenceThreadReadState(db: DatabaseSync, conversationId: string, root
     .get(conversationId, rootMessageId, rootMessageId) as { latest_sequence: number | null };
   const latestSequence = Number(latest.latest_sequence ?? 0);
   const participant = db
-    .prepare("SELECT read_sequence FROM thread_participants WHERE root_message_id = ? AND user_id = ?")
-    .get(rootMessageId, userId) as { read_sequence: number } | undefined;
+    .prepare("SELECT * FROM thread_participants WHERE root_message_id = ? AND user_id = ?")
+    .get(rootMessageId, userId) as PositionRow | undefined;
   if (participant === undefined) {
-    return { conversationId, rootMessageId, participant: false, readSequence: null, latestSequence, unreadReplyCount: 0, unreadMentionCount: 0 };
+    return { conversationId, rootMessageId, participant: false, readSequence: null, readRevision: 0, markedUnread: false, latestSequence, unreadReplyCount: 0, unreadMentionCount: 0 };
   }
   const readSequence = Number(participant.read_sequence);
   const replies = db
@@ -276,6 +289,7 @@ function referenceThreadReadState(db: DatabaseSync, conversationId: string, root
     rootMessageId,
     participant: true,
     readSequence,
+    ...referenceRevision(participant),
     latestSequence,
     unreadReplyCount: Number(replies.count),
     unreadMentionCount: Number(mentions.count),
@@ -631,7 +645,7 @@ describe("batched realtime fanout reads across batch boundaries", () => {
   }
 
   it("reads 300 Users' Conversation and Thread read states exactly as the per-User definitions", () => {
-    expect(new Set(db.prepare("SELECT read_sequence FROM conversation_read_positions").all().map((row) => row.read_sequence as number)).size).toBe(POSITION_COUNT);
+    expect(new Set(db.prepare("SELECT * FROM conversation_read_positions").all().map((row) => row.read_sequence as number)).size).toBe(POSITION_COUNT);
     const conversationStates = readConversationReadStates(sql, conversationId, users);
     expect(conversationStates.size).toBe(USER_COUNT);
     const threadStates = readThreadReadStates(sql, conversationId, rootId, users);

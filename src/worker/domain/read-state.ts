@@ -9,9 +9,13 @@
  * membership and Message writes they accompany.
  *
  * Rules enforced here:
- * - Conversation read positions are per User per Conversation, monotonic, and
- *   capped at the Conversation's newest Message (`conversations.last_sequence`,
- *   which includes Replies). An older or equal submission is a safe no-op.
+ * - Conversation read positions are per User per Conversation and capped at the
+ *   Conversation's newest Message (`conversations.last_sequence`, which includes
+ *   Replies). Reading only moves them forward: an older or equal submission is a
+ *   safe no-op. Only marking a Message unread moves one back (`mark-unread.ts`).
+ * - Every change of a position raises its revision. `unread_revision` is the
+ *   revision at which the Member last marked something unread, and a "mark read"
+ *   request that saw only an older one changes nothing.
  * - Conversation unread counts root Messages after the read position that the
  *   Member did not author and that are not Tombstones; Replies never count.
  *   The count stops at `UNREAD_COUNT_CAP` (exact below it, "the cap or more"
@@ -43,6 +47,7 @@
  */
 import type { ConversationReadState, ThreadReadState } from "../../shared/api";
 import {
+  isStaleRead,
   resolveReadAdvance,
   UNREAD_COUNT_CAP,
   UNREAD_THREADS_CAP,
@@ -53,8 +58,7 @@ import type { DomainSqlStorage } from "./sql-storage";
 
 type CountRow = { count: number };
 type SequenceRow = { last_sequence: number };
-type ReadPositionRow = { read_sequence: number };
-type ParticipantRow = { read_sequence: number };
+type ReadPositionRow = { read_sequence: number; unread_revision: number };
 type RootRow = { id: string };
 type ThreadLatestRow = { latest_sequence: number | null };
 
@@ -69,22 +73,33 @@ function readConversationLatestSequence(
   return row === undefined ? null : Number(row.last_sequence);
 }
 
-/** Reads a Member's stored Conversation read position, or 0 when none exists. */
-function readConversationReadSequence(
+interface ReadPosition {
+  readSequence: number;
+  unreadRevision: number;
+}
+
+function toReadPosition(row: ReadPositionRow | undefined): ReadPosition | null {
+  return row === undefined
+    ? null
+    : { readSequence: Number(row.read_sequence), unreadRevision: Number(row.unread_revision) };
+}
+
+/** Reads a Member's stored Conversation read position, or null when none exists. */
+function readConversationReadPosition(
   sql: DomainSqlStorage,
   conversationId: string,
   userId: string,
-): number {
+): ReadPosition | null {
   const row = sql
     .exec<ReadPositionRow>(
-      `SELECT read_sequence
+      `SELECT read_sequence, unread_revision
          FROM conversation_read_positions
         WHERE conversation_id = ? AND user_id = ?`,
       conversationId,
       userId,
     )
     .toArray()[0];
-  return row === undefined ? 0 : Number(row.read_sequence);
+  return toReadPosition(row);
 }
 
 /**
@@ -99,6 +114,8 @@ function viewerRows(batch: readonly string[]): string {
 type ConversationReadStateRow = {
   user_id: string;
   read_sequence: number;
+  read_revision: number;
+  marked_unread: number;
   unread_count: number;
   unread_mention_count: number;
 };
@@ -143,6 +160,8 @@ export function readConversationReadStates(
       query: `SELECT
                 p.user_id,
                 p.read_sequence,
+                p.read_revision,
+                p.marked_unread,
                 (SELECT COUNT(*)
                    FROM (
                      SELECT 1
@@ -174,7 +193,9 @@ export function readConversationReadStates(
                   SELECT
                     v.column1 AS user_id,
                     t.conversation_id,
-                    COALESCE(rp.read_sequence, 0) AS read_sequence
+                    COALESCE(rp.read_sequence, 0) AS read_sequence,
+                    COALESCE(rp.read_revision, 0) AS read_revision,
+                    COALESCE(rp.unread_revision > 0 AND rp.unread_revision = rp.read_revision, 0) AS marked_unread
                   FROM (VALUES ${viewerRows(batch)}) v
                   CROSS JOIN (SELECT ? AS conversation_id) t
                   LEFT JOIN conversation_read_positions rp
@@ -186,6 +207,8 @@ export function readConversationReadStates(
     states.set(row.user_id, {
       conversationId,
       readSequence: Number(row.read_sequence),
+      readRevision: Number(row.read_revision),
+      markedUnread: row.marked_unread === 1,
       latestSequence,
       unreadCount: Number(row.unread_count),
       unreadMentionCount: Number(row.unread_mention_count),
@@ -321,27 +344,48 @@ function readThreadLatestSequence(
   return Number(row?.latest_sequence ?? 0);
 }
 
+/** Whether the Message is a root Message of the Conversation, so a Thread can hang on it. */
+export function isThreadRoot(
+  sql: DomainSqlStorage,
+  conversationId: string,
+  rootMessageId: string,
+): boolean {
+  return (
+    sql
+      .exec<RootRow>(
+        `SELECT id
+           FROM messages
+          WHERE id = ? AND conversation_id = ? AND root_message_id IS NULL`,
+        rootMessageId,
+        conversationId,
+      )
+      .toArray().length > 0
+  );
+}
+
 /** Reads a Member's Thread read position, or null when they are not a participant. */
-function readThreadParticipantReadSequence(
+function readThreadReadPosition(
   sql: DomainSqlStorage,
   rootMessageId: string,
   userId: string,
-): number | null {
+): ReadPosition | null {
   const row = sql
-    .exec<ParticipantRow>(
-      `SELECT read_sequence
+    .exec<ReadPositionRow>(
+      `SELECT read_sequence, unread_revision
          FROM thread_participants
         WHERE root_message_id = ? AND user_id = ?`,
       rootMessageId,
       userId,
     )
     .toArray()[0];
-  return row === undefined ? null : Number(row.read_sequence);
+  return toReadPosition(row);
 }
 
 type ThreadReadStateRow = {
   user_id: string;
   read_sequence: number;
+  read_revision: number;
+  marked_unread: number;
   unread_reply_count: number;
   unread_mention_count: number;
 };
@@ -373,6 +417,8 @@ export function readThreadReadStates(
       rootMessageId,
       participant: false,
       readSequence: null,
+      readRevision: 0,
+      markedUnread: false,
       latestSequence,
       unreadReplyCount: 0,
       unreadMentionCount: 0,
@@ -385,6 +431,8 @@ export function readThreadReadStates(
       query: `SELECT
                 tp.user_id,
                 tp.read_sequence,
+                tp.read_revision,
+                (tp.unread_revision > 0 AND tp.unread_revision = tp.read_revision) AS marked_unread,
                 (SELECT COUNT(*)
                    FROM messages m
                   WHERE m.conversation_id = t.conversation_id
@@ -410,6 +458,8 @@ export function readThreadReadStates(
       rootMessageId,
       participant: true,
       readSequence: Number(row.read_sequence),
+      readRevision: Number(row.read_revision),
+      markedUnread: row.marked_unread === 1,
       latestSequence,
       unreadReplyCount: Number(row.unread_reply_count),
       unreadMentionCount: Number(row.unread_mention_count),
@@ -509,10 +559,18 @@ export interface MarkConversationReadInput {
   conversationId: string;
   /** Submitted sequence, or null to advance to the newest Message. */
   requestedSequence: number | null;
+  /** The newest `readRevision` the sender knew; without one it saw none. */
+  seenRevision?: number | null;
 }
 
 export type MarkConversationReadResult =
-  | { status: "ok"; readState: ConversationReadState; changed: boolean }
+  | {
+      status: "ok";
+      readState: ConversationReadState;
+      changed: boolean;
+      /** Refused, because the Member marked something unread that the sender had not seen. */
+      stale: boolean;
+    }
   | { status: "forbidden" }
   | { status: "not_found" }
   | { status: "member_required" };
@@ -536,19 +594,25 @@ export function markConversationRead(
   if (latest === null) {
     return { status: "not_found" };
   }
-  const current = readConversationReadSequence(sql, input.conversationId, input.actingUserId);
+  const position = readConversationReadPosition(sql, input.conversationId, input.actingUserId);
+  const stale = isStaleRead({
+    seenRevision: input.seenRevision ?? null,
+    unreadRevision: position?.unreadRevision ?? 0,
+  });
   const advance = resolveReadAdvance({
-    current,
+    current: position?.readSequence,
     requested: input.requestedSequence,
     latest,
   });
-  if (advance.changed) {
+  const changed = advance.changed && !stale;
+  if (changed) {
     const now = new Date(nowMs).toISOString();
     sql.exec(
       `INSERT INTO conversation_read_positions (conversation_id, user_id, read_sequence, updated_at)
        VALUES (?, ?, ?, ?)
        ON CONFLICT(conversation_id, user_id) DO UPDATE SET
          read_sequence = excluded.read_sequence,
+         read_revision = read_revision + 1,
          updated_at = excluded.updated_at`,
       input.conversationId,
       input.actingUserId,
@@ -559,7 +623,8 @@ export function markConversationRead(
   return {
     status: "ok",
     readState: readConversationReadState(sql, input.conversationId, input.actingUserId),
-    changed: advance.changed,
+    changed,
+    stale,
   };
 }
 
@@ -569,6 +634,8 @@ export interface MarkThreadReadInput {
   rootMessageId: string;
   /** Submitted sequence, or null to advance to the Thread's newest Message. */
   requestedSequence: number | null;
+  /** The newest `readRevision` the sender knew; without one it saw none. */
+  seenRevision?: number | null;
 }
 
 export type MarkThreadReadResult =
@@ -576,6 +643,8 @@ export type MarkThreadReadResult =
       status: "ok";
       threadState: ThreadReadState;
       changed: boolean;
+      /** As in `MarkConversationReadResult`. */
+      stale: boolean;
       /**
        * Updated Conversation read state when reading the Thread cleared Reply
        * Mention unread (its `unreadMentionCount` changed), so the Member's other
@@ -604,21 +673,12 @@ export function markThreadRead(
   if (access.status !== "allowed") {
     return access;
   }
-  const root = sql
-    .exec<RootRow>(
-      `SELECT id
-         FROM messages
-        WHERE id = ? AND conversation_id = ? AND root_message_id IS NULL`,
-      input.rootMessageId,
-      input.conversationId,
-    )
-    .toArray()[0];
-  if (root === undefined) {
+  if (!isThreadRoot(sql, input.conversationId, input.rootMessageId)) {
     return { status: "thread_not_found" };
   }
   const latestSequence = readThreadLatestSequence(sql, input.conversationId, input.rootMessageId);
-  const current = readThreadParticipantReadSequence(sql, input.rootMessageId, input.actingUserId);
-  if (current === null) {
+  const position = readThreadReadPosition(sql, input.rootMessageId, input.actingUserId);
+  if (position === null) {
     return {
       status: "ok",
       threadState: readThreadReadState(
@@ -628,6 +688,7 @@ export function markThreadRead(
         input.actingUserId,
       ),
       changed: false,
+      stale: false,
       conversationReadState: null,
     };
   }
@@ -636,15 +697,20 @@ export function markThreadRead(
     input.conversationId,
     input.actingUserId,
   );
+  const stale = isStaleRead({
+    seenRevision: input.seenRevision ?? null,
+    unreadRevision: position.unreadRevision,
+  });
   const advance = resolveReadAdvance({
-    current,
+    current: position.readSequence,
     requested: input.requestedSequence,
     latest: latestSequence,
   });
-  if (advance.changed) {
+  const changed = advance.changed && !stale;
+  if (changed) {
     sql.exec(
       `UPDATE thread_participants
-          SET read_sequence = ?, updated_at = ?
+          SET read_sequence = ?, read_revision = read_revision + 1, updated_at = ?
         WHERE root_message_id = ? AND user_id = ?`,
       advance.sequence,
       new Date(nowMs).toISOString(),
@@ -653,7 +719,7 @@ export function markThreadRead(
     );
   }
   const conversationAfter =
-    advance.changed
+    changed
       ? readConversationReadState(sql, input.conversationId, input.actingUserId)
       : conversationBefore;
   return {
@@ -664,7 +730,8 @@ export function markThreadRead(
       input.rootMessageId,
       input.actingUserId,
     ),
-    changed: advance.changed,
+    changed,
+    stale,
     conversationReadState:
       conversationAfter.unreadMentionCount !== conversationBefore.unreadMentionCount
         ? conversationAfter
@@ -675,7 +742,7 @@ export function markThreadRead(
 /**
  * Initializes a Conversation read position at the newest sequence, replacing
  * any existing position (which is always at or below the newest sequence, so
- * the write stays monotonic). Used when a Member joins or is added to a
+ * the write never moves it back). Used when a Member joins or is added to a
  * Channel, when a Channel is created, and when a Member rejoins a Channel they
  * previously left. The caller must have already written the membership row.
  */
@@ -694,6 +761,7 @@ export function initializeConversationReadPosition(
      VALUES (?, ?, ?, ?)
      ON CONFLICT(conversation_id, user_id) DO UPDATE SET
        read_sequence = excluded.read_sequence,
+       read_revision = read_revision + 1,
        updated_at = excluded.updated_at`,
     conversationId,
     userId,
@@ -758,7 +826,7 @@ export function registerThreadParticipant(
   sql: DomainSqlStorage,
   input: RegisterThreadParticipantInput,
 ): boolean {
-  const existing = readThreadParticipantReadSequence(sql, input.rootMessageId, input.userId);
+  const existing = readThreadReadPosition(sql, input.rootMessageId, input.userId);
   if (existing !== null) {
     return false;
   }

@@ -184,6 +184,7 @@ export function confirmBotUpdates(
     sql.exec(
       `UPDATE conversation_read_positions
           SET read_sequence = MIN(?1, (SELECT last_sequence FROM conversations WHERE id = ?2)),
+              read_revision = read_revision + 1,
               updated_at = ?3
         WHERE conversation_id = ?2 AND user_id = ?4 AND read_sequence < ?1`,
       sequence,

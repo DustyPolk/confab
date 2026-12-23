@@ -232,6 +232,8 @@ describe("createSidebarSyncStore", () => {
       readStateEvent({
         conversationId: alpha.id,
         readSequence: 1,
+        readRevision: 0,
+        markedUnread: false,
         latestSequence: 4,
         unreadCount: 3,
         unreadMentionCount: 1,
@@ -242,6 +244,8 @@ describe("createSidebarSyncStore", () => {
       readStateEvent({
         conversationId: alpha.id,
         readSequence: 3,
+        readRevision: 0,
+        markedUnread: false,
         latestSequence: 4,
         unreadCount: 1,
         unreadMentionCount: 0,
@@ -385,6 +389,8 @@ describe("createSidebarSyncStore", () => {
     store.applyConversationReadState({
       conversationId: dmBob.id,
       readSequence: 5,
+      readRevision: 0,
+      markedUnread: false,
       latestSequence: 6,
       unreadCount: 1,
       unreadMentionCount: 1,
@@ -409,6 +415,8 @@ describe("createSidebarSyncStore", () => {
       readStateEvent({
         conversationId: "cnv_dm_carol",
         readSequence: 0,
+        readRevision: 0,
+        markedUnread: false,
         latestSequence: 1,
         unreadCount: 1,
         unreadMentionCount: 0,
@@ -523,6 +531,8 @@ describe("createSidebarSyncStore", () => {
           rootMessageId: "msg_root_1",
           participant: true,
           readSequence: 1,
+          readRevision: 0,
+          markedUnread: false,
           latestSequence: 3,
           unreadReplyCount: 2,
           unreadMentionCount: 0,
@@ -552,6 +562,8 @@ describe("createSidebarSyncStore", () => {
     store.applyConversationReadState({
       conversationId: "cnv_dm_bob",
       readSequence: 1,
+      readRevision: 0,
+      markedUnread: false,
       latestSequence: 1,
       unreadCount: 0,
       unreadMentionCount: 0,
@@ -608,6 +620,8 @@ describe("createSidebarSyncStore", () => {
           rootMessageId: "root_1",
           participant: true,
           readSequence: 1,
+          readRevision: 0,
+          markedUnread: false,
           latestSequence: 4,
           unreadReplyCount: 3,
           unreadMentionCount: 0,
@@ -631,6 +645,8 @@ describe("createSidebarSyncStore", () => {
           rootMessageId: "root_1",
           participant: true,
           readSequence: 4,
+          readRevision: 0,
+          markedUnread: false,
           latestSequence: 4,
           unreadReplyCount: 0,
           unreadMentionCount: 0,
@@ -718,6 +734,8 @@ describe("createSidebarSyncStore", () => {
           rootMessageId: "root_unparticipated_2",
           participant: true,
           readSequence: 5,
+          readRevision: 0,
+          markedUnread: false,
           latestSequence: 13,
           unreadReplyCount: 1,
           unreadMentionCount: 0,
@@ -737,6 +755,8 @@ describe("createSidebarSyncStore", () => {
           rootMessageId: "root_unparticipated_2",
           participant: true,
           readSequence: 13,
+          readRevision: 0,
+          markedUnread: false,
           latestSequence: 13,
           unreadReplyCount: 0,
           unreadMentionCount: 0,
@@ -749,6 +769,8 @@ describe("createSidebarSyncStore", () => {
     store.applyConversationReadState({
       conversationId: "cnv_all",
       readSequence: 10,
+      readRevision: 0,
+      markedUnread: false,
       latestSequence: 13,
       unreadCount: 0,
       unreadMentionCount: 0,
@@ -810,6 +832,8 @@ describe("a saved list", () => {
             rootMessageId,
             participant: true,
             readSequence: 1,
+            readRevision: 0,
+            markedUnread: false,
             latestSequence: 9,
             unreadReplyCount,
             unreadMentionCount: 0,
@@ -824,6 +848,80 @@ describe("a saved list", () => {
     await vi.waitFor(() => expect(unread()).toEqual(["r1", "r2"]));
     emit("r1", 0);
     expect(unread()).toEqual(["r2"]);
+    store.dispose();
+  });
+});
+
+describe("marking a Message unread", () => {
+  const readState = (overrides: Partial<ConversationReadState>): ConversationReadState => ({
+    conversationId: "cnv_general",
+    readSequence: 9,
+    readRevision: 1,
+    markedUnread: false,
+    latestSequence: 9,
+    unreadCount: 0,
+    unreadMentionCount: 0,
+    ...overrides,
+  });
+
+  async function open() {
+    let loads = 0;
+    const transport = createInMemoryWebTransport({
+      async fetchConversations() {
+        loads += 1;
+        return { conversations: [channelSummary("cnv_general", "general", { notificationPreference: "all" })] };
+      },
+    });
+    const store = createSidebarSyncStore({ transport });
+    await flushMicrotasks();
+    return { transport, store, loads: () => loads, general: () => store.getSnapshot().conversations![0]! };
+  }
+
+  it("shows at once, in the title's count too, and can be taken back", async () => {
+    const { store, general, loads } = await open();
+    const marked = { conversationId: "cnv_general", rootMessageId: null, unreadCount: 3, unreadMentionCount: 1 };
+    const takeBack = store.showMarkedUnread(marked);
+    expect(general()).toMatchObject({ unreadCount: 3, unreadMentionCount: 1 });
+    expect(store.getSnapshot().alertUnreadCount).toBe(3);
+    takeBack();
+    expect(general()).toMatchObject({ unreadCount: 0, unreadMentionCount: 0 });
+    expect(store.getSnapshot().alertUnreadCount).toBe(0);
+
+    const takeThreadBack = store.showMarkedUnread({ ...marked, rootMessageId: "r1" });
+    expect(general()).toMatchObject({ unreadCount: 0, unreadThreads: ["r1"] });
+    takeThreadBack();
+    expect(general().unreadThreads).toEqual([]);
+    expect(loads()).toBe(1);
+    store.dispose();
+  });
+
+  it("asks the server when something else changed before it was taken back", async () => {
+    const { store, transport, general, loads } = await open();
+    const takeBack = store.showMarkedUnread({
+      conversationId: "cnv_general",
+      rootMessageId: null,
+      unreadCount: 3,
+      unreadMentionCount: 0,
+    });
+    transport.realtime.emit(messageCreatedEvent(makeMessage({ sequence: 10 })));
+    takeBack();
+    await flushMicrotasks();
+    expect(loads()).toBe(2);
+    expect(general().unreadCount).toBe(0);
+    store.dispose();
+  });
+
+  it("isn't undone by the late answer to a read from before it", async () => {
+    const { store, transport, general } = await open();
+    const unread = readState({ readRevision: 2, readSequence: 4, markedUnread: true, unreadCount: 5 });
+    transport.realtime.emit({
+      type: "read-state.updated",
+      payload: { conversationId: "cnv_general", conversationReadState: unread, threadReadState: null },
+    });
+    store.applyConversationReadState(readState({ readRevision: 1 }));
+    expect(general().unreadCount).toBe(5);
+    store.applyConversationReadState(readState({ readRevision: 3 }));
+    expect(general().unreadCount).toBe(0);
     store.dispose();
   });
 });

@@ -806,26 +806,26 @@ export function validateChannelTopicInput(
   return { ok: true, values: { topic: validated.value } };
 }
 
-export interface PinMessageFormValues {
+export interface MessageIdFormValues {
   messageId: string;
 }
 
-export type PinMessageFieldErrors = Record<string, string>;
+export type MessageIdFieldErrors = Record<string, string>;
 
-export type PinMessageValidationResult =
-  | { ok: true; values: PinMessageFormValues }
-  | { ok: false; fields: PinMessageFieldErrors };
+export type MessageIdValidationResult =
+  | { ok: true; values: MessageIdFormValues }
+  | { ok: false; fields: MessageIdFieldErrors };
 
 /**
- * Validates a `POST /api/conversations/:conversationId/pins` body: accepts
+ * Validates a body that names one Message, to pin it or to mark it unread: accepts
  * only `{ "messageId": string }` (trimmed non-empty) and rejects unknown fields
  * without echoing submitted values.
  */
-export function validatePinMessageInput(
+export function validateMessageIdInput(
   raw: Record<string, unknown> | { messageId?: unknown },
-): PinMessageValidationResult {
+): MessageIdValidationResult {
   const record = raw as Record<string, unknown>;
-  const fields: PinMessageFieldErrors = {};
+  const fields: MessageIdFieldErrors = {};
 
   for (const key of Object.keys(record)) {
     if (key !== "messageId") {
@@ -1381,6 +1381,8 @@ export interface ReadPositionFormValues {
    * the stored position monotonic.
    */
   sequence: number | null;
+  /** The newest `readRevision` the sender knew, or null when it knew none. */
+  seenRevision: number | null;
 }
 
 export type ReadPositionFieldErrors = Record<string, string>;
@@ -1394,7 +1396,8 @@ export type ReadPositionValidationResult =
  * and `POST /api/conversations/:id/threads/:rootMessageId/read`. The body is
  * either `{}` (advance to the newest Message) or `{ "sequence": <integer> }`
  * where the integer is a non-negative safe integer; older or already-read
- * sequences are accepted and become safe no-ops in the Workspace DO. Every
+ * sequences are accepted and become safe no-ops in the Workspace DO. `seenRevision`
+ * is the newest `readRevision` the sender knew, in the same form. Every
  * other field is rejected explicitly so a Member can never submit another
  * User's position or target another Conversation from the body. Error
  * messages never echo submitted values.
@@ -1406,32 +1409,31 @@ export function validateReadPositionInput(
   const errors = new Map<string, string>();
 
   for (const key of Object.keys(record)) {
-    if (key !== "sequence") {
-      errors.set(key, "Only a read sequence can be submitted.");
+    if (key !== "sequence" && key !== "seenRevision") {
+      errors.set(key, "Only a read sequence and the revision seen can be submitted.");
     }
   }
 
-  let sequence: number | null = null;
-  const rawSequence = record.sequence;
-  if (rawSequence !== undefined && rawSequence !== null) {
-    if (
-      typeof rawSequence !== "number" ||
-      !Number.isInteger(rawSequence) ||
-      !Number.isSafeInteger(rawSequence) ||
-      rawSequence < 0
-    ) {
-      errors.set("sequence", "Sequence must be a non-negative integer.");
-    } else {
-      sequence = rawSequence;
+  const readInteger = (key: "sequence" | "seenRevision", label: string): number | null => {
+    const value = record[key];
+    if (value === undefined || value === null) {
+      return null;
     }
-  }
+    if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+      errors.set(key, `${label} must be a non-negative integer.`);
+      return null;
+    }
+    return value;
+  };
+  const sequence = readInteger("sequence", "Sequence");
+  const seenRevision = readInteger("seenRevision", "Revision");
 
   if (errors.size > 0) {
     // Object.fromEntries defines own properties (including unusual keys) without
     // mutating a prototype or echoing submitted values.
     return { ok: false, fields: Object.fromEntries(errors) };
   }
-  return { ok: true, values: { sequence } };
+  return { ok: true, values: { sequence, seenRevision } };
 }
 
 export interface NotificationPreferenceFormValues {

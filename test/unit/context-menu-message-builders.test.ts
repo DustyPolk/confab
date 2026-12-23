@@ -13,13 +13,14 @@ import {
 } from "../../src/web/message-capabilities";
 
 const choices = [{ id: "remind-1h", label: "In 1 hour", at: new Date(0) }];
-const wired = { openThread: true, edit: true, delete: true, react: true, pin: true, createTask: true };
+const wired = { openThread: true, edit: true, delete: true, react: true, pin: true, createTask: true, markUnread: true };
 
 function capabilityInput(overrides: Partial<MessageCapabilityInput> = {}): MessageCapabilityInput {
   return {
     authorId: "usr_author",
     deleted: false,
     isRoot: true,
+    takesPartInThread: false,
     viewerId: "usr_author",
     canModeratePublicChannel: false,
     wired,
@@ -50,6 +51,7 @@ function messageContext(
       togglePin: noop,
       toggleLater: noop,
       createTask: noop,
+      markUnread: noop,
       edit: noop,
       remove: noop,
     },
@@ -109,6 +111,7 @@ describe("resolveMessageCapabilities", () => {
       canReplyInThread: false,
       canPin: false,
       canCreateTask: false,
+      canMarkUnread: false,
       canEdit: false,
       canDelete: false,
     };
@@ -137,6 +140,19 @@ describe("resolveMessageCapabilities", () => {
     expect(
       resolveMessageCapabilities({ ...reply, wired: { ...wired, createTask: false } }).canCreateTask,
     ).toBe(false);
+  });
+
+  it("offers Mark unread where the server allows it: what others wrote, and Replies only to participants", () => {
+    const can = (overrides: Partial<MessageCapabilityInput>) =>
+      resolveMessageCapabilities(capabilityInput({ viewerId: "usr_other", ...overrides })).canMarkUnread;
+    expect(can({})).toBe(true);
+    expect(can({ authorId: "whk_backups" })).toBe(true);
+    expect(can({ authorId: "bot_deploys" })).toBe(true);
+    expect(can({ viewerId: "usr_author" })).toBe(false);
+    expect(can({ deleted: true })).toBe(false);
+    expect(can({ isRoot: false })).toBe(false);
+    expect(can({ isRoot: false, takesPartInThread: true })).toBe(true);
+    expect(can({ wired: { ...wired, markUnread: false } })).toBe(false);
   });
 });
 
@@ -192,7 +208,7 @@ describe("buildMessageMenu", () => {
         messageContext(
           {
             viewerId: "usr_other",
-            wired: { openThread: false, edit: false, delete: false, react: false, pin: true, createTask: false },
+            wired: { openThread: false, edit: false, delete: false, react: false, pin: true, createTask: false, markUnread: false },
           },
           {
             isPinned: true,

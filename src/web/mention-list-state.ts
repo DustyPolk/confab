@@ -6,8 +6,8 @@
  * positions for Reply Mentions. Live `read-state.updated` events (including the
  * combined event emitted when reading a Thread also clears Reply Mention unread
  * from the Conversation count) can therefore be applied in place without
- * refetching: a Mention only ever flips from unread to read as read positions
- * advance, never the other way.
+ * refetching. A Mention also becomes unread again, when the Member marks it or
+ * something before it unread.
  */
 import type { ConversationReadState, MentionItem, ThreadReadState } from "../shared/api";
 
@@ -18,12 +18,11 @@ export interface MentionReadStateUpdate {
 
 /**
  * Applies one read-state update to loaded Mention items:
- * - a root Mention becomes read when its Conversation matches the Conversation
- *   read state and its Message sequence is at or before `readSequence`;
- * - a Reply Mention becomes read when its Thread root matches a participant
- *   Thread read state and its Message sequence is at or before `readSequence`
- *   (a non-participant state marks nothing read);
- * - read Mentions never become unread, and unrelated items are untouched.
+ * - a root Mention of the Conversation is unread when its Message comes after
+ *   `readSequence` of the Conversation read state;
+ * - a Reply Mention of the Thread is unread when its Message comes after
+ *   `readSequence` of the Thread read state (a non-participant state says nothing);
+ * - unrelated items are untouched.
  *
  * Returns the input array unchanged when nothing changed, so callers can skip
  * state updates.
@@ -38,33 +37,23 @@ export function applyReadStateToMentionItems(
   }
   let changed = false;
   const next = items.map((item) => {
-    if (!item.unread) {
+    const state =
+      item.message.rootMessageId === null
+        ? conversationReadState?.conversationId === item.conversation.id
+          ? conversationReadState
+          : null
+        : threadReadState !== null && threadReadState.rootMessageId === item.thread?.rootMessageId
+          ? threadReadState
+          : null;
+    if (state === null || state.readSequence === null) {
       return item;
     }
-    let nowRead = false;
-    if (
-      conversationReadState !== null &&
-      item.message.rootMessageId === null &&
-      item.conversation.id === conversationReadState.conversationId &&
-      item.message.sequence <= conversationReadState.readSequence
-    ) {
-      nowRead = true;
-    }
-    if (
-      threadReadState !== null &&
-      threadReadState.participant &&
-      threadReadState.readSequence !== null &&
-      item.thread !== null &&
-      item.thread.rootMessageId === threadReadState.rootMessageId &&
-      item.message.sequence <= threadReadState.readSequence
-    ) {
-      nowRead = true;
-    }
-    if (!nowRead) {
+    const unread = item.message.sequence > state.readSequence;
+    if (unread === item.unread) {
       return item;
     }
     changed = true;
-    return { ...item, unread: false };
+    return { ...item, unread };
   });
   return changed ? next : items;
 }

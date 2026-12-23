@@ -16,6 +16,7 @@ import type {
 } from "../shared/api";
 import { directMessagePeople } from "../shared/dm";
 import { UNREAD_THREADS_CAP } from "../shared/read-state";
+import type { MarkedUnread } from "./conversation-sync";
 import type {
   ConversationUpdatedEvent,
   ConversationUpdatedPayload,
@@ -208,6 +209,26 @@ export function applyThreadReadStateToSummaries(
     };
   });
   return { conversations: next, matched };
+}
+
+/** Shows what the Member just marked unread, before the server has counted it. */
+export function applyMarkedUnreadToSummaries(
+  conversations: readonly ConversationSummary[],
+  { conversationId, rootMessageId, unreadCount, unreadMentionCount }: MarkedUnread,
+): ConversationSummary[] {
+  return conversations.map((conversation) => {
+    if (conversation.id !== conversationId) {
+      return conversation;
+    }
+    const mentions = conversation.unreadMentionCount + unreadMentionCount;
+    return rootMessageId === null
+      ? { ...conversation, unreadCount, unreadMentionCount: mentions }
+      : {
+          ...conversation,
+          unreadMentionCount: mentions,
+          unreadThreads: [...new Set([...conversation.unreadThreads, rootMessageId])],
+        };
+  });
 }
 
 /** The Threads with unread Replies, for the badge: not those in muted Conversations or archived Channels. */

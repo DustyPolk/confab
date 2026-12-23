@@ -260,6 +260,7 @@ export function LaterListPage({
         react: false,
         pin: false,
         createTask: false,
+        markUnread: false,
       },
       findMessage: (messageId) => findEntry(messageId)?.message ?? null,
       isPinned: () => false,

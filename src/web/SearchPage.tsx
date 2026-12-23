@@ -115,7 +115,7 @@ export function SearchPage({
     resolveMessageRegionMenu(target, {
       viewerId: session.user.id,
       canModeratePublicChannel: false,
-      wired: { openThread: false, edit: false, delete: false, react: false, pin: false, createTask: false },
+      wired: { openThread: false, edit: false, delete: false, react: false, pin: false, createTask: false, markUnread: false },
       findMessage: (messageId) =>
         resultsRef.current?.find((item) => item.messageId === messageId)?.message ?? null,
       isPinned: () => false,
