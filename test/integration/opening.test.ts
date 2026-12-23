@@ -87,6 +87,7 @@ describe("the opening answer", () => {
     expect(
       (await alice.client.post(`/api/conversations/${secretId}/pins`, { json: { messageId: rootId } })).status,
     ).toBe(201);
+    expect((await alice.client.put(`/api/later/${rootId}`, { json: {} })).status).toBe(200);
     await sendMessage(alice.client, publicId, { body: "ocelot in the open" });
     dmId = (await sendDirectMessage(alice.client, bob.id, { body: "zebra, only for Bob" })).conversation.id;
   }, 60_000);
@@ -137,6 +138,7 @@ describe("the opening answer", () => {
       twoFactor: await bodyOf(alice.client, "/api/auth/me/two-factor"),
       session: await bodyOf(alice.client, "/api/auth/me"),
       conversations: await bodyOf(alice.client, "/api/conversations"),
+      laterIds: { messageIds: [rootId] },
       channels: null,
       conversation: {
         id: secretId,

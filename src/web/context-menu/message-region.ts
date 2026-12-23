@@ -1,4 +1,5 @@
 import type { Attachment, Message } from "../../shared/api";
+import type { LaterList } from "../later-list";
 import type { TimelineEntry } from "../timeline-state";
 import { attachmentDownloadPath } from "../../shared/attachments";
 import {
@@ -29,6 +30,8 @@ export interface MessageRegionDeps {
   openDirectMessage?: (userId: string) => void;
   /** Makes a Task from a Message; only a Channel has them. */
   createTask?: (message: Message) => void;
+  /** The viewer's Later list; absent outside the shell. */
+  later?: Pick<LaterList, "isSaved" | "toggle"> | null;
   /** Replaces the pin toggle where the row has no local state (the Pins panel). */
   togglePin?: (message: Message) => void;
   /** Navigates the SPA; adds "Jump to message" in lists that are not the timeline. */
@@ -122,6 +125,7 @@ function menuForMessage(
     hasText: message.body.length > 0,
     capabilities,
     isPinned: deps.isPinned(message.id),
+    savedForLater: deps.later?.isSaved(message.id) ?? null,
     reactedEmoji: new Set(
       message.reactions.filter((summary) => summary.reactedByMe).map((summary) => summary.emoji),
     ),
@@ -147,6 +151,7 @@ function menuForMessage(
           dispatchMessageCommand(row, { type: "toggle-pin" });
         }
       },
+      toggleLater: () => deps.later?.toggle(message.id),
       createTask: () => deps.createTask?.(message),
       edit: () => dispatchMessageCommand(row, { type: "edit" }),
       remove: () => dispatchMessageCommand(row, { type: "delete" }),

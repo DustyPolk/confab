@@ -36,6 +36,7 @@ function messageContext(
     hasText: true,
     capabilities: resolveMessageCapabilities(capabilityInput(input)),
     isPinned: false,
+    savedForLater: false,
     reactedEmoji: new Set(),
     canCopyLink: true,
     actions: {
@@ -45,6 +46,7 @@ function messageContext(
       copyText: noop,
       copyLink: noop,
       togglePin: noop,
+      toggleLater: noop,
       createTask: noop,
       edit: noop,
       remove: noop,
@@ -62,6 +64,7 @@ const AUTHOR_FULL_MENU = [
   "add-reaction>react-more",
   "copy-text",
   "copy-link",
+  "later",
   "pin",
   "create-task",
   "edit",
@@ -193,7 +196,7 @@ describe("buildMessageMenu", () => {
         ),
       ),
     );
-    expect(ids).toEqual(["open-message", "copy-text", "copy-link", "unpin"]);
+    expect(ids).toEqual(["open-message", "copy-text", "copy-link", "later", "unpin"]);
   });
 
   it("starts with no separators and never doubles them", () => {

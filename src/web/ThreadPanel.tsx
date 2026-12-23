@@ -7,6 +7,7 @@ import { LoadingNote, useConnection } from "./connection";
 import { useAppMenuActions } from "./context-menu/app-actions";
 import { findSentMessage, resolveMessageRegionMenu } from "./context-menu/message-region";
 import { useContextMenuTargets } from "./context-menu/use-context-menu-targets";
+import { useLaterList } from "./later-list";
 import type { ConversationSyncEngine, ThreadSyncSnapshot } from "./conversation-sync";
 import { CloseIcon } from "./Icons";
 import { groupTimelineEntries } from "./message-grouping";
@@ -184,6 +185,7 @@ export function ThreadPanel({
   const groupedReplies = useMemo(() => groupTimelineEntries(thread.entries), [thread.entries]);
 
   const appActions = useAppMenuActions();
+  const later = useLaterList();
   const archived = useIsArchived();
   const messageMenuTargets = useContextMenuTargets((target) =>
     !serverReached ? null : resolveMessageRegionMenu(target, {
@@ -206,6 +208,7 @@ export function ThreadPanel({
           ? null
           : messageJumpPath(conversationPath, { ...message, rootSequence: root?.sequence ?? null }),
       openDirectMessage: appActions?.openDirectMessage,
+      later,
       createTask: onCreateTask,
     }),
   );

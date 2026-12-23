@@ -198,6 +198,19 @@ import {
   type ListMentionsResult,
 } from "./domain/mention-view";
 import {
+  listLater as listLaterInTransaction,
+  listLaterIds as listLaterIdsInTransaction,
+  removeFromLater as removeFromLaterInTransaction,
+  saveForLater as saveForLaterInTransaction,
+  type ListLaterIdsResult,
+  type ListLaterInput,
+  type ListLaterResult,
+  type RemoveFromLaterInput,
+  type RemoveFromLaterResult,
+  type SaveForLaterInput,
+  type SaveForLaterResult,
+} from "./domain/later-list";
+import {
   searchMessages as searchMessagesInTransaction,
   type SearchMessagesInput,
   type SearchMessagesResult,
@@ -457,6 +470,7 @@ import {
   publishMessageDeleted,
   publishMessageEdited,
   publishAdminResetUpdated,
+  publishLaterUpdated,
   publishNotificationPreferenceUpdated,
   publishPinUpdated,
   publishChannelContentEvent,
@@ -591,6 +605,20 @@ const PRUNE_RATE_LIMIT_BUCKETS: WorkspacePostCommitEffects = { maintenance: "ens
 /** Sends every member who may read the Conversation their own summary of it. */
 function conversationUpdated(conversationId: string): RealtimePublishEffect {
   return { kind: "conversation.updated", conversationId };
+}
+
+/** A change to a Member's Later list is told to that Member's own sockets, and nobody else's. */
+function laterEffects(
+  { actingUserId, messageId }: { actingUserId: string; messageId: string },
+  result: { status: string; changed?: boolean },
+  saved: boolean,
+): WorkspacePostCommitEffects {
+  return result.changed === true
+    ? {
+        publishRealtime: [{ kind: "later.updated", userId: actingUserId, messageId, saved }],
+        ...PRUNE_RATE_LIMIT_BUCKETS,
+      }
+    : PRUNE_RATE_LIMIT_BUCKETS;
 }
 
 /** Post-commit effects of one Member joining, leaving, being added to, or removed from a Channel. */
@@ -855,6 +883,9 @@ export class Workspace extends DurableObject<Env> {
         return;
       case "two-factor.updated":
         publishTwoFactorUpdated(this.ctx, effect.userId);
+        return;
+      case "later.updated":
+        publishLaterUpdated(this.ctx, effect.userId, effect.messageId, effect.saved);
         return;
       case "notification-preference.updated":
         publishNotificationPreferenceUpdated(
@@ -2056,6 +2087,50 @@ export class Workspace extends DurableObject<Env> {
               maintenance: "ensure_alarm",
             }
           : PRUNE_RATE_LIMIT_BUCKETS,
+    );
+  }
+
+  /** One page of the acting Member's Later list, newest entry first. */
+  async listLater(input: ListLaterInput): Promise<ListLaterResult | RateLimited> {
+    return this.runner.run(
+      (sql, nowMs) =>
+        this.limited(sql, "laterRead", input.actingUserId, nowMs, () =>
+          listLaterInTransaction(sql, input),
+        ),
+      () => PRUNE_RATE_LIMIT_BUCKETS,
+    );
+  }
+
+  /** The IDs of the Messages on the acting Member's Later list. */
+  async listLaterIds(actingUserId: string): Promise<ListLaterIdsResult | RateLimited> {
+    return this.runner.run(
+      (sql, nowMs) =>
+        this.limited(sql, "laterRead", actingUserId, nowMs, () =>
+          listLaterIdsInTransaction(sql, actingUserId),
+        ),
+      () => PRUNE_RATE_LIMIT_BUCKETS,
+    );
+  }
+
+  /** Puts a Message on the acting Member's Later list, and tells only their own sockets. */
+  async saveForLater(input: SaveForLaterInput): Promise<SaveForLaterResult | RateLimited> {
+    return this.runner.run(
+      (sql, nowMs) =>
+        this.limited(sql, "laterWrite", input.actingUserId, nowMs, () =>
+          saveForLaterInTransaction(sql, input, nowMs),
+        ),
+      (result) => laterEffects(input, result, true),
+    );
+  }
+
+  /** Takes a Message off the acting Member's Later list, and tells only their own sockets. */
+  async removeFromLater(input: RemoveFromLaterInput): Promise<RemoveFromLaterResult | RateLimited> {
+    return this.runner.run(
+      (sql, nowMs) =>
+        this.limited(sql, "laterWrite", input.actingUserId, nowMs, () =>
+          removeFromLaterInTransaction(sql, input),
+        ),
+      (result) => laterEffects(input, result, false),
     );
   }
 

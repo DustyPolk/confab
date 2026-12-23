@@ -10,6 +10,8 @@ export interface MessageMenuContext {
   /** What the viewer may do, from the same function the hover action bar uses. */
   capabilities: MessageCapabilities;
   isPinned: boolean;
+  /** Whether the Message is on the viewer's Later list, or null where there is none. */
+  savedForLater: boolean | null;
   /** Emoji the viewer already reacted with; picking one again removes it. */
   reactedEmoji: ReadonlySet<string>;
   canCopyLink: boolean;
@@ -22,6 +24,7 @@ export interface MessageMenuContext {
     copyText: () => void;
     copyLink: () => void;
     togglePin: () => void;
+    toggleLater: () => void;
     createTask: () => void;
     edit: () => void;
     remove: () => void;
@@ -59,6 +62,13 @@ export function buildMessageMenu(context: MessageMenuContext): ContextMenuItem[]
     context.hasText && action("copy-text", "Copy text", actions.copyText, { icon: "copy" }),
     context.canCopyLink && action("copy-link", "Copy link to message", actions.copyLink, { icon: "link" }),
     SEPARATOR,
+    context.savedForLater !== null &&
+      action(
+        "later",
+        context.savedForLater ? "Remove from Later" : "Save for later",
+        actions.toggleLater,
+        { icon: "bookmark" },
+      ),
     capabilities.canPin &&
       action(
         context.isPinned ? "unpin" : "pin",

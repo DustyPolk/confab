@@ -141,7 +141,7 @@ test("shows loading, error, and empty Mentions states, then live root and Reply 
     await mentionsLink(page).click();
     await expect(page).toHaveURL(`${app.baseUrl}/mentions`);
     await expect(page.getByRole("main").getByRole("heading", { level: 2, name: "Mentions" })).toBeVisible();
-    await expect(page.getByRole("status")).toContainText("Loading mentions…");
+    await expect(page.getByRole("main").getByRole("status")).toContainText("Loading mentions…");
     releaseMentions();
     await expect(page.getByRole("alert")).toContainText("Internal server error");
     // Retry succeeds and shows the empty state before any Mention exists.
@@ -317,7 +317,7 @@ test("pages 51 Mentions with Load older mentions and stays usable at a mobile vi
       await route.continue();
     });
     await page.getByRole("button", { name: "Load older mentions" }).click();
-    await expect(page.getByRole("status")).toContainText("Loading older mentions…");
+    await expect(page.getByRole("main").getByRole("status")).toContainText("Loading older mentions…");
     await expect.poll(() => olderRequests).toBe(1);
     releaseOlder();
     await expect(mentionItems(page)).toHaveCount(51);

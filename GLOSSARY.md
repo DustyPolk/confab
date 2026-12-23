@@ -168,6 +168,10 @@ _Avoid_: File, upload
 A live Message highlighted at the Conversation level for quick reference by Conversation members.
 _Avoid_: Bookmark, starred message
 
+**Later list**:
+The live Messages that a **Member** saved for themselves to come back to. Only they can see it, and it shows only what they can open now.
+_Avoid_: Bookmarks, saved items, favorites
+
 **Tombstone**:
 The placeholder left in a Conversation when a Message is deleted, preserving ordering and any Thread.
 _Avoid_: Deleted message

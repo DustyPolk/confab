@@ -9,6 +9,7 @@ import { directMessageName, directMessagePeople } from "../shared/dm";
 import { formatUnreadBadgeCount } from "../shared/read-state";
 import {
   AtSignIcon,
+  BookmarkIcon,
   CompassIcon,
   ComposeIcon,
   HashIcon,
@@ -28,6 +29,7 @@ import {
   CHANNEL_DIRECTORY_PATH,
   DIRECT_MESSAGE_NEW_PATH,
   HOME_PATH,
+  LATER_PATH,
   MENTIONS_PATH,
   SEARCH_PATH,
   buildSearchPath,
@@ -80,7 +82,7 @@ type QuickSwitcherItem =
       title: string;
       searchText: string;
       meta: string;
-      icon: "mentions" | "search" | "directory" | "new_dm" | "members" | "invites" | "workspace";
+      icon: "mentions" | "later" | "search" | "directory" | "new_dm" | "members" | "invites" | "workspace";
     };
 
 /**
@@ -167,6 +169,15 @@ export function QuickSwitcher({
         searchText: "mentions @mentions unread",
         meta: "Direct @mentions",
         icon: "mentions",
+      },
+      {
+        kind: "action",
+        id: "action:later",
+        path: LATER_PATH,
+        title: "Later",
+        searchText: "later saved messages list",
+        meta: "Messages you saved",
+        icon: "later",
       },
       {
         kind: "action",
@@ -297,6 +308,8 @@ export function QuickSwitcher({
         switch (item.icon) {
           case "mentions":
             return <AtSignIcon size={15} />;
+          case "later":
+            return <BookmarkIcon size={15} />;
           case "search":
             return <SearchIcon size={15} />;
           case "directory":

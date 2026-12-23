@@ -439,6 +439,45 @@ export interface SendMessageResponse {
   message: Message;
 }
 
+/** The most Messages on one Member's Later list, counting the ones they can't open now. */
+export const MAX_LATER_ENTRIES = 500;
+
+/**
+ * One Message on the acting Member's private Later list. It has nothing of its
+ * own but when it was saved: `message` is the Message as it is now.
+ */
+export interface LaterEntry {
+  savedAt: string;
+  conversation: MentionConversationContext;
+  thread: SearchThreadContext | null;
+  message: Message;
+}
+
+/**
+ * Response of GET /api/later: the entries whose Messages the Member can open
+ * now, newest first. `nextCursor` goes back as `?before=` for the next page.
+ */
+export interface LaterListResponse {
+  entries: LaterEntry[];
+  nextCursor: string | null;
+}
+
+/** Response of GET /api/later/ids: the Messages on the list that the Member can open now. */
+export interface LaterIdsResponse {
+  messageIds: string[];
+}
+
+/** Response of PUT /api/later/:messageId. An entry that was there keeps its `savedAt`. */
+export interface SaveForLaterResponse {
+  messageId: string;
+  savedAt: string;
+}
+
+/** Response of DELETE /api/later/:messageId, whether or not the Message was on the list. */
+export interface RemoveFromLaterResponse {
+  messageId: string;
+}
+
 /** Maximum number of pinned Messages allowed in a single Conversation. */
 export const MAX_PINS_PER_CONVERSATION = 25;
 
@@ -723,6 +762,8 @@ export interface OpenedConfab {
   session: AuthSessionResponse;
   twoFactor: TwoFactorState;
   conversations: ConversationListResponse;
+  /** For the marks on Messages and the Message menu. */
+  laterIds: LaterIdsResponse;
   /** Only for the address of a Channel that the Member is not in, which has to be looked up. */
   channels: ChannelDirectoryResponse | null;
   /** The addressed Conversation; null when there is none that the Member is in. */

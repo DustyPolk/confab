@@ -12,7 +12,7 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 ### Upgrade notes
 
 - **Take and check a backup first. You can't go back by starting the older version.** The database
-  migrates from schema 38 to 39 (Migration 39: the Message a Task was made from).
+  migrates from schema 38 to 40 (Migration 39: the Message a Task was made from; Migration 40: the Later list).
 - A tab that was open during the upgrade doesn't show others' changes to Tasks live until it is reloaded.
 
 ### Added
@@ -21,6 +21,10 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   the title and description, and asks for the Project, Assignee, and due date. The Task links back to
   the Message.
 - An open Task has its own address, so you can share a link to it.
+- **Save a Message for later.** "Save for later" in the menu of any Message or Reply puts it on your Later list,
+  in the sidebar. "Done" takes it off, with a moment to undo. The list holds up to 500 Messages. Only you can
+  see it, and nobody is told. A deleted Message leaves the list. One in a Conversation you left
+  is hidden, and shows again if you return.
 
 ### Changed
 

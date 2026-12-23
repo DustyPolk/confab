@@ -19,6 +19,7 @@ import {
   SmilePlusIcon,
   TrashIcon,
 } from "./Icons";
+import { LaterMark } from "./later-list";
 import { MarkdownBody } from "./MarkdownBody";
 import { MessageAttachments } from "./MessageAttachments";
 import { QUICK_REACTIONS } from "./quick-reactions";
@@ -432,6 +433,8 @@ export const MessageItem = memo(function MessageItem({
   }
 
   const isCompactRow = compact && !isTombstone;
+  const laterMark =
+    view.messageId === null || isTombstone ? null : <LaterMark messageId={view.messageId} />;
 
   return (
     <li
@@ -630,6 +633,7 @@ export const MessageItem = memo(function MessageItem({
                 <span>Pinned</span>
               </span>
             ) : null}
+            {laterMark}
             {view.state === "pending" ? (
               <span className="message-state message-state--pending">Sending…</span>
             ) : view.state === "failed" ? (
@@ -726,6 +730,7 @@ export const MessageItem = memo(function MessageItem({
                 <span>Pinned</span>
               </span>
             ) : null}
+            {isCompactRow ? laterMark : null}
             {isCompactRow && view.state === "pending" ? (
               <span className="message-state message-state--pending">Sending…</span>
             ) : isCompactRow && view.state === "failed" ? (
@@ -740,6 +745,7 @@ export const MessageItem = memo(function MessageItem({
             optimisticStatus={optimisticAttachmentStatus}
           />
         ) : null}
+        {isCompactRow && view.body.length === 0 ? laterMark : null}
 
         {entry.kind === "local" && entry.state === "failed" ? (
           <div className="message-failure">

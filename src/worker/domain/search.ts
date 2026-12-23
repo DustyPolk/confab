@@ -25,19 +25,11 @@
  *   (including `rootSequence` for Replies), and plain-text highlight ranges
  *   (never raw HTML).
  */
-import { deriveAvatar } from "../../shared/avatar";
-import type {
-  DirectMessageSummary,
-  MentionConversationContext,
-  SearchResultItem,
-  SearchThreadContext,
-} from "../../shared/api";
+import type { SearchResultItem } from "../../shared/api";
 import {
   channelSummaryColumns,
-  joinedChannelSummary,
   type OptionalChannelSummaryColumns,
 } from "./channel-summary";
-import { mentionRootExcerpt } from "../../shared/mentions";
 import {
   buildSearchMatchHighlights,
   formatSearchCursor,
@@ -48,10 +40,15 @@ import type { RateLimitConfig } from "../config";
 import { isActiveMember } from "./auth";
 import { readDirectMessageSummaries } from "./dm-summary";
 import { SEARCH_KEY_CEILING_MS, SEARCH_KEY_SLOTS } from "../migrations";
-import { MESSAGE_SELECT, toMessages, type MessageRow } from "./messages";
+import {
+  buildConversationContext,
+  buildThreadContext,
+  readMessageRows,
+  readThreadRootRows,
+} from "./message-context";
+import { toMessages, type MessageRow } from "./messages";
 import { isSearchIndexRebuilding } from "./search-index";
 import { consumeRateLimit, searchRateLimitBucket } from "./rate-limit";
-import { queryInBatches } from "./sql-batch";
 import type { DomainSqlStorage, DomainSqlValue } from "./sql-storage";
 
 export interface SearchMessagesInput {
@@ -81,17 +78,6 @@ type SearchPageRow = {
   conversation_kind: string;
   root_message_id: string | null;
 } & OptionalChannelSummaryColumns;
-
-type ThreadRootRow = {
-  id: string;
-  sequence: number;
-  body: string;
-  deleted_at: string | null;
-  author_id: string;
-  author_handle: string;
-  author_display_name: string;
-  author_avatar_id: string | null;
-};
 
 function resolveAuthorIdByHandle(sql: DomainSqlStorage, handle: string): string | null {
   const row = sql
@@ -631,83 +617,6 @@ function readSearchPage(
   const match = `${named()} AND ${text}`;
   const rest = readInKeyOrder(sql, match, scope, probe.lastKey + 1, limit - probe.rows.length);
   return inCreatedOrder(sql, [...probe.rows, ...rest], limit, match, scope);
-}
-
-function readMessageRows(
-  sql: DomainSqlStorage,
-  messageIds: readonly string[],
-): Map<string, MessageRow> {
-  const rows = new Map<string, MessageRow>();
-  for (const row of queryInBatches<MessageRow, string>(sql, messageIds, (placeholders, batch) => ({
-    query: `${MESSAGE_SELECT} WHERE m.id IN (${placeholders})`,
-    params: batch,
-  }))) {
-    rows.set(row.id, row);
-  }
-  return rows;
-}
-
-function readThreadRootRows(
-  sql: DomainSqlStorage,
-  rootMessageIds: readonly string[],
-): Map<string, ThreadRootRow> {
-  const rows = new Map<string, ThreadRootRow>();
-  for (const row of queryInBatches<ThreadRootRow, string>(
-    sql,
-    rootMessageIds,
-    (placeholders, batch) => ({
-      query: `SELECT
-         m.id AS id,
-         m.sequence AS sequence,
-         m.body AS body,
-         m.deleted_at AS deleted_at,
-         m.author_id AS author_id,
-         u.handle AS author_handle,
-         u.display_name AS author_display_name,
-         u.avatar_id AS author_avatar_id
-       FROM messages m
-       JOIN users u ON u.id = m.author_id
-      WHERE m.id IN (${placeholders})`,
-      params: batch,
-    }),
-  )) {
-    rows.set(row.id, row);
-  }
-  return rows;
-}
-
-function buildConversationContext(
-  row: SearchPageRow,
-  dms: ReadonlyMap<string, DirectMessageSummary>,
-): MentionConversationContext | null {
-  if (row.conversation_kind === "channel") {
-    const channel = joinedChannelSummary(row.conversation_id, row);
-    return channel === null ? null : { id: row.conversation_id, kind: "channel", channel, dm: null };
-  }
-  const dm = dms.get(row.conversation_id);
-  return dm === undefined ? null : { id: row.conversation_id, kind: "dm", channel: null, dm };
-}
-
-function buildThreadContext(
-  rootMessageId: string,
-  roots: ReadonlyMap<string, ThreadRootRow>,
-): SearchThreadContext | null {
-  const root = roots.get(rootMessageId);
-  if (root === undefined) {
-    return null;
-  }
-  return {
-    rootMessageId: root.id,
-    rootSequence: Number(root.sequence),
-    rootAuthor: {
-      id: root.author_id,
-      handle: root.author_handle,
-      displayName: root.author_display_name,
-      avatar: deriveAvatar(root.author_handle, root.author_display_name, root.author_avatar_id),
-    },
-    rootExcerpt: mentionRootExcerpt(root.body),
-    rootDeleted: root.deleted_at !== null,
-  };
 }
 
 /**

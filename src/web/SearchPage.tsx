@@ -1,6 +1,7 @@
 import { useAppMenuActions } from "./context-menu/app-actions";
 import { resolveMessageRegionMenu } from "./context-menu/message-region";
 import { useContextMenuTargets } from "./context-menu/use-context-menu-targets";
+import { useLaterList } from "./later-list";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type {
@@ -10,7 +11,6 @@ import type {
   SearchHighlightRange,
   SearchResultItem,
 } from "../shared/api";
-import { directMessageName, directMessagePeople } from "../shared/dm";
 import { findChannelBySlug } from "../shared/channels";
 import {
   SEARCH_QUERY_MAX_LENGTH,
@@ -24,19 +24,15 @@ import { isWebhookAuthor } from "../shared/webhooks";
 import { ApiRequestError, fetchMembers, fetchSearch } from "./api";
 import { CloseIcon, PaperclipIcon, SearchIcon } from "./Icons";
 import { MarkdownExcerpt } from "./MarkdownBody";
+import { messageDestination, threadSummary as messageThreadSummary } from "./message-destination";
 import { formatMessageTimestamp } from "./MessageItem";
 import { isTouchPrimary } from "./touch";
 import { UserAvatar } from "./UserAvatar";
 import { AuthorBadge } from "./AuthorBadge";
 import { useUserIdentity } from "./user-identity";
-import type { UserIdentityProjection } from "./user-identity-store";
 import {
-  HOME_PATH,
   SEARCH_PATH,
-  buildConversationMessagePath,
   buildSearchPath,
-  channelPath,
-  dmConversationPath,
   handleSpaLinkClick,
 } from "./router";
 
@@ -48,81 +44,6 @@ export interface SearchPageProps {
   joinedChannels: readonly ChannelSummary[];
   onNavigate: (path: string, options?: { replace?: boolean }) => void;
   onSignedOut: () => void;
-}
-
-interface SearchDestination {
-  conversationHref: string;
-  openHref: string;
-  conversationLabel: string;
-  openLabel: string;
-}
-
-function destinationFor(
-  item: SearchResultItem,
-  identity: UserIdentityProjection,
-  joinedChannels: readonly ChannelSummary[],
-): SearchDestination {
-  const { conversation } = item;
-  // The Channel may have been renamed since this list was loaded.
-  const channel =
-    joinedChannels.find(({ id }) => id === conversation.channel?.id) ?? conversation.channel;
-  const conversationHref =
-    channel === null
-      ? dmConversationPath(conversation.id)
-      : channel.isGeneral
-        ? HOME_PATH
-        : channelPath(channel.slug);
-  const dmName =
-    conversation.dm !== null
-      ? directMessageName(directMessagePeople(conversation.dm).map(identity.resolveUser))
-      : "Unknown";
-  const conversationLabel =
-    channel !== null ? `#${channel.slug}` : `DM with ${dmName}`;
-  const contextLabel = conversationLabel;
-
-  if (item.thread !== null) {
-    return {
-      conversationHref,
-      openHref: buildConversationMessagePath(conversationHref, {
-        sequence: item.thread.rootSequence,
-        threadRootId: item.thread.rootMessageId,
-        replyId: item.message.id,
-      }),
-      conversationLabel,
-      openLabel: `Open thread in ${contextLabel}`,
-    };
-  }
-  return {
-    conversationHref,
-    openHref: buildConversationMessagePath(conversationHref, {
-      sequence: item.message.sequence,
-    }),
-    conversationLabel,
-    openLabel: `Open in ${contextLabel}`,
-  };
-}
-
-function searchThreadSummary(
-  item: SearchResultItem,
-  identity: UserIdentityProjection,
-  joinedChannels: readonly ChannelSummary[],
-): { href: string; label: string } | null {
-  if (item.thread === null) {
-    return null;
-  }
-  const destination = destinationFor(item, identity, joinedChannels);
-  if (item.thread.rootDeleted) {
-    return {
-      href: destination.openHref,
-      label: "Replying in Thread · root message deleted",
-    };
-  }
-  const excerpt =
-    item.thread.rootExcerpt.length > 0 ? `: ${item.thread.rootExcerpt}` : "";
-  return {
-    href: destination.openHref,
-    label: `Replying in Thread · ${identity.resolveDisplayName(item.thread.rootAuthor)}${excerpt}`,
-  };
 }
 
 function HighlightedText({
@@ -164,6 +85,7 @@ export function SearchPage({
 }: SearchPageProps): React.JSX.Element {
   const userIdentity = useUserIdentity();
   const appActions = useAppMenuActions();
+  const later = useLaterList();
   const [inputValue, setInputValue] = useState(initialQuery);
   const [submittedQuery, setSubmittedQuery] = useState(initialQuery.trim());
   const submittedTerms = useMemo<readonly SearchTerm[]>(() => {
@@ -201,10 +123,11 @@ export function SearchPage({
         const item = resultsRef.current?.find((candidate) => candidate.messageId === message.id);
         return item === undefined
           ? null
-          : destinationFor(item, userIdentity, joinedChannels).openHref;
+          : messageDestination(item, userIdentity, joinedChannels).openHref;
       },
       navigate: onNavigate,
       openDirectMessage: appActions?.openDirectMessage,
+      later,
     }),
   );
 
@@ -606,8 +529,8 @@ export function SearchPage({
               >
                 {results.map((item) => {
                   const author = userIdentity.resolveUser(item.message.author);
-                  const destination = destinationFor(item, userIdentity, joinedChannels);
-                  const threadSummary = searchThreadSummary(item, userIdentity, joinedChannels);
+                  const destination = messageDestination(item, userIdentity, joinedChannels);
+                  const threadSummary = messageThreadSummary(item, userIdentity, joinedChannels);
                   const attachmentHighlightsById = new Map(
                     item.highlights.attachments.map((entry) => [entry.attachmentId, entry.ranges]),
                   );

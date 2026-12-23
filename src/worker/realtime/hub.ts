@@ -37,6 +37,7 @@ import {
   buildMessageDeletedEvent,
   buildMessageUpdatedEvent,
   buildAdminResetUpdatedEvent,
+  buildLaterUpdatedEvent,
   buildNotificationPreferenceUpdatedEvent,
   buildOpeningOutdatedEvent,
   buildTwoFactorUpdatedEvent,
@@ -1150,6 +1151,19 @@ export function publishNotificationPreferenceUpdated(
   level: NotificationPreferenceLevel,
 ): void {
   const payload = JSON.stringify(buildNotificationPreferenceUpdatedEvent(conversationId, level));
+  deliverToAudience(state, { kind: "users", userIds: [userId] }, () => (candidateUserId) =>
+    candidateUserId === userId ? [payload] : [],
+  );
+}
+
+/** Publishes `later.updated` strictly to every active socket of the Member whose list changed. */
+export function publishLaterUpdated(
+  state: DurableObjectState,
+  userId: string,
+  messageId: string,
+  saved: boolean,
+): void {
+  const payload = JSON.stringify(buildLaterUpdatedEvent(messageId, saved));
   deliverToAudience(state, { kind: "users", userIds: [userId] }, () => (candidateUserId) =>
     candidateUserId === userId ? [payload] : [],
   );

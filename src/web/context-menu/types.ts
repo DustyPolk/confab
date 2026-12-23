@@ -14,6 +14,7 @@ export type IconName =
   | "message"
   | "pencil"
   | "pin"
+  | "bookmark"
   | "project"
   | "reply"
   | "shield"

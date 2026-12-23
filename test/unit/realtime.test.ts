@@ -31,6 +31,7 @@ import {
   buildChannelMembersUpdatedEvent,
   buildAdminResetUpdatedEvent,
   buildTwoFactorUpdatedEvent,
+  buildLaterUpdatedEvent,
   buildNotificationPreferenceUpdatedEvent,
   buildPresenceSnapshotEvent,
   buildPresenceUpdatedEvent,
@@ -1359,6 +1360,22 @@ describe("user.updated events", () => {
       { reset, userId: "usr_2" },
     ]) {
       expect(parseRealtimeEvent({ type: "admin-reset.updated", payload }), JSON.stringify(payload)).toBeNull();
+    }
+  });
+
+  it("builds and parses later.updated events and rejects malformed payloads", () => {
+    for (const saved of [true, false]) {
+      const event = buildLaterUpdatedEvent("msg_1", saved);
+      expect(parseRealtimeEvent(JSON.parse(JSON.stringify(event)))).toEqual(event);
+    }
+    for (const payload of [
+      {},
+      { messageId: "", saved: true },
+      { messageId: "msg_1" },
+      { messageId: "msg_1", saved: "yes" },
+      { messageId: "msg_1", saved: true, userId: "usr_1" },
+    ]) {
+      expect(parseRealtimeEvent({ type: "later.updated", payload }), JSON.stringify(payload)).toBeNull();
     }
   });
 

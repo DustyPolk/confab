@@ -25,7 +25,11 @@ import type {
   LogoutResponse,
   MemberDirectoryResponse,
   MembershipStatus,
+  LaterIdsResponse,
+  LaterListResponse,
   MentionListResponse,
+  RemoveFromLaterResponse,
+  SaveForLaterResponse,
   MessageListResponse,
   MessageMutationResponse,
   NotificationPreferenceLevel,
@@ -572,6 +576,35 @@ export function fetchMentions(options: FetchMentionsOptions = {}): Promise<Menti
   return requestJson<MentionListResponse>(`/api/mentions${suffix}`, {
     method: "GET",
     signal: options.signal,
+  });
+}
+
+/** GET /api/later: one page of the acting Member's Later list, newest entry first. */
+export function fetchLaterPage(
+  before: string | null,
+  signal?: AbortSignal,
+): Promise<LaterListResponse> {
+  const query = before === null ? "" : `?before=${encodeURIComponent(before)}`;
+  return requestJson<LaterListResponse>(`/api/later${query}`, { method: "GET", signal });
+}
+
+/** GET /api/later/ids: the Messages on the acting Member's Later list. */
+export function fetchLaterIds(signal?: AbortSignal): Promise<LaterIdsResponse> {
+  return requestJson<LaterIdsResponse>("/api/later/ids", { method: "GET", signal });
+}
+
+/** PUT /api/later/:messageId. With `savedAt`, a removed entry goes back to its old place. */
+export function saveForLater(messageId: string, savedAt?: string): Promise<SaveForLaterResponse> {
+  return requestJson<SaveForLaterResponse>(`/api/later/${encodeURIComponent(messageId)}`, {
+    method: "PUT",
+    body: JSON.stringify(savedAt === undefined ? {} : { savedAt }),
+  });
+}
+
+/** DELETE /api/later/:messageId. */
+export function removeFromLater(messageId: string): Promise<RemoveFromLaterResponse> {
+  return requestJson<RemoveFromLaterResponse>(`/api/later/${encodeURIComponent(messageId)}`, {
+    method: "DELETE",
   });
 }
 
