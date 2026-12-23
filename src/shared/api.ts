@@ -994,6 +994,31 @@ export interface MemberDirectoryEntry {
   botReads?: BotReads;
 }
 
+/** The time each day when Confab doesn't alert a Member. */
+export interface QuietHours {
+  /** Times of day as "HH:MM". An end before the start is on the next day. */
+  start: string;
+  end: string;
+  /** The days they start on, 0 for Sunday, in ascending order. */
+  days: number[];
+  /** An IANA name, such as "Europe/Paris". */
+  timeZone: string;
+}
+
+/** When Confab doesn't alert the signed-in Member. Nobody else may see it. */
+export interface AlertSettings {
+  quietHours: QuietHours | null;
+  /** The end of a Pause. One in the past counts for nothing. */
+  pausedUntil: string | null;
+  /** Until then Quiet hours don't count, because the Member turned alerts on during them. */
+  alertsOnUntil: string | null;
+}
+
+/** Response of the routes that change them. */
+export interface AlertSettingsResponse {
+  alertSettings: AlertSettings;
+}
+
 /** What a Member says they are up to. It has an emoji, a text, or both (`shared/custom-status.ts`). */
 export interface CustomStatus {
   emoji: string | null;
