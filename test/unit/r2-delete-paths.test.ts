@@ -63,6 +63,7 @@ describe("deleting R2 objects", () => {
   it("has exactly one delete call on a bucket, inside deleteQueuedObjectKeys", () => {
     // `.delete(` is also how a Map or Set removes an entry; those files are listed with their counts.
     expect(Object.fromEntries(filesMatching(/\.delete\s*\(/g)), HOW_TO_FIX).toEqual({
+      "bot-waits.ts": 1,
       "mail/send-gate.ts": 2,
       "realtime/recent-changes.ts": 2,
       "storage/attachments.ts": 1,

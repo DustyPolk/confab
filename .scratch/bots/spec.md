@@ -25,3 +25,4 @@ inside Confab.
 - A bot posts at most 60 Messages a minute.
 - A new bot reads only Messages that mention it, and the Threads it takes part in. Its maker can
   switch it to every Message in its Channels. The list of members says which.
+- A bot asks for new Messages, and waits up to 10 seconds. It gets a Message again until it confirms it.

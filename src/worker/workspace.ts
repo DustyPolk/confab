@@ -468,6 +468,16 @@ import {
   readOnlineUserIds,
   recentChangesOf,
 } from "./realtime/hub";
+import { BotWaits } from "./bot-waits";
+import {
+  confirmBotUpdates as confirmBotUpdatesInTransaction,
+  listBotReaders,
+  readBotThread as readBotThreadInTransaction,
+  readBotUpdates as readBotUpdatesInTransaction,
+  type BotCursor,
+  type ReadBotThreadResult,
+  type ReadBotUpdatesResult,
+} from "./domain/bot-reading";
 import {
   addBotReaction as addBotReactionInTransaction,
   createBot as createBotInTransaction,
@@ -478,6 +488,7 @@ import {
   replaceBotKey as replaceBotKeyInTransaction,
   sendBotMessage as sendBotMessageInTransaction,
   sendBotReply as sendBotReplyInTransaction,
+  setBotReads as setBotReadsInTransaction,
   stopBot as stopBotInTransaction,
   type BotKeyInput,
   type BotReactionInput,
@@ -489,6 +500,8 @@ import {
   type SendBotMessageInput,
   type SendBotMessageResult,
   type SendBotReplyResult,
+  type SetBotReadsInput,
+  type SetBotReadsResult,
   type StopBotInput,
   type StopBotResult,
 } from "./domain/bots";
@@ -620,6 +633,22 @@ function botEffects(
   return status === "unknown_key" ? undefined : { publishRealtime, maintenance: "ensure_alarm" };
 }
 
+/** Post-commit effects of a change that the member lists of a bot's Channels show. */
+function botMemberListEffects(
+  result: SetBotReadsResult | StopBotResult,
+): WorkspacePostCommitEffects {
+  return {
+    publishRealtime:
+      result.status === "ok"
+        ? result.changedChannelIds.map((channelId) => ({
+            kind: "channel-members.updated" as const,
+            channelId,
+          }))
+        : undefined,
+    maintenance: "ensure_alarm",
+  };
+}
+
 function reactionEffects(
   result: AddReactionResult | RemoveReactionResult | { status: "unknown_key" },
 ): WorkspacePostCommitEffects | undefined {
@@ -717,6 +746,7 @@ function taskSavedEffects(result: TaskWriteResult): WorkspacePostCommitEffects {
  */
 export class Workspace extends DurableObject<Env> {
   private readonly runner: WorkspaceTransactionRunner<SqlStorage>;
+  private readonly botWaits = new BotWaits();
   /** Consecutive failed search index rebuild units, and when to try the next. */
   private searchIndexRebuildFailures = 0;
   private searchIndexRebuildRetryAt = 0;
@@ -787,6 +817,7 @@ export class Workspace extends DurableObject<Env> {
     switch (effect.kind) {
       case "message.created":
         publishMessageCreated(this.ctx, effect.input);
+        this.wakeBots(effect.input.message.id);
         return;
       case "message.edited":
         publishMessageEdited(this.ctx, effect.input);
@@ -796,6 +827,7 @@ export class Workspace extends DurableObject<Env> {
         return;
       case "reply.created":
         publishReplyCreated(this.ctx, effect.input);
+        this.wakeBots(effect.input.message.id);
         return;
       case "reaction.updated":
         publishReactionUpdated(this.ctx, effect.conversationId, effect.messageId);
@@ -837,6 +869,10 @@ export class Workspace extends DurableObject<Env> {
         return _exhaustive;
       }
     }
+  }
+
+  private wakeBots(messageId: string): void {
+    this.botWaits.wake(() => listBotReaders(this.ctx.storage.sql, messageId));
   }
 
   private dispatchAuditLog(effect: AuditLogEffect): void {
@@ -2317,6 +2353,15 @@ export class Workspace extends DurableObject<Env> {
     );
   }
 
+  /** Chooses what a bot reads, and tells the members of its Channels, whose list says so. */
+  async setBotReads(input: SetBotReadsInput): Promise<SetBotReadsResult> {
+    return this.runner.run(
+      (sql, nowMs) =>
+        setBotReadsInTransaction(sql, input, resolveRateLimit(this.env, "botWrite"), nowMs),
+      botMemberListEffects,
+    );
+  }
+
   /** Stops a bot, and tells the members of every Channel it was in that the list changed. */
   async stopBot(input: StopBotInput): Promise<StopBotResult> {
     return this.runner.run(
@@ -2327,16 +2372,47 @@ export class Workspace extends DurableObject<Env> {
           resolveRateLimit(this.env, input.asAdmin ? "adminMember" : "botWrite"),
           nowMs,
         ),
-      (result) => ({
-        publishRealtime:
-          result.status === "ok"
-            ? result.changedChannelIds.map((channelId) => ({
-                kind: "channel-members.updated" as const,
-                channelId,
-              }))
-            : undefined,
-        maintenance: "ensure_alarm",
-      }),
+      botMemberListEffects,
+    );
+  }
+
+  /**
+   * What is new for a bot, after at most `waitMs`. Each look is a transaction of its own that checks
+   * the key and the bot's Channels again, so nothing decided before the wait counts after it.
+   */
+  async getBotUpdates(input: {
+    keyHash: string;
+    handled: BotCursor;
+    waitMs: number;
+  }): Promise<ReadBotUpdatesResult | RateLimited> {
+    const confirmed = await this.runner.run(
+      (sql, nowMs) =>
+        confirmBotUpdatesInTransaction(sql, input, resolveRateLimit(this.env, "botRead"), nowMs),
+      (result) => botEffects(result.status),
+    );
+    if (confirmed.status !== "ok") {
+      return confirmed;
+    }
+    const wait = this.botWaits.start(confirmed.botId, input.waitMs);
+    try {
+      // Once more when the wait is over: the cursor passes what the bot may not read, so it must not
+      // come from a look before its maker let it read more.
+      for (let waiting = true; ; waiting = await wait.next()) {
+        const result = await this.runner.run((sql) => readBotUpdatesInTransaction(sql, input.keyHash));
+        if (result.status !== "ok" || result.messages.length > 0 || !waiting) {
+          return result;
+        }
+      }
+    } finally {
+      wait.end();
+    }
+  }
+
+  async getBotThread(input: { keyHash: string; messageId: string }): Promise<ReadBotThreadResult> {
+    return this.runner.run(
+      (sql, nowMs) =>
+        readBotThreadInTransaction(sql, input, resolveRateLimit(this.env, "botRead"), nowMs),
+      (result) => botEffects(result.status),
     );
   }
 

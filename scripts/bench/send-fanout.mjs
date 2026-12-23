@@ -16,6 +16,11 @@
 //                                      [--profile-queries 1] [--analyze 1]
 //                                      [--users 200]
 //
+// The "send+wake" rows send to #general while 20 bots wait there: new ones, which read what mentions
+// them, and ones that read everything. Each covers the transaction, the publish, and the look of each
+// bot that the Message is for.
+// A checkout from before bots could read has nothing to wake there.
+//
 // `--analyze 1` runs ANALYZE after seeding. The Workspace DO never does, so
 // the default (no statistics) is the production-like planner.
 // `--profile-queries 1` prints each run's SQLite time per query and operation
@@ -24,7 +29,7 @@
 // `--compare` takes a second checkout (for example a `git worktree add` of the
 // baseline commit); runs then alternate baseline, current, baseline, ...
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -68,11 +73,18 @@ async function bundleFor(checkout, name) {
               return undefined;
             }
             const retargeted = path.join(checkout, "src", resolved.slice(srcPrefix.length));
+            if (!existsSync(`${retargeted}.ts`)) {
+              return { path: retargeted, namespace: "absent" };
+            }
             return pluginBuild.resolve(`./${path.basename(retargeted)}`, {
               kind: resolveArgs.kind,
               resolveDir: path.dirname(retargeted),
             });
           });
+          // A baseline from before a module existed. The entry checks for what it needs from it.
+          pluginBuild.onLoad({ filter: /./, namespace: "absent" }, () => ({
+            contents: "module.exports = {};",
+          }));
         },
       },
     ],

@@ -230,6 +230,13 @@ export function ChannelMembersPanel({
                         {isSelf ? <span className="member-you">You</span> : null}
                       </span>
                       <span className="channel-member-handle">@{member.handle}</span>
+                      {member.botReads !== undefined ? (
+                        <span className="channel-member-handle">
+                          {member.botReads === "all"
+                            ? "Reads every message here"
+                            : "Reads messages that mention it, and its threads"}
+                        </span>
+                      ) : null}
                     </span>
                     {!isGeneral || isBot(member.id) ? (
                       <button

@@ -1174,7 +1174,8 @@
   .channel-member-row > .button,
   .webhooks-body .button,
   .profile-bots-panel .button,
-  .webhook-actions .button {
+  .webhook-actions .button,
+  .bot-reads {
     min-height: 44px;
   }
 

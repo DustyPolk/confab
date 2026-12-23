@@ -4,6 +4,7 @@
  */
 import type { Avatar } from "./avatar";
 import type { BackupStatus } from "./backup-status";
+import type { BotReads } from "./bots";
 import type { TwoFactorState } from "./two-factor";
 
 export type { Avatar };
@@ -891,6 +892,8 @@ export interface MemberDirectoryEntry {
   handle: string;
   displayName: string;
   avatar: Avatar;
+  /** What a bot reads. Only in a Channel's list of members, and only for bots. */
+  botReads?: BotReads;
 }
 
 /** Response of GET /api/members: active Members only, never emails. */

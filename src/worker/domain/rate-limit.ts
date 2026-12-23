@@ -140,6 +140,7 @@ const POLICY_BUCKET_PREFIX: Readonly<Record<RateLimitPolicyName, string>> = {
   webhookUnknown: "webhook_unknown:",
   botWrite: "bot_write:",
   botPost: "bot_post:",
+  botRead: "bot_read:",
 };
 
 /** Policies whose budget belongs to one signed-in Member. */
@@ -330,6 +331,11 @@ export function botWriteRateLimitBucket(userId: string): string {
 /** What bots post is throttled per bot. */
 export function botPostRateLimitBucket(botId: string): string {
   return `${POLICY_BUCKET_PREFIX.botPost}${botId}`;
+}
+
+/** How often bots ask for Messages is throttled per bot. */
+export function botReadRateLimitBucket(botId: string): string {
+  return `${POLICY_BUCKET_PREFIX.botRead}${botId}`;
 }
 
 /** Posts to an address that leads nowhere are throttled per client IP. */

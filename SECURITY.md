@@ -58,7 +58,10 @@ operator runbook is in [docs/deployment.md](docs/deployment.md).
   Caddy's logs. It stops when the Member who made it leaves the Channel or is deactivated. Anyone who has
   it can post, so treat it like a password
   ([ADR-0015](docs/adr/0015-webhook-secret-in-the-address.md)).
-- **Bots:** any Member can make a bot, whose key lets a program post, reply, and react in the bot's Channels.
+- **Bots:** any Member can make a bot, whose key lets a program read, post, reply, and react in the
+  bot's Channels. The server gives it only Messages that mention it and the Threads it takes part in, unless
+  its maker lets it read everything. The Members list says which. What the program does with what it reads
+  is outside Confab.
   Making one or a new key takes the password, and a code when two-factor sign-in is on. The key is shown
   once and stored only as a hash. A bot is in a Channel only while its maker is. Its key ends when its
   maker's password changes, and the bot stops for good when its maker is deactivated or an Admin stops it.

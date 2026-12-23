@@ -4,12 +4,15 @@
  */
 import {
   BOT_ID_PREFIX,
+  BOT_READS,
   MAX_BOTS_PER_MEMBER,
   validateBotInput,
   type BotChannelsResponse,
   type BotKeyResponse,
   type BotListResponse,
   type BotMessageResponse,
+  type BotReads,
+  type BotResponse,
   type StopBotResponse,
 } from "../../shared/bots";
 import type { Message } from "../../shared/api";
@@ -177,6 +180,38 @@ export async function handleBotKeyReplace(context: BotParams): Promise<Response>
     keyHash: await hashBotKey(key),
   });
   return keyResponse(result, key, 200);
+}
+
+/** PATCH /api/bots/:botId, with `{ reads }`. */
+export async function handleBotReadsSet({
+  request,
+  auth,
+  workspace,
+  params,
+}: BotParams): Promise<Response> {
+  const body = await readJsonObject(request);
+  if (!body.ok) {
+    return body.response;
+  }
+  const reads = body.value.reads as BotReads;
+  if (!BOT_READS.includes(reads)) {
+    return validationErrorResponse({ reads: `Choose one of: ${BOT_READS.join(", ")}.` });
+  }
+  const result = await workspace.setBotReads({
+    actingUserId: auth.identity.user.id,
+    botId: params.botId,
+    reads,
+  });
+  switch (result.status) {
+    case "ok":
+      return jsonResponse({ bot: result.bot } satisfies BotResponse);
+    case "forbidden":
+      return activeMembershipRequiredResponse();
+    case "not_found":
+      return botNotFoundResponse();
+    case "rate_limited":
+      return tooManyChangesResponse(result.retryAfterSeconds);
+  }
 }
 
 async function stop({ auth, workspace, params }: BotParams, asAdmin: boolean): Promise<Response> {
