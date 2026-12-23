@@ -1837,6 +1837,8 @@ describe("message.updated and message.deleted fanout", () => {
               event.type !== "admin-reset.updated" &&
               event.type !== "later.updated" &&
               event.type !== "alert-settings.updated" &&
+              event.type !== "custom-emoji.added" &&
+              event.type !== "custom-emoji.removed" &&
               event.payload.conversationId !== admin.session.generalChannel.id,
           ),
         ).toEqual([]);
@@ -1933,6 +1935,8 @@ describe("message.updated and message.deleted fanout", () => {
               event.type !== "admin-reset.updated" &&
               event.type !== "later.updated" &&
               event.type !== "alert-settings.updated" &&
+              event.type !== "custom-emoji.added" &&
+              event.type !== "custom-emoji.removed" &&
               event.payload.conversationId !== admin.session.generalChannel.id,
           ),
         ).toEqual([]);

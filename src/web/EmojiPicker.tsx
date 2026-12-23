@@ -1,6 +1,9 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 
+import { customEmojiImagePath, customEmojiText } from "../shared/custom-emoji";
 import { REACTION_PICKER_EMOJIS, validateReactionEmojiEntry } from "../shared/reactions";
+import { EmojiPicture, spokenEmoji, useCustomEmoji, useCustomEmojiSet } from "./custom-emoji";
+import { findCustomEmoji, readNameSearch } from "./custom-emoji-state";
 
 export interface EmojiPickerProps {
   /** Emoji the acting Member has already reacted with, shown as pressed. */
@@ -12,19 +15,22 @@ export interface EmojiPickerProps {
   disabled?: boolean;
   /** What the picker is for, when not for Reactions. */
   label?: string;
+  /** Whether the Workspace's Custom emoji can be chosen too, as `:name:`. */
+  offerCustom?: boolean;
   optionLabel?: (emoji: string) => string;
 }
 
 /**
- * Built-in Unicode emoji picker for Reactions, and for the Custom status.
+ * Emoji picker for Reactions, and for the Custom status.
  *
  * Scope: a fixed, bundled grid of common Unicode emoji (`REACTION_PICKER_EMOJIS`,
  * including multi-codepoint sequences such as ❤️) plus a labelled free-entry
  * field for any other Unicode emoji accepted by the shared validation rule
  * (`validateReactionEmojiEntry`), so the API's full Unicode scope is reachable
- * in the browser. There are no custom emoji, images, shortcodes, search, or
- * external requests; the picker renders native Unicode text, so no CDN or image
- * assets are loaded. Selecting an emoji the acting Member already used toggles
+ * in the browser. With `offerCustom` the Workspace's Custom emoji follow the grid,
+ * and the same field finds them by name. Their pictures come from this server, and
+ * only those in view are loaded. Unicode emoji are native text without a search.
+ * Selecting an emoji the acting Member already used toggles
  * that Reaction off; otherwise it adds the Reaction.
  */
 export function EmojiPicker({
@@ -34,6 +40,7 @@ export function EmojiPicker({
   disabled = false,
   label: pickerLabel = "Choose a reaction emoji",
   optionLabel,
+  offerCustom = false,
 }: EmojiPickerProps): React.JSX.Element {
   const firstButtonRef = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -50,20 +57,60 @@ export function EmojiPicker({
   }, []);
 
   const selected = new Set(selectedEmojis);
+  const customEmoji = useCustomEmojiSet();
+  const openCustomEmojiPage = useCustomEmoji()?.openPage;
+  /** Part of a Custom emoji's name, while that is what the field holds. */
+  const search = offerCustom ? readNameSearch(entry) : null;
+  const custom = offerCustom ? findCustomEmoji(customEmoji, search ?? "") : [];
 
   function handleEntrySubmit(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
     if (disabled) {
       return;
     }
+    if (search !== null && custom[0] !== undefined) {
+      onSelect(customEmojiText(custom[0].name));
+      return;
+    }
     const validation = validateReactionEmojiEntry(entry);
     if (!validation.ok) {
-      setError(validation.message);
+      setError(
+        offerCustom ? "Enter one emoji, or the name of a Custom emoji." : validation.message,
+      );
       inputRef.current?.focus();
       return;
     }
     setError(null);
     onSelect(validation.value);
+  }
+
+  function renderOption(
+    emoji: string,
+    glyph: React.ReactNode,
+    ref?: React.Ref<HTMLButtonElement>,
+  ): React.JSX.Element {
+    const isSelected = selected.has(emoji);
+    const spoken = spokenEmoji(emoji);
+    const label =
+      optionLabel?.(emoji) ??
+      (isSelected ? `Remove your ${spoken} reaction` : `React with ${spoken}`);
+    return (
+      <button
+        key={emoji}
+        ref={ref}
+        type="button"
+        className="reaction-picker-emoji"
+        data-testid="reaction-picker-emoji"
+        data-emoji={emoji}
+        aria-label={label}
+        aria-pressed={isSelected}
+        title={label}
+        disabled={disabled}
+        onClick={() => onSelect(emoji)}
+      >
+        <span aria-hidden="true">{glyph}</span>
+      </button>
+    );
   }
 
   return (
@@ -81,11 +128,11 @@ export function EmojiPicker({
       }}
     >
       <p className="reaction-picker-title" aria-hidden="true">
-        Choose a Unicode emoji
+        Choose an emoji
       </p>
       <form className="reaction-picker-entry" onSubmit={handleEntrySubmit} noValidate>
         <label className="reaction-picker-entry-label" htmlFor={inputId}>
-          Enter any emoji
+          {offerCustom ? "Find or enter an emoji" : "Enter any emoji"}
         </label>
         <div className="reaction-picker-entry-row">
           <input
@@ -95,7 +142,7 @@ export function EmojiPicker({
             className="reaction-picker-input"
             data-testid="reaction-picker-input"
             value={entry}
-            placeholder="Type or paste an emoji"
+            placeholder={offerCustom ? "A name, or any emoji" : "Type or paste an emoji"}
             autoComplete="off"
             autoCapitalize="off"
             autoCorrect="off"
@@ -131,33 +178,40 @@ export function EmojiPicker({
           </p>
         ) : null}
       </form>
-      <div className="reaction-picker-grid" role="group" aria-label="Emoji">
-        {REACTION_PICKER_EMOJIS.map((emoji, index) => {
-          const isSelected = selected.has(emoji);
-          const label =
-            optionLabel?.(emoji) ??
-            (isSelected ? `Remove your ${emoji} reaction` : `React with ${emoji}`);
-          return (
-            <button
-              key={emoji}
-              ref={index === 0 ? firstButtonRef : undefined}
-              type="button"
-              className="reaction-picker-emoji"
-              data-testid="reaction-picker-emoji"
-              data-emoji={emoji}
-              aria-label={label}
-              aria-pressed={isSelected}
-              title={label}
-              disabled={disabled}
-              onClick={() => {
-                onSelect(emoji);
-              }}
-            >
-              <span aria-hidden="true">{emoji}</span>
-            </button>
-          );
-        })}
+      <div className={offerCustom ? "reaction-picker-options" : undefined}>
+        {search === null ? (
+          <div className="reaction-picker-grid" role="group" aria-label="Emoji">
+            {REACTION_PICKER_EMOJIS.map((emoji, index) =>
+              renderOption(emoji, emoji, index === 0 ? firstButtonRef : undefined),
+            )}
+          </div>
+        ) : null}
+        {custom.length > 0 ? (
+          <>
+            <p className="reaction-picker-title" aria-hidden="true">
+              Custom emoji
+            </p>
+            <div className="reaction-picker-grid reaction-picker-grid--custom" role="group" aria-label="Custom emoji">
+              {custom.map(({ id, name }) =>
+                renderOption(
+                  customEmojiText(name),
+                  <EmojiPicture src={customEmojiImagePath(id)} text={name} inLongList />,
+                ),
+              )}
+            </div>
+          </>
+        ) : null}
+        {search !== null && custom.length === 0 ? (
+          <p className="reaction-picker-none" role="status">
+            No Custom emoji has this name.
+          </p>
+        ) : null}
       </div>
+      {offerCustom && openCustomEmojiPage !== undefined ? (
+        <button type="button" className="reaction-picker-manage" onClick={openCustomEmojiPage}>
+          Add emoji
+        </button>
+      ) : null}
     </div>
   );
 }

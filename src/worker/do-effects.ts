@@ -32,6 +32,7 @@ import type {
 } from "../shared/api";
 import type {
   ChannelContentEvent,
+  CustomEmojiEvent,
   PinUpdatedPayload,
   RealtimeRevocationReason,
   LaterUpdatedPayload,
@@ -140,6 +141,10 @@ export type RealtimePublishEffect =
       readonly kind: "alert-settings.updated";
       readonly userId: string;
       readonly alertSettings: AlertSettings;
+    }
+  | {
+      readonly kind: "custom-emoji";
+      readonly event: CustomEmojiEvent;
     }
   | {
       readonly kind: "admin-reset.updated";

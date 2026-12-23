@@ -78,7 +78,7 @@ are ever sent.
 
 | Method and path | Access | Behavior |
 | --- | --- | --- |
-| `GET /api/opening?at=<address>` | Public | Everything the web app needs to open, in one answer. Always `200` with `setupRequired`, `emailEnabled`, and `opened`. `opened` is `null` without an active session. Otherwise it holds `session` (as `GET /api/auth/me`), `conversations` (as `GET /api/conversations`), `laterIds` (as `GET /api/later/ids`), `customStatuses` (as `GET /api/custom-statuses`), `alertSettings` (as `GET /api/auth/me/alert-settings`), `mark` for the first WebSocket, `keepsDeviceCopy` (whether this session may keep Messages on the device), and `twoFactor` (as `GET /api/auth/me/two-factor`). When `at` is the address of a Channel or DM (path and query string), `channels` holds `GET /api/channels` (only for a Channel the caller is not in), and `conversation` holds its `id`, newest or `?message=` page of `messages`, `members` (for a DM, `GET /api/members`), `pins`, and the `?thread=` Thread. Each part has the body and the access rules of the route it saves a request to, read in one transaction. `conversation` is `null` for one the caller is not in, exactly as for one that does not exist. Refreshes the rolling session cookie. |
+| `GET /api/opening?at=<address>` | Public | Everything the web app needs to open, in one answer. Always `200` with `setupRequired`, `emailEnabled`, and `opened`. `opened` is `null` without an active session. Otherwise it holds `session` (as `GET /api/auth/me`), `conversations` (as `GET /api/conversations`), `laterIds` (as `GET /api/later/ids`), `customStatuses` (as `GET /api/custom-statuses`), `alertSettings` (as `GET /api/auth/me/alert-settings`), `customEmoji` (as `GET /api/custom-emoji`), `mark` for the first WebSocket, `keepsDeviceCopy` (whether this session may keep Messages on the device), and `twoFactor` (as `GET /api/auth/me/two-factor`). When `at` is the address of a Channel or DM (path and query string), `channels` holds `GET /api/channels` (only for a Channel the caller is not in), and `conversation` holds its `id`, newest or `?message=` page of `messages`, `members` (for a DM, `GET /api/members`), `pins`, and the `?thread=` Thread. Each part has the body and the access rules of the route it saves a request to, read in one transaction. `conversation` is `null` for one the caller is not in, exactly as for one that does not exist. Refreshes the rolling session cookie. |
 | `GET /api/setup` | Public | Reports `{ "setupRequired": boolean, "emailEnabled": boolean }`; `emailEnabled` is the one fact the sign-in page needs to offer "Forgot password?". Reveals no token, mail setting, or Workspace/user data. |
 | `POST /api/setup` | Public while unconfigured | Requires a same-origin `Origin`; is throttled; accepts `setupToken`, `workspaceName`, `email`, `handle`, `displayName`, `password`; creates the Workspace, Admin, session, and `#general` atomically; returns `201` with the session state and `Set-Cookie`. |
 | `POST /api/auth/login` | Public | Requires a same-origin `Origin`; is throttled; accepts `email`, `password`, an optional `code` (from the authenticator app, or a recovery code), and an optional `keepsDeviceCopy` (`false` when the device must keep nothing; default `true`); verifies the password for an active Membership and starts a fresh session; returns the session state with `Set-Cookie`. Wrong password, unknown email, and deactivated Membership all return the same generic `401 invalid_credentials` with no cookie. With the right password, a Member who uses two-factor sign-in gets `401 two_factor_required` without a `code` and `401 two_factor_wrong_code` for a wrong or used one, also with no cookie. Wrong app codes are throttled per User (`TWO_FACTOR_CODE_RATE_LIMIT_*`, `10 / 3600s`). |
@@ -114,6 +114,7 @@ are ever sent.
 | `DELETE /api/auth/me/admin-reset/:resetId` | Active session | Requires a same-origin `Origin` and is throttled per Member (`ADMIN_RESET_CANCEL_RATE_LIMIT_*`, `20 / 900s`); cancels that link. Any other id is `404 password_reset_not_found`. |
 | `GET /api/custom-statuses` | Active session | Everyone's Custom status that counts now: `{ "customStatuses": [{ "userId", "customStatus": { "emoji", "text", "endsAt" } }] }`. See [Custom status](#custom-status). |
 | `PUT /api/auth/me/custom-status`, `DELETE /api/auth/me/custom-status` | Active session | Sets or clears the caller's own. See [Custom status](#custom-status). |
+| `GET /api/custom-emoji`, `POST /api/custom-emoji`, `GET` and `DELETE /api/custom-emoji/:emojiId` | Active session | Lists, adds, serves, and removes Custom emoji. See [Custom emoji](#custom-emoji). |
 | `GET /api/auth/me/alert-settings` | Active session | The caller's own Quiet hours and Pause. See [Quiet hours and Pause](#quiet-hours-and-pause). |
 | `PUT /api/auth/me/quiet-hours`, `DELETE /api/auth/me/quiet-hours` | Active session | Sets or removes the caller's own Quiet hours. |
 | `PUT /api/auth/me/pause`, `DELETE /api/auth/me/pause` | Active session | Pauses the caller's alerts, or turns them on again, also during Quiet hours. |
@@ -1154,11 +1155,11 @@ existing root/Reply-author or advanced positions. The next migration number is *
 
 ## Reactions
 
-Ticket 14 adds Unicode emoji Reactions on non-Tombstone Messages, including Replies, in Channels and
+Ticket 14 adds emoji Reactions on non-Tombstone Messages, including Replies, in Channels and
 DMs. Any active Member with access to the Message's Conversation may add or remove their own
 Reaction; multiple distinct emoji per Member are allowed, the same emoji again is idempotent, and
 Members can remove only their own `(Message, Member, emoji)` tuple. Reactions produce no
-notifications, support no custom emoji or Admin removal of others' Reactions, and are cleared when
+notifications, support no Admin removal of others' Reactions, and are cleared when
 their Message is deleted. Migration 9 appends `messages.reactions_version` and the
 `message_reactions` table (see **Migrations** under
 [Runtime configuration and routing](#runtime-configuration-and-routing)).
@@ -1187,8 +1188,9 @@ their Message is deleted. Migration 9 appends `messages.reactions_version` and t
   chains are rejected. Real multi-codepoint sequences such as `❤️`, `👍🏽`, `👩‍💻`, `👨‍👩‍👧‍👦`,
   `🏳️‍🌈`, `🇺🇸`, `1️⃣`, and `🤷🏽‍♀️` are accepted. The exact code-point sequence is the storage key, so
   `❤` and `❤️` are distinct Reactions; clients submit the exact emoji returned in summaries. The
-  rule lives in `src/shared/reactions.ts` and is shared by the Worker and the web client; no custom
-  emoji, images, external services, or third-party emoji libraries are used. The picker's
+  rule lives in `src/shared/reactions.ts` and is shared by the Worker and the web client; no
+  external services or third-party emoji libraries are used. The one other value is `:name:` of a
+  [Custom emoji](#custom-emoji) that exists. The picker's
   free-entry field trims surrounding whitespace for entry convenience before applying this exact
   rule (`validateReactionEmojiEntry`); the API itself never trims or normalizes.
 - **Adding (`POST /api/messages/:messageId/reactions`):** requires an active session, a same-origin
@@ -1254,13 +1256,13 @@ their Message is deleted. Migration 9 appends `messages.reactions_version` and t
   Admin-specific removal control. An `Add reaction` button opens a built-in Unicode emoji picker
   (`src/web/EmojiPicker.tsx`) containing a bundled fixed grid of common Unicode emoji
   (`REACTION_PICKER_EMOJIS`, including multi-codepoint sequences such as `❤️`) rendered as native
-  text, plus a small labelled free-entry field (`Enter any emoji` with an `Add` button or Enter) so
+  text, plus a small labelled free-entry field (`Find or enter an emoji` with an `Add` button or Enter) so
   any valid Unicode emoji outside the grid is reachable in the browser. Free entry is validated
   with the shared Unicode rule, trims surrounding whitespace from the typed/pasted value, shows a
   clear inline error for invalid input (for example text, multiple emoji, or shortcodes), and then
   calls the same selection path as a grid button; the API still accepts any emoji passing the
-  validation rule. There are no custom emoji, images, shortcodes, skin-tone variants, search, or
-  external CDN requests. Choosing an emoji from the grid or free entry adds it, or toggles the
+  validation rule. Below the grid are the [Custom emoji](#custom-emoji), which the same field finds by name.
+  There are no skin-tone variants, no search of Unicode emoji, and no external CDN requests. Choosing an emoji from the grid or free entry adds it, or toggles the
   acting Member's existing Reaction with that emoji off. The picker opens as a labelled dialog,
   focuses its first emoji, closes on Escape (returning focus to the trigger) or an outside click,
   and stays within mobile viewports without horizontal overflow, with the free-entry field usable
@@ -1706,7 +1708,7 @@ replay log and mutations remain HTTP-only.
   `reaction.updated`, `conversation.updated`, `channel-members.updated`, `read-state.updated`,
   `user.updated`, `presence.snapshot`, `presence.updated`, `presence.changed`, `pin.updated`, `project.updated`,
   `task.updated`, `whiteboard.updated`, `note.updated`, `notification-preference.updated`,
-  `admin-reset.updated`, `two-factor.updated`, `later.updated`, `alert-settings.updated`, `opening.outdated`, and `session.revoked`; ticket 17
+  `admin-reset.updated`, `two-factor.updated`, `later.updated`, `alert-settings.updated`, `custom-emoji.added`, `custom-emoji.removed`, `opening.outdated`, and `session.revoked`; ticket 17
   fills the reserved Mention counts and adds targeted Mention/participation read-state updates
   (Mention data already rides the Message payloads below).
   Ticket 13 adds no new event type: every Message payload carries the canonical Message DTO
@@ -2388,6 +2390,39 @@ Presence, and holds back no alerts. Migration 44 adds `custom_statuses`, with at
   emoji, and can be read without pointing in a DM's header, a Channel's or group's list of people, and the Members page.
   It is plain text: Markdown, links, and `@` do nothing.
 
+## Custom emoji
+
+A small picture with a name, such as `:party_parrot:`, for everyone in the Workspace. What uses one holds only the text
+`:name:`, so a removed one shows as its name, and a new one with that name takes its place everywhere. Migration 46 adds
+`custom_emoji`.
+
+| Method and path | Access | Behavior |
+| --- | --- | --- |
+| `GET /api/custom-emoji` | Active session | `{ "customEmoji": [{ "id", "name", "addedBy": { "id", "displayName" } }] }`, all of them. |
+| `POST /api/custom-emoji?name=` | Active session | The body is the picture. Returns `201 { "customEmoji" }`. |
+| `GET /api/custom-emoji/:emojiId` | Active session | The picture, with the same sandbox headers as an Avatar. The browser may keep it, because an address never gets another picture. |
+| `DELETE /api/custom-emoji/:emojiId` | Whoever added it, or an Admin | Returns `{ "removedId" }`. Others get `403 custom_emoji_remove_forbidden`, and an unknown one is `404 custom_emoji_not_found`. |
+
+- **A name** has 2 to 30 lowercase letters, digits, `_`, and `-`, with at least one letter (`422 validation_failed`). It
+  can't change, and belongs to one emoji at a time (`409 custom_emoji_name_taken`), also when two people send it at once.
+- **A picture** is a PNG, JPEG, WebP, or GIF by its first bytes (`422 invalid_custom_emoji_image`), and at most 256 KB
+  (`413 custom_emoji_too_large`, before the body is read when its size is declared). No SVG. It is at most 1024 pixels wide
+  and high by its own header (`422 invalid_custom_emoji_image`), because a small file can hold a picture that takes gigabytes to draw.
+- **Limits:** 500 in a Workspace (`409 too_many_custom_emoji`). They count toward the storage quota
+  (`507 workspace_storage_quota_exceeded`). Adding and removing share `CUSTOM_EMOJI_WRITE_RATE_LIMIT_*`.
+- **Uploads and clean-up** work as for Avatars and share their tables: a reservation before the bytes, which ends by
+  itself when an upload breaks off, and a queue that deletes a removed picture after the R2 delete grace. It stops being
+  served at once.
+- **When a Member is deactivated,** what they added stays. An Admin can remove it. Bots and webhooks can't add or remove any.
+- **Reaching the app:** all of them come in `GET /api/opening`: 500 add about 72 KB, or 17 KB compressed. Every open tab gets
+  `custom-emoji.added` and `custom-emoji.removed`. The Device copy has none, so a Reaction on it shows the name for a moment.
+- **As a Reaction,** `:name:` is accepted while that emoji exists, checked in the same transaction and by a trigger. After
+  that its Reactions stay. People can take their own back, but nobody can add another.
+- **Web app:** "Custom emoji" in the Member's own menu, in the Quick Switcher, and "Add emoji" in the emoji picker lead to
+  `/emoji`. Still pictures are drawn again in the browser, at most 128 pixels wide and high, which also leaves out where a
+  photo was taken. A moving one is sent as it is, or refused when it is over 256 KB or 1024 pixels. Pictures stand still for people who asked for less
+  motion, load only when in view, and show the name while they can't load. The app keeps trying, less and less often.
+
 ## Renaming and archiving
 
 Both need membership of the Channel, not an Admin: an Admin outside a private Channel gets the same
@@ -2473,7 +2508,7 @@ guide to writing one.
 | `GET /api/bot/messages/:messageId/thread` | A bot's key | Returns `{ messages }`, the Thread that Message is in: its root and newest 200 Replies, oldest first. |
 | `POST /api/bot/channels/:channelId/messages` | A bot's key | Body `{ text, id? }`. Posts and returns `201 { message }`. |
 | `POST /api/bot/messages/:messageId/replies` | A bot's key | Body `{ text, id? }`. Replies in the Thread of that Message. The ID of a Reply leads to the Thread it is in. |
-| `POST /api/bot/messages/:messageId/reactions` | A bot's key | Body `{ emoji }`. |
+| `POST /api/bot/messages/:messageId/reactions` | A bot's key | Body `{ emoji }`, a Unicode emoji or `:name:` of a [Custom emoji](#custom-emoji). |
 | `DELETE /api/bot/messages/:messageId/reactions/:emoji` | A bot's key | Takes the bot's own reaction back. |
 
 - A bot is `{ "id", "handle", "displayName", "avatar", "createdBy", "createdAt", "needsKey", "reads" }`.

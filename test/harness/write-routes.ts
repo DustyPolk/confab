@@ -97,6 +97,11 @@ export const WRITE_ROUTES: Readonly<Record<string, WriteRoute>> = {
     file: { bytes: new Uint8Array([1]), headers: { "content-type": "image/png" } },
   },
   "DELETE /api/auth/me/avatar": {},
+  "POST /api/custom-emoji": {
+    query: "?name=parrot",
+    file: { bytes: new Uint8Array([1]), headers: { "content-type": "image/png" } },
+  },
+  "DELETE /api/custom-emoji/:emojiId": {},
   "PUT /api/auth/me/custom-status": { json: { text: "At lunch" } },
   "DELETE /api/auth/me/custom-status": {},
   "PUT /api/auth/me/quiet-hours": {

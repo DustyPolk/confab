@@ -194,6 +194,8 @@ function readLine(
     fields[field] = `${label} is required.`;
   } else if (length > max) {
     fields[field] = `${label} must be at most ${max} characters.`;
+  } else if (/\p{Cc}/u.test(line)) {
+    fields[field] = `${label} must not contain control characters.`;
   }
   return line;
 }

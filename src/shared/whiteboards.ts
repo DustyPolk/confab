@@ -140,6 +140,8 @@ export function validateWhiteboardInput(
     fields.name = "Whiteboard name is required.";
   } else if (length > WHITEBOARD_NAME_MAX_LENGTH) {
     fields.name = `Whiteboard name must be at most ${WHITEBOARD_NAME_MAX_LENGTH} characters.`;
+  } else if (/\p{Cc}/u.test(name)) {
+    fields.name = "Whiteboard name must not contain control characters.";
   }
   return Object.keys(fields).length > 0 ? { ok: false, fields } : { ok: true, values: { name } };
 }

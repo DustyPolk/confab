@@ -26,8 +26,8 @@ export const SNAPSHOT_SCHEMA_VERSION = 2;
 /** Every manifest schema version the restore and the retention accept. */
 export const SUPPORTED_SCHEMA_VERSIONS = Object.freeze([1, 2]);
 
-/** The backup contract versions (`backup_contract.version`) an online snapshot may record. */
-export const KNOWN_CONTRACT_VERSIONS = Object.freeze([1]);
+/** The backup contract versions (`backup_contract.version`) an online snapshot may record. Version 2 added the kind `custom_emoji`. */
+export const KNOWN_CONTRACT_VERSIONS = Object.freeze([1, 2]);
 
 /** Default retention: 7 nightly and 4 weekly snapshots. */
 export const DEFAULT_RETENTION = Object.freeze({ nightly: 7, weekly: 4 });

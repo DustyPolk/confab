@@ -13,6 +13,7 @@ import {
   type AlertSettings,
   type ConversationReadState,
   type ConversationSummary,
+  type CustomEmoji,
   type CustomStatus,
   type MemberDirectoryEntry,
   type Message,
@@ -24,6 +25,7 @@ import {
 } from "./api";
 import type { PushPayload } from "./push";
 import { hasExactKeys, isAvatar } from "./avatar";
+import { isCustomEmoji } from "./custom-emoji";
 import { isCustomStatus } from "./custom-status";
 import { isAlertSettings } from "./quiet-hours";
 import { isReservedMentionHandle } from "./mentions";
@@ -355,6 +357,13 @@ export type AlertSettingsUpdatedEvent = RealtimeEventEnvelope<
   "alert-settings.updated",
   { alertSettings: AlertSettings }
 >;
+/** Both go to everyone in the Workspace. */
+export type CustomEmojiAddedEvent = RealtimeEventEnvelope<
+  "custom-emoji.added",
+  { customEmoji: CustomEmoji }
+>;
+export type CustomEmojiRemovedEvent = RealtimeEventEnvelope<"custom-emoji.removed", { id: string }>;
+export type CustomEmojiEvent = CustomEmojiAddedEvent | CustomEmojiRemovedEvent;
 export type LaterUpdatedEvent = RealtimeEventEnvelope<"later.updated", LaterUpdatedPayload>;
 export type AdminResetUpdatedEvent = RealtimeEventEnvelope<
   "admin-reset.updated",
@@ -399,6 +408,7 @@ export type RealtimeEvent =
   | NotificationPreferenceUpdatedEvent
   | LaterUpdatedEvent
   | AlertSettingsUpdatedEvent
+  | CustomEmojiEvent
   | AdminResetUpdatedEvent
   | OpeningOutdatedEvent
   | TwoFactorUpdatedEvent
@@ -1325,6 +1335,18 @@ export function parseRealtimeEvent(raw: unknown): RealtimeEvent | null {
   if (raw.type === "alert-settings.updated") {
     return hasExactKeys(payload, ["alertSettings"]) && isAlertSettings(payload.alertSettings)
       ? buildAlertSettingsUpdatedEvent(payload.alertSettings)
+      : null;
+  }
+
+  if (raw.type === "custom-emoji.added") {
+    return hasExactKeys(payload, ["customEmoji"]) && isCustomEmoji(payload.customEmoji)
+      ? { type: "custom-emoji.added", payload: { customEmoji: payload.customEmoji } }
+      : null;
+  }
+
+  if (raw.type === "custom-emoji.removed") {
+    return hasExactKeys(payload, ["id"]) && typeof payload.id === "string" && payload.id !== ""
+      ? { type: "custom-emoji.removed", payload: { id: payload.id } }
       : null;
   }
 

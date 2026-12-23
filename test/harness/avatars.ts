@@ -41,6 +41,38 @@ export function minimalWebpBytes(): Uint8Array {
   return MINIMAL_WEBP.slice();
 }
 
+/**
+ * A GIF whose pixels are all one color, with a color table and a comment. Each
+ * frame is [left, top, width, height]; one as large as the picture by default.
+ */
+export function gifBytes({
+  width = 1,
+  height = 1,
+  frames = [[0, 0, width, height]],
+  comment = "",
+}: {
+  width?: number;
+  height?: number;
+  frames?: [number, number, number, number][];
+  comment?: string;
+}): Uint8Array {
+  const text = new TextEncoder();
+  const size = (value: number): number[] => [value & 0xff, value >> 8];
+  return new Uint8Array([
+    ...text.encode("GIF89a"),
+    ...size(width),
+    ...size(height),
+    ...[0x80, 0, 0, 255, 0, 0, 0, 0, 0],
+    ...(comment === "" ? [] : [0x21, 0xfe, comment.length, ...text.encode(comment), 0]),
+    ...frames.flatMap((frame) => [
+      ...[0x21, 0xf9, 4, 0, 10, 0, 0, 0],
+      ...[0x2c, ...frame.flatMap(size), 0],
+      ...[2, 2, 0x44, 1, 0],
+    ]),
+    0x3b,
+  ]);
+}
+
 /** Builds the authenticated API path for downloading one Avatar by ID. */
 export function avatarPath(avatarId: string): string {
   return avatarImagePath(avatarId);

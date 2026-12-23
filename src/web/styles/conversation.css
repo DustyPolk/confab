@@ -1043,6 +1043,89 @@ ul.markdown-list ul.markdown-list {
   font-weight: var(--weight-semibold);
 }
 
+/* With Custom emoji, each kind scrolls on its own, so that both are in sight. */
+.reaction-picker-options > .reaction-picker-grid {
+  max-height: 176px;
+  /* Room for the focus ring of the outer buttons. */
+  margin: -3px;
+  padding: 3px;
+  overflow-y: auto;
+}
+
+.reaction-picker-options > .reaction-picker-grid--custom {
+  max-height: 94px;
+}
+
+/* While searching they are all there is. */
+.reaction-picker-options > .reaction-picker-grid--custom:nth-child(2) {
+  max-height: 240px;
+}
+
+.reaction-picker-options > .reaction-picker-title:not(:first-child) {
+  margin-top: var(--space-3);
+}
+
+.reaction-picker-none {
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
+.reaction-picker-manage {
+  appearance: none;
+  width: 100%;
+  min-height: var(--control-md);
+  margin-top: var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-strong);
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  cursor: pointer;
+}
+
+.reaction-picker-manage:hover {
+  background: var(--surface-subtle);
+}
+
+/* A Custom emoji: a square a little larger than the text around it, like a Unicode emoji */
+
+.emoji-picture {
+  position: relative;
+  display: inline-block;
+  width: 1.25em;
+  height: 1.25em;
+  vertical-align: -0.25em;
+}
+
+.emoji-picture > img,
+.emoji-picture > canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.emoji-picture--still > img {
+  visibility: hidden;
+}
+
+.reaction-picker-emoji .emoji-picture-name {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.reaction-picker-emoji > span {
+  max-width: 100%;
+  min-width: 0;
+}
+
 .reaction-picker-grid {
   display: grid;
   grid-template-columns: repeat(6, 1fr);

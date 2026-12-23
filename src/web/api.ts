@@ -26,12 +26,15 @@ import type {
   MemberDirectoryResponse,
   MembershipStatus,
   AlertSettingsResponse,
+  CustomEmojiListResponse,
+  CustomEmojiResponse,
   CustomStatus,
   CustomStatusListResponse,
   CustomStatusResponse,
   LaterIdsResponse,
   LaterListResponse,
   MentionListResponse,
+  RemoveCustomEmojiResponse,
   RemoveFromLaterResponse,
   SaveForLaterResponse,
   MessageListResponse,
@@ -274,14 +277,16 @@ export function updateDisplayName(displayName: string): Promise<AuthSessionRespo
   });
 }
 
-/** PUT /api/auth/me/avatar — uploads a cropped PNG/JPEG/WebP Avatar image. */
-export async function uploadAvatar(
+/** Sends a picture as the whole body of a request, and reads the JSON answer. */
+async function sendPicture<T>(
+  method: "PUT" | "POST",
+  path: string,
   image: Blob,
   contentType: string,
-): Promise<AuthSessionResponse> {
-  await waitForHold("PUT");
-  const response = await fetch("/api/auth/me/avatar", {
-    method: "PUT",
+): Promise<T> {
+  await waitForHold(method);
+  const response = await fetch(path, {
+    method,
     credentials: "same-origin",
     headers: {
       accept: "application/json",
@@ -307,7 +312,34 @@ export async function uploadAvatar(
       "The server returned an unexpected response.",
     );
   }
-  return payload as AuthSessionResponse;
+  return payload as T;
+}
+
+/** PUT /api/auth/me/avatar — uploads a cropped PNG/JPEG/WebP Avatar image. */
+export const uploadAvatar = (image: Blob, contentType: string): Promise<AuthSessionResponse> =>
+  sendPicture("PUT", "/api/auth/me/avatar", image, contentType);
+
+const CUSTOM_EMOJI_PATH = "/api/custom-emoji";
+
+/** GET /api/custom-emoji: all of the Workspace's. */
+export function fetchCustomEmoji(signal?: AbortSignal): Promise<CustomEmojiListResponse> {
+  return requestJson<CustomEmojiListResponse>(CUSTOM_EMOJI_PATH, { method: "GET", signal });
+}
+
+/** POST /api/custom-emoji: adds one, for everyone in the Workspace. */
+export const addCustomEmoji = (name: string, image: Blob): Promise<CustomEmojiResponse> =>
+  sendPicture(
+    "POST",
+    `${CUSTOM_EMOJI_PATH}?${new URLSearchParams({ name }).toString()}`,
+    image,
+    image.type,
+  );
+
+/** DELETE /api/custom-emoji/:emojiId: for whoever added it, or an Admin. */
+export function removeCustomEmoji(id: string): Promise<RemoveCustomEmojiResponse> {
+  return requestJson<RemoveCustomEmojiResponse>(`${CUSTOM_EMOJI_PATH}/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
 }
 
 /** DELETE /api/auth/me/avatar — removes the signed-in User's uploaded Avatar. */

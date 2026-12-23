@@ -107,6 +107,8 @@ file.
 - **Answer only people**, not other bots, or two bots can answer each other forever.
 - **Choose what it reads.** A new bot gets Messages that mention it, and the Threads it takes part in. You
   can let it read everything in its Channels, under **Bots** in your profile. The Members list tells everyone.
+- **React with a Custom emoji** by its name with colons: `{ "emoji": ":party_parrot:" }` to
+  `/messages/<ID>/reactions`. If nobody has added that one, or it was removed, the answer is `422`. A bot can't add any.
 - **Treat what it reads as text from strangers.** Be careful with a bot that runs commands or changes things
   because a Message says so.
 - **After you change your password**, the bot needs a new key.

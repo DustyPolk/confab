@@ -6,7 +6,9 @@
 //      really leave the disk during the test), completes first-run setup, and
 //      starts a writer: four signed-in workers that continuously send Messages
 //      in two Channels, upload and attach Attachments, delete Messages that
-//      carry Attachments, and change the User Avatar. Every request is timed.
+//      carry Attachments, change the User Avatar, and add and remove Custom
+//      emoji. Every request is timed. One more Custom emoji upload stays half
+//      sent for as long as the snapshots are taken.
 //   2. Takes ROUNDS online snapshots while the writer runs, interleaved with
 //      idle windows of the same writer, and requires: no failed request, the
 //      snapshot's capture.mode online, status.json without a fallback.
@@ -17,7 +19,7 @@
 //      and with the SHA-256 the writer recorded.
 //   4. Wipes the stack and restores each snapshot with the unchanged restore,
 //      then through the public API: health, sign-in, the Messages, every
-//      stored Attachment's bytes, and the Avatar's bytes.
+//      stored Attachment's bytes, the Avatar's bytes, and every Custom emoji's.
 //   5. Guards, each against the real stack: no helper image, online-only mode,
 //      workerd restarted during the copy, a signal during the helper, a helper
 //      report that does not match the staging tree, a stop-and-copy fallback
@@ -41,6 +43,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import http from "node:http";
 import net from "node:net";
 import { loadavg, tmpdir } from "node:os";
 import path from "node:path";
@@ -68,6 +71,7 @@ const ONLY_GUARDS = process.env.ONLINE_TEST_ONLY === "guards";
 const IDLE_WINDOW_MS = 8_000;
 const WORKERS = 4;
 const GRACE_SECONDS = 30;
+const UNFINISHED_UPLOAD_BYTES = 100_000;
 const REPO_CONFIG_PATHS = ["compose.yaml", "docker/Caddyfile", "docker/production.Dockerfile", "wrangler.jsonc", "package.json", "pnpm-lock.yaml", "scripts/build.mjs"];
 
 const suffix = `${Date.now().toString(36)}${crypto.randomBytes(2).toString("hex")}`;
@@ -234,6 +238,8 @@ class Writer {
     this.attachments = new Map(); // id -> { sha, size }
     this.avatars = new Map(); // sha -> true
     this.avatarUrls = new Map(); // imageUrl -> sha
+    this.emoji = new Set(); // sha
+    this.shownEmoji = []; // ids, oldest first
     this.sentMessages = clients.map(() => []); // per worker: client message ids in send order
     this.running = false;
     this.loops = [];
@@ -297,6 +303,16 @@ class Writer {
           victim.deleted = true;
           await this.timed("delete", () => client.deleteMessage(victim.messageId));
         }
+      } else if (slot === 8 && index === 0 && n % 20 === 18) {
+        const bytes = makeAvatarPng({ top: [(n * 11) % 255, 91, 20], bottom: [200, (n * 3) % 255, 9], accent: [1, 2, 3] }, 32);
+        this.emoji.add(sha256(bytes));
+        const added = await this.timed("emoji", () => client.addCustomEmoji(`emoji-${n}`, bytes));
+        if (added !== null) {
+          this.shownEmoji.push(added.id);
+        }
+        if (this.shownEmoji.length > 3) {
+          await this.timed("emoji", () => client.removeCustomEmoji(this.shownEmoji.shift()));
+        }
       } else if (slot === 8 && index === 0) {
         const bytes = makeAvatarPng({ top: [(n * 13) % 255, 33, 182], bottom: [29, (n * 7) % 255, 209], accent: [248, 250, 252] }, 64);
         const session = await this.timed("avatar", () => client.uploadAvatar(bytes));
@@ -335,7 +351,7 @@ class Writer {
 async function startStack() {
   fs.writeFileSync(
     envFile,
-    [`APP_URL=http://${LOCAL_HOST}`, `CONFAB_DOMAIN=http://${LOCAL_HOST}`, "CONFAB_ACME_EMAIL=ops@localhost.test", "ENVIRONMENT=production", `ATTACHMENT_R2_DELETE_GRACE_SECONDS=${GRACE_SECONDS}`, "MESSAGE_SEND_RATE_LIMIT_MAX=100000", "MESSAGE_DELETE_RATE_LIMIT_MAX=100000", "ATTACHMENT_UPLOAD_RATE_LIMIT_MAX=100000", "AVATAR_UPLOAD_RATE_LIMIT_MAX=100000", `BACKUP_STATUS_TOKEN_SHA256=${sha256(STATUS_TOKEN)}`, ""].join("\n"),
+    [`APP_URL=http://${LOCAL_HOST}`, `CONFAB_DOMAIN=http://${LOCAL_HOST}`, "CONFAB_ACME_EMAIL=ops@localhost.test", "ENVIRONMENT=production", `ATTACHMENT_R2_DELETE_GRACE_SECONDS=${GRACE_SECONDS}`, "MESSAGE_SEND_RATE_LIMIT_MAX=100000", "MESSAGE_DELETE_RATE_LIMIT_MAX=100000", "ATTACHMENT_UPLOAD_RATE_LIMIT_MAX=100000", "AVATAR_UPLOAD_RATE_LIMIT_MAX=100000", "CUSTOM_EMOJI_WRITE_RATE_LIMIT_MAX=100000", `BACKUP_STATUS_TOKEN_SHA256=${sha256(STATUS_TOKEN)}`, ""].join("\n"),
     { mode: 0o640 },
   );
   for (const port of [80, 443]) {
@@ -477,6 +493,41 @@ async function runStatusPhase(client) {
 const dateOf = (index) => `2026-12-${String(index + 1).padStart(2, "0")}`;
 const idOf = (index) => `nightly-${dateOf(index)}`;
 
+/**
+ * Starts a Custom emoji upload and sends only half of it. The server has reserved it by then, so a
+ * snapshot holds its reservation, whose picture doesn't exist. `end` breaks the upload off.
+ * Until then a byte follows now and then, as on a very slow connection: Caddy ends an upload that
+ * sends nothing for 60 seconds, with a 499, and the snapshots take longer than that.
+ */
+async function startUnfinishedUpload(client) {
+  const bytes = crypto.randomBytes(UNFINISHED_UPLOAD_BYTES);
+  const request = http.request(`http://${LOCAL_HOST}/api/custom-emoji?name=unfinished`, {
+    method: "POST",
+    headers: { origin: client.origin, cookie: client.cookieHeader(), "content-type": "image/png", "content-length": bytes.length },
+  });
+  let answered = null;
+  request.on("response", (response) => {
+    answered = response.statusCode;
+    response.resume();
+  });
+  // Breaking it off is an error of the request's own.
+  request.on("error", () => {});
+  let sent = bytes.length / 2;
+  request.write(bytes.subarray(0, sent));
+  const trickle = setInterval(() => {
+    request.write(bytes.subarray(sent, sent + 1));
+    sent += 1;
+  }, 5_000);
+  await sleep(1_000);
+  return {
+    answered: () => answered,
+    end: () => {
+      clearInterval(trickle);
+      request.destroy();
+    },
+  };
+}
+
 async function runLoadPhase(writer) {
   const windows = [];
   const workerd = workerdContainer();
@@ -600,6 +651,7 @@ function checkSnapshotOnHost(id, writer) {
       const required = database.prepare("SELECT r.object_key AS key, r.kind AS kind, a.id AS attachmentId FROM r2_object_references r LEFT JOIN attachments a ON a.object_key = r.object_key WHERE r.required = 1").all();
       let attachmentsChecked = 0;
       const avatarShas = new Set();
+      const emojiShas = [];
       for (const reference of required) {
         const metadataPath = path.join(dataDir, "r2", "objects", md5(`confab-attachments/${reference.key}`));
         assert(fs.existsSync(metadataPath), `${id}: required ${reference.kind} object ${reference.key} has no metadata file`);
@@ -613,6 +665,9 @@ function checkSnapshotOnHost(id, writer) {
           const expected = writer.attachments.get(reference.attachmentId);
           assert(expected !== undefined && expected.sha === sha256(bytes), `${id}: Attachment ${reference.attachmentId} bytes differ from what was uploaded`);
           attachmentsChecked += 1;
+        } else if (reference.kind === "custom_emoji") {
+          assert(writer.emoji.has(sha256(bytes)), `${id}: a Custom emoji holds bytes nobody uploaded`);
+          emojiShas.push(sha256(bytes));
         } else {
           avatarShas.add(sha256(bytes));
         }
@@ -620,7 +675,13 @@ function checkSnapshotOnHost(id, writer) {
       for (const avatarSha of avatarShas) {
         assert(writer.avatars.has(avatarSha), `${id}: an Avatar object holds bytes nobody uploaded`);
       }
-      counts = { messages: database.prepare("SELECT COUNT(*) AS n FROM messages").get().n, attachmentsChecked, avatars: avatarShas.size };
+      const listed = database.prepare("SELECT COUNT(*) AS n FROM custom_emoji").get().n;
+      assert(listed === emojiShas.length, `${id}: ${listed} Custom emoji, but ${emojiShas.length} pictures`);
+      if (readManifest(id).capture.mode === "online") {
+        const unfinished = database.prepare("SELECT COUNT(*) AS n FROM pending_avatars p JOIN r2_object_references r ON r.object_key = p.object_key WHERE p.byte_size = ? AND r.required = 0").get(UNFINISHED_UPLOAD_BYTES).n;
+        assert(unfinished === 1, `${id}: ${unfinished} reservations of the half-sent Custom emoji upload instead of 1`);
+      }
+      counts = { messages: database.prepare("SELECT COUNT(*) AS n FROM messages").get().n, attachmentsChecked, avatars: avatarShas.size, emoji: emojiShas.length };
     } finally {
       database.close();
     }
@@ -667,7 +728,14 @@ async function restoreAndVerify(id, writer, expected) {
       response.assertStatus(200, "download the restored Avatar");
       assert(writer.avatars.has(sha256(response.rawBody)), `${id}: the restored Avatar holds bytes nobody uploaded`);
     }
-    note(`${id}: restored, ${expected.messages} Messages in the snapshot, ${downloaded} Attachments downloaded and matched, ${avatarUrl === null ? "no Avatar" : "Avatar matched"}`);
+    const emoji = await client.listCustomEmoji();
+    assert(emoji.length === expected.emoji, `${id}: ${emoji.length} Custom emoji restored, the snapshot has ${expected.emoji}`);
+    for (const { id: emojiId } of emoji) {
+      const response = await client.downloadCustomEmoji(emojiId);
+      response.assertStatus(200, `download restored Custom emoji ${emojiId}`);
+      assert(writer.emoji.has(sha256(response.rawBody)), `${id}: restored Custom emoji ${emojiId} holds bytes nobody uploaded`);
+    }
+    note(`${id}: restored, ${expected.messages} Messages in the snapshot, ${downloaded} Attachments downloaded and matched, ${avatarUrl === null ? "no Avatar" : "Avatar matched"}, ${emoji.length} Custom emoji matched`);
   } finally {
     database.close();
   }
@@ -1005,7 +1073,9 @@ async function run() {
     writer.start();
     try {
       await sleep(3_000);
-      const load = await runLoadPhase(writer);
+      const unfinished = await startUnfinishedUpload(clients[0]);
+      const load = await runLoadPhase(writer).finally(unfinished.end);
+      assert(unfinished.answered() === null, `the half-sent Custom emoji upload was answered with ${unfinished.answered()}`);
       snapshots = load.snapshots;
       reportLatency(writer, load.windows);
       usedDates = ROUNDS;
@@ -1024,7 +1094,7 @@ async function run() {
     for (let index = 0; index < usedDates; index += 1) {
       const counts = checkSnapshotOnHost(idOf(index), writer);
       expectedCounts.set(idOf(index), counts);
-      note(`${idOf(index)} (${readManifest(idOf(index)).capture.mode}): ${counts.messages} Messages gapless and a prefix per writer, ${counts.attachmentsChecked} Attachments matched what was uploaded, ${counts.avatars} Avatar object(s)`);
+      note(`${idOf(index)} (${readManifest(idOf(index)).capture.mode}): ${counts.messages} Messages gapless and a prefix per writer, ${counts.attachmentsChecked} Attachments matched what was uploaded, ${counts.avatars} Avatar object(s), ${counts.emoji} Custom emoji`);
     }
     summaries.push(`${usedDates} snapshots checked: integrity_check, foreign_key_check, gapless Message sequences, per-writer prefix, every required object byte-for-byte`);
 

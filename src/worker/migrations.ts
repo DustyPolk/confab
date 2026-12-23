@@ -2385,6 +2385,60 @@ export const MIGRATIONS: readonly Migration[] = [
       END`,
     ],
   },
+  {
+    version: 46,
+    name: "custom_emoji",
+    statements: [
+      // Messages and Reactions hold `:name:`, so a name never changes and removing
+      // an emoji touches neither.
+      `CREATE TABLE custom_emoji (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE CHECK (
+          length(name) BETWEEN 2 AND 30
+          AND name NOT GLOB '*[^a-z0-9_-]*'
+          AND name GLOB '*[a-z]*'
+        ),
+        object_key TEXT NOT NULL UNIQUE,
+        content_type TEXT NOT NULL CHECK (
+          content_type IN ('image/png', 'image/jpeg', 'image/webp', 'image/gif')
+        ),
+        byte_size INTEGER NOT NULL CHECK (byte_size BETWEEN 1 AND 262144),
+        added_by TEXT NOT NULL REFERENCES users(id),
+        created_at TEXT NOT NULL
+      )`,
+      // No Unicode emoji starts with a colon.
+      `CREATE TRIGGER message_reactions_custom_emoji_exists
+      BEFORE INSERT ON message_reactions
+      WHEN NEW.emoji GLOB ':*'
+        AND NOT EXISTS (SELECT 1 FROM custom_emoji WHERE ':' || name || ':' = NEW.emoji)
+      BEGIN
+        SELECT RAISE(ABORT, 'no Custom emoji has this name');
+      END`,
+      // An upload in progress is a 'pending_avatar', like an Avatar's.
+      `DROP VIEW r2_object_references`,
+      `CREATE VIEW r2_object_references AS
+        SELECT object_key, 'attachment' AS kind, stored AS required
+          FROM attachments
+        UNION ALL
+        SELECT avatar_object_key, 'avatar', 1
+          FROM users
+         WHERE avatar_object_key IS NOT NULL
+        UNION ALL
+        SELECT object_key, 'custom_emoji', 1
+          FROM custom_emoji
+        UNION ALL
+        SELECT object_key, 'pending_avatar', 0
+          FROM pending_avatars`,
+      // The shape of the view is the same, but backup scripts from before the
+      // new kind refuse it. With a new version they do so right after the
+      // upgrade, and say to upgrade them. With the old one they would work until
+      // somebody added the first emoji, and then fail with no advice.
+      `DROP VIEW backup_contract`,
+      `CREATE VIEW backup_contract AS
+        SELECT 2 AS version, seconds AS r2_delete_grace_seconds
+          FROM r2_delete_grace`,
+    ],
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

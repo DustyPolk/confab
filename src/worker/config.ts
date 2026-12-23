@@ -211,6 +211,10 @@ export interface ConfigEnv extends MailEnv {
   AVATAR_UPLOAD_RATE_LIMIT_MAX?: string;
   /** Avatar upload throttling: window length in seconds (positive integer). */
   AVATAR_UPLOAD_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** Custom emoji throttling, for adding and removing: maximum attempts per window, per Member (positive integer). */
+  CUSTOM_EMOJI_WRITE_RATE_LIMIT_MAX?: string;
+  /** Custom emoji throttling: window length in seconds (positive integer). */
+  CUSTOM_EMOJI_WRITE_RATE_LIMIT_WINDOW_SECONDS?: string;
   /** Message & Reply creation throttling: maximum attempts per window, per Member (positive integer). */
   MESSAGE_SEND_RATE_LIMIT_MAX?: string;
   /** Message & Reply creation throttling: window length in seconds (positive integer). */
@@ -567,6 +571,14 @@ export const RATE_LIMIT_POLICIES = {
   avatarUpload: {
     maxEnvVar: "AVATAR_UPLOAD_RATE_LIMIT_MAX",
     windowEnvVar: "AVATAR_UPLOAD_RATE_LIMIT_WINDOW_SECONDS",
+    defaultMaxAttempts: 60,
+    defaultWindowSeconds: 900,
+    partition: "user",
+    resetOnSuccess: false,
+  },
+  customEmojiWrite: {
+    maxEnvVar: "CUSTOM_EMOJI_WRITE_RATE_LIMIT_MAX",
+    windowEnvVar: "CUSTOM_EMOJI_WRITE_RATE_LIMIT_WINDOW_SECONDS",
     defaultMaxAttempts: 60,
     defaultWindowSeconds: 900,
     partition: "user",

@@ -12,12 +12,14 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 ### Upgrade notes
 
 - **Take and check a backup first. You can't go back by starting the older version.** The database
-  migrates from schema 38 to 45 (Migration 39: the Message a Task was made from; Migration 40: the Later list;
+  migrates from schema 38 to 46 (Migration 39: the Message a Task was made from; Migration 40: the Later list;
   Migration 41: Reminders; Migration 42: the newest Reply of each Thread, for the Threads view; Migration 43: read positions that can move
-  back; Migration 44: Custom statuses; Migration 45: Quiet hours and pauses).
+  back; Migration 44: Custom statuses; Migration 45: Quiet hours and pauses; Migration 46: Custom emoji).
+- **Check out the new release before you upgrade, as the upgrade steps say.** Older backup scripts don't know the files of
+  Custom emoji. They refuse to back up the migrated database and say "Upgrade the backup scripts".
 - A tab that was open during the upgrade doesn't show others' changes to Tasks live until it is reloaded.
   It also can't mark as read what you marked unread since, and misses a new name or picture of someone who has a
-  Custom status. It also keeps alerting during your Quiet hours and a pause.
+  Custom status. It also keeps alerting during your Quiet hours and a pause, and leaves out Reactions with Custom emoji.
 
 ### Added
 
@@ -51,6 +53,10 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   it every day, or on the days you pick. Both count on all your devices, for push and desktop notifications and the sound,
   also when someone mentions you. Messages wait as unread, and nothing is sent later. Your Reminders still arrive. A small
   bell by your name shows you that notifications are off, and you can turn them on again at any time. Nobody else sees it.
+- **Custom emoji.** Any Member can add a picture with a name, such as `:party_parrot:`, and everyone in the Workspace can
+  react with it. The emoji picker shows them and finds them by name. "Custom emoji" in your own menu lists them all, with who added
+  each. Choose, drop, or paste a PNG, JPEG, WebP, or GIF. Whoever added one, or an Admin, can remove it, and its name shows
+  in place of the picture. Moving ones stand still if your device asks for less motion. Bots can react with them too.
 
 ### Changed
 
@@ -58,6 +64,11 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 - **Everyone is back sooner after a restart.** In a test with 2,000 people connected, reconnecting them all took
   2 seconds in place of 35. When many people come and go at once, the green dots may change up to a quarter of a
   second later.
+
+### Fixed
+
+- A name or Task title with a control character in it, which no keyboard types, is refused with a clear message.
+  Projects, Tasks, Whiteboards, and Notes answered some of these with a server error and stored others.
 
 ## [0.7.0-beta.1] - 2026-12-23
 

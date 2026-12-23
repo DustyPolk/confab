@@ -37,6 +37,7 @@ export function applyOpening({ pathname, search }: OpeningAddress, opened: Opene
   keepOpeningAnswer(TWO_FACTOR_PATH, opened.twoFactor);
   keepOpeningAnswer("/api/later/ids", opened.laterIds);
   keepOpeningAnswer("/api/custom-statuses", opened.customStatuses);
+  keepOpeningAnswer("/api/custom-emoji", opened.customEmoji);
   keepOpeningAnswer("/api/auth/me/alert-settings", opened.alertSettings);
   if (opened.channels !== null) {
     keepOpeningAnswer("/api/channels", opened.channels);

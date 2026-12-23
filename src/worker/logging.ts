@@ -132,7 +132,7 @@ export interface StorageQuotaReachedLogEvent {
   level: "warn";
   event: "storage";
   msg: "upload refused: workspace storage quota reached";
-  upload: "attachment" | "avatar";
+  upload: "attachment" | "avatar" | "custom_emoji";
   referencedBytes: number;
   waitingToBeDeletedBytes: number;
   quotaBytes: number;

@@ -246,6 +246,10 @@ export class StackClient {
   uploadAvatar(bytes: Buffer | Uint8Array, options?: { contentType?: string }): Promise<any>;
   removeAvatar(): Promise<any>;
   downloadAvatar(avatarIdOrUrl: string, options?: StackRequestOptions): Promise<StackResponse>;
+  addCustomEmoji(name: string, bytes: Buffer | Uint8Array): Promise<any>;
+  removeCustomEmoji(emojiId: string): Promise<void>;
+  listCustomEmoji(): Promise<any[]>;
+  downloadCustomEmoji(emojiId: string, options?: StackRequestOptions): Promise<StackResponse>;
 }
 
 export function createStackClient(options: string | StackClientOptions): StackClient;

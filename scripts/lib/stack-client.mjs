@@ -860,6 +860,30 @@ export class StackClient {
       : `/api/avatars/${encodeURIComponent(String(avatarIdOrUrl))}`;
     return this.get(targetPath, options);
   }
+
+  async addCustomEmoji(name, bytes) {
+    const response = await this.post(`/api/custom-emoji?name=${encodeURIComponent(name)}`, {
+      body: bytes,
+      headers: { "Content-Type": "image/png" },
+    });
+    response.assertStatus(201, "add a Custom emoji");
+    return response.json().customEmoji;
+  }
+
+  async removeCustomEmoji(emojiId) {
+    const response = await this.delete(`/api/custom-emoji/${encodeURIComponent(emojiId)}`);
+    response.assertStatus(200, "remove a Custom emoji");
+  }
+
+  async listCustomEmoji() {
+    const response = await this.get("/api/custom-emoji");
+    response.assertStatus(200, "list the Custom emoji");
+    return response.json().customEmoji;
+  }
+
+  downloadCustomEmoji(emojiId, options) {
+    return this.get(`/api/custom-emoji/${encodeURIComponent(emojiId)}`, options);
+  }
 }
 
 export function createStackClient(options) {

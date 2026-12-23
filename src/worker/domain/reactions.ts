@@ -26,13 +26,16 @@
  *   for the acting Member (`reactedByMe` is viewer-specific).
  *
  * Emoji validity is validated at the HTTP boundary by the shared
- * `validateReactionEmoji` rule before this module runs.
+ * `validateReactionEmoji` rule before this module runs. Whether a Custom emoji
+ * exists is checked here, and by a trigger of Migration 46.
  */
 import type { Message } from "../../shared/api";
+import { customEmojiNameIn } from "../../shared/custom-emoji";
 import { MAX_DISTINCT_REACTIONS_PER_MESSAGE } from "../../shared/reactions";
 import type { RateLimitConfig } from "../config";
 import { isActiveMember } from "./auth";
 import { checkConversationChangeAccess } from "./conversation-access";
+import { customEmojiExists } from "./custom-emoji";
 import {
   findMessageAccessRow,
   findMessageById,
@@ -69,7 +72,11 @@ export type ReactionMutationResult =
   | { status: "archived" }
   | { status: "rate_limited"; retryAfterSeconds: number };
 
-export type AddReactionResult = ReactionMutationResult | { status: "reaction_limit_reached" };
+export type AddReactionResult =
+  | ReactionMutationResult
+  | { status: "reaction_limit_reached" }
+  /** `:name:` of a Custom emoji that doesn't exist, or no longer. */
+  | { status: "unknown_emoji" };
 export type RemoveReactionResult = ReactionMutationResult;
 
 type TargetResolution =
@@ -223,6 +230,10 @@ export function addReaction(
       changed: false,
       message: readableMessageForViewer(sql, input.messageId, input.actingUserId),
     };
+  }
+  const customName = customEmojiNameIn(input.emoji);
+  if (customName !== null && !customEmojiExists(sql, customName)) {
+    return { status: "unknown_emoji" };
   }
   if (
     !emojiPresentOnMessage(sql, input.messageId, input.emoji) &&

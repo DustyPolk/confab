@@ -59,6 +59,7 @@ import {
   SearchIcon,
   ShieldIcon,
   SlidersIcon,
+  SmilePlusIcon,
   SunIcon,
   UserIcon,
   UsersIcon,
@@ -71,6 +72,7 @@ import {
   AdminMembersPage,
   AdminWorkspacePage,
   ChannelDirectoryPage,
+  CustomEmojiPage,
   LaterListPage,
   loadLaterScreens,
   MentionsPage,
@@ -84,6 +86,7 @@ import {
   CustomStatusText,
   useCustomStatusSource,
 } from "./custom-status";
+import { CustomEmojiProvider, useCustomEmojiSource } from "./custom-emoji";
 import { CustomStatusDialog, CustomStatusMenuItems } from "./CustomStatusDialog";
 import {
   LaterDueBadge,
@@ -124,6 +127,7 @@ import {
   DIRECT_MESSAGE_NEW_PATH,
   DM_RECIPIENT_QUERY_PARAM,
   HOME_PATH,
+  CUSTOM_EMOJI_PATH,
   LATER_PATH,
   THREADS_PATH,
   MENTIONS_PATH,
@@ -275,6 +279,7 @@ export function AppShell({
   const isMentionsView = route.kind === "mentions";
   const isThreadsView = route.kind === "threads";
   const isLaterView = route.kind === "later";
+  const isEmojiView = route.kind === "custom_emoji";
   const isSearchView = route.kind === "search";
   const searchQuery = route.kind === "search" ? route.query : "";
   const isDirectoryView = route.kind === "channel_directory";
@@ -287,6 +292,7 @@ export function AppShell({
     isThreadsView ||
     isMentionsView ||
     isLaterView ||
+    isEmojiView ||
     isSearchView ||
     isNewDmView;
   const dmConversationId = route.kind === "dm" ? route.conversationId : null;
@@ -416,6 +422,11 @@ export function AppShell({
     setOwn: setOwnStatus,
     clearOwn: clearOwnStatus,
   } = useCustomStatusSource(opened, user.id, onSignedOut);
+  const customEmoji = useCustomEmojiSource(
+    opened,
+    () => onNavigate(CUSTOM_EMOJI_PATH),
+    onSignedOut,
+  );
   const alertSettings = useAlertSettingsControl(opened, onSignedOut);
   const [pauseDialogOpen, setPauseDialogOpen] = useState(false);
   const closePauseDialog = useCallback((): void => setPauseDialogOpen(false), []);
@@ -940,6 +951,8 @@ export function AppShell({
       title = `Threads · ${workspace.name} · Confab`;
     } else if (isLaterView) {
       title = `Later · ${workspace.name} · Confab`;
+    } else if (isEmojiView) {
+      title = `Custom emoji · ${workspace.name} · Confab`;
     } else if (isSearchView) {
       title = `Search · ${workspace.name} · Confab`;
     } else if (isNewDmView) {
@@ -965,6 +978,7 @@ export function AppShell({
     isMentionsView,
     isThreadsView,
     isLaterView,
+    isEmojiView,
     isSearchView,
     isNewDmView,
     dmConversationId,
@@ -1723,6 +1737,8 @@ export function AppShell({
                   onNavigate={onNavigate}
                   onSignedOut={onSignedOut}
                 />
+              ) : isEmojiView ? (
+                <CustomEmojiPage session={session} onSignedOut={onSignedOut} />
               ) : isSearchView ? (
                 <SearchPage
                   session={session}
@@ -1923,6 +1939,16 @@ export function AppShell({
             <BellIcon size={15} />
             <span>Notifications</span>
           </button>
+          <a
+            role="menuitem"
+            className="slack-account-menu-btn"
+            inert={!serverReached}
+            href={CUSTOM_EMOJI_PATH}
+            onClick={(event) => handleNavClick(event, CUSTOM_EMOJI_PATH)}
+          >
+            <SmilePlusIcon size={15} />
+            <span>Custom emoji</span>
+          </a>
 
           {/* Wide screens list these in the sidebar */}
           {phoneLayout
@@ -2026,7 +2052,9 @@ export function AppShell({
       <DraftsProvider value={drafts}>
         <AppMenuActionsProvider value={menuActions}>
           <LaterListProvider value={laterList}>
-            <CustomStatusProvider value={customStatuses}>{shell}</CustomStatusProvider>
+            <CustomStatusProvider value={customStatuses}>
+              <CustomEmojiProvider value={customEmoji}>{shell}</CustomEmojiProvider>
+            </CustomStatusProvider>
           </LaterListProvider>
         </AppMenuActionsProvider>
       </DraftsProvider>

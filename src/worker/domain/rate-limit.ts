@@ -115,6 +115,7 @@ const POLICY_BUCKET_PREFIX: Readonly<Record<RateLimitPolicyName, string>> = {
   channelCreate: "channel_create:",
   attachmentUpload: "attachment_upload:",
   avatarUpload: "avatar_upload:",
+  customEmojiWrite: "custom_emoji_write:",
   messageSend: "message_send:",
   messageEdit: "message_edit:",
   reactionToggle: "reaction_toggle:",

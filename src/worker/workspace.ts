@@ -383,6 +383,19 @@ import {
   type ChangeAlertSettingsResult,
 } from "./domain/alert-settings";
 import {
+  addCustomEmoji as addCustomEmojiInTransaction,
+  beginCustomEmojiUpload as beginCustomEmojiUploadInTransaction,
+  listCustomEmoji as listCustomEmojiInTransaction,
+  removeCustomEmoji as removeCustomEmojiInTransaction,
+  resolveCustomEmojiPicture as resolveCustomEmojiPictureInTransaction,
+  type AddCustomEmojiInput,
+  type AddCustomEmojiResult,
+  type BeginCustomEmojiUploadResult,
+  type ListCustomEmojiResult,
+  type RemoveCustomEmojiResult,
+  type ResolveCustomEmojiPictureResult,
+} from "./domain/custom-emoji";
+import {
   clearCustomStatus as clearCustomStatusInTransaction,
   listCustomStatuses as listCustomStatusesInTransaction,
   setCustomStatus as setCustomStatusInTransaction,
@@ -454,6 +467,7 @@ import {
   type WorkspacePostCommitEffects,
   type WorkspaceTransactionRunner,
 } from "./do-effects";
+import type { PictureReservationLimits } from "./domain/pictures";
 import type { Env } from "./env";
 import {
   logHealthCheckFailure,
@@ -466,6 +480,7 @@ import {
   logR2DeleteGraceInvalid,
   logSharedClientIpKeyWarning,
   logStorageQuotaReached,
+  type StorageQuotaReachedLogEvent,
   logUnsearchableMessages,
   logWorkspaceError,
   type WorkspaceErrorMessage,
@@ -497,6 +512,7 @@ import {
   publishMessageEdited,
   publishAdminResetUpdated,
   publishAlertSettingsUpdated,
+  publishCustomEmojiEvent,
   publishLaterUpdated,
   publishNotificationPreferenceUpdated,
   publishPinUpdated,
@@ -938,6 +954,9 @@ export class Workspace extends DurableObject<Env> {
         return;
       case "alert-settings.updated":
         publishAlertSettingsUpdated(this.ctx, effect.userId, effect.alertSettings);
+        return;
+      case "custom-emoji":
+        publishCustomEmojiEvent(this.ctx, effect.event);
         return;
       case "later.updated":
         publishLaterUpdated(this.ctx, effect.userId, effect.change);
@@ -1719,12 +1738,7 @@ export class Workspace extends DurableObject<Env> {
         beginAvatarUploadInTransaction(
           sql,
           input,
-          {
-            pendingTtlSeconds: resolveAvatarPendingTtlSeconds(this.env),
-            uploadRateLimit: resolveRateLimit(this.env, "avatarUpload"),
-            maxPendingCount: resolveAvatarPendingMaxCount(this.env),
-            maxWorkspaceBytes: resolveAttachmentQuotas(this.env).maxWorkspaceBytes,
-          },
+          { ...this.pictureLimits(), uploadRateLimit: resolveRateLimit(this.env, "avatarUpload") },
           nowMs,
         ),
       (result) =>
@@ -1736,12 +1750,21 @@ export class Workspace extends DurableObject<Env> {
     return result;
   }
 
+  /** What bounds the uploads of Avatars and Custom emoji. */
+  private pictureLimits(): PictureReservationLimits {
+    return {
+      pendingTtlSeconds: resolveAvatarPendingTtlSeconds(this.env),
+      maxPendingCount: resolveAvatarPendingMaxCount(this.env),
+      maxWorkspaceBytes: resolveAttachmentQuotas(this.env).maxWorkspaceBytes,
+    };
+  }
+
   /**
    * Logs an upload the storage quota refused, with what fills the quota, so an
    * Admin can see how much of it is deleted files waiting out the R2 delete
    * grace and when the next of them is deleted.
    */
-  private logStorageQuotaReached(upload: "attachment" | "avatar"): void {
+  private logStorageQuotaReached(upload: StorageQuotaReachedLogEvent["upload"]): void {
     const sql = this.ctx.storage.sql;
     const { storage, nextDeleteAt } = this.ctx.storage.transactionSync(() => ({
       storage: measureWorkspaceStorage(sql),
@@ -1831,6 +1854,83 @@ export class Workspace extends DurableObject<Env> {
                 {
                   kind: "user.updated",
                   user: toUserDirectoryIdentity(result.identity.user),
+                },
+              ],
+              maintenance: "run_maintenance",
+            }
+          : PRUNE_RATE_LIMIT_BUCKETS,
+    );
+  }
+
+  async listCustomEmoji(actingUserId: string): Promise<ListCustomEmojiResult> {
+    return this.runner.run((sql) => listCustomEmojiInTransaction(sql, actingUserId));
+  }
+
+  async resolveCustomEmojiPicture(input: {
+    actingUserId: string;
+    id: string;
+  }): Promise<ResolveCustomEmojiPictureResult> {
+    return this.runner.run((sql) => resolveCustomEmojiPictureInTransaction(sql, input));
+  }
+
+  /** Counts the attempt and reserves the upload, before the body is read. */
+  async beginCustomEmojiUpload(input: {
+    userId: string;
+    id: string;
+    objectKey: string;
+    name: string;
+    byteSize: number;
+  }): Promise<BeginCustomEmojiUploadResult | RateLimited> {
+    const result = await this.runner.run(
+      (sql, nowMs) =>
+        this.limited(sql, "customEmojiWrite", input.userId, nowMs, () =>
+          beginCustomEmojiUploadInTransaction(sql, input, this.pictureLimits(), nowMs),
+        ),
+      () => ({ maintenance: "ensure_alarm" }),
+    );
+    if (result.status === "workspace_storage_quota_exceeded") {
+      this.logStorageQuotaReached("custom_emoji");
+    }
+    return result;
+  }
+
+  /** Completes a reserved upload, and tells everyone. */
+  async addCustomEmoji(input: AddCustomEmojiInput): Promise<AddCustomEmojiResult> {
+    return this.runner.run(
+      (sql, nowMs) => addCustomEmojiInTransaction(sql, input, nowMs),
+      (result) =>
+        result.status === "ok"
+          ? {
+              publishRealtime: [
+                {
+                  kind: "custom-emoji",
+                  event: {
+                    type: "custom-emoji.added",
+                    payload: { customEmoji: result.customEmoji },
+                  },
+                },
+              ],
+            }
+          : { maintenance: "run_maintenance" },
+    );
+  }
+
+  async removeCustomEmoji(input: {
+    userId: string;
+    id: string;
+  }): Promise<RemoveCustomEmojiResult | RateLimited> {
+    return this.runner.run(
+      (sql, nowMs) =>
+        this.limited(sql, "customEmojiWrite", input.userId, nowMs, () =>
+          removeCustomEmojiInTransaction(sql, input, nowMs),
+        ),
+      (result) =>
+        result.status === "ok"
+          ? {
+              publishRealtime: [
+                {
+                  kind: "custom-emoji",
+                  event: { type: "custom-emoji.removed", payload: { id: input.id } },
                 },
               ],
               maintenance: "run_maintenance",

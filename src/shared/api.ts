@@ -823,6 +823,7 @@ export interface OpenedConfab {
   customStatuses: CustomStatusListResponse;
   /** The signed-in Member's own Quiet hours and Pause. */
   alertSettings: AlertSettingsResponse;
+  customEmoji: CustomEmojiListResponse;
   /** Only for the address of a Channel that the Member is not in, which has to be looked up. */
   channels: ChannelDirectoryResponse | null;
   /** The addressed Conversation; null when there is none that the Member is in. */
@@ -1038,6 +1039,30 @@ export interface CustomStatusListResponse {
 /** Response of PUT and DELETE /api/auth/me/custom-status. */
 export interface CustomStatusResponse {
   customStatus: CustomStatus | null;
+}
+
+/** A small picture that everyone in the Workspace can use by its name (`shared/custom-emoji.ts`). */
+export interface CustomEmoji {
+  id: string;
+  /** Without colons. Never changes. */
+  name: string;
+  /** Also someone whose Membership has ended. */
+  addedBy: { id: string; displayName: string };
+}
+
+/** Response of GET /api/custom-emoji: all in the Workspace, by name. */
+export interface CustomEmojiListResponse {
+  customEmoji: CustomEmoji[];
+}
+
+/** Response of DELETE /api/custom-emoji/:emojiId. */
+export interface RemoveCustomEmojiResponse {
+  removedId: string;
+}
+
+/** Response of POST /api/custom-emoji. */
+export interface CustomEmojiResponse {
+  customEmoji: CustomEmoji;
 }
 
 /** Response of GET /api/members: active Members only, never emails. */

@@ -18,6 +18,7 @@ import {
   ReplyThreadIcon,
   SearchIcon,
   SlidersIcon,
+  SmilePlusIcon,
   UsersIcon,
 } from "./Icons";
 import { DirectMessageAvatar } from "./DirectMessageAvatar";
@@ -30,6 +31,7 @@ import {
   CHANNEL_DIRECTORY_PATH,
   DIRECT_MESSAGE_NEW_PATH,
   HOME_PATH,
+  CUSTOM_EMOJI_PATH,
   LATER_PATH,
   THREADS_PATH,
   MENTIONS_PATH,
@@ -84,7 +86,7 @@ type QuickSwitcherItem =
       title: string;
       searchText: string;
       meta: string;
-      icon: "threads" | "mentions" | "later" | "search" | "directory" | "new_dm" | "members" | "invites" | "workspace";
+      icon: "threads" | "mentions" | "later" | "search" | "directory" | "new_dm" | "custom_emoji" | "members" | "invites" | "workspace";
     };
 
 /**
@@ -208,6 +210,15 @@ export function QuickSwitcher({
         meta: "Start a 1:1 DM",
         icon: "new_dm",
       },
+      {
+        kind: "action",
+        id: "action:custom-emoji",
+        path: CUSTOM_EMOJI_PATH,
+        title: "Custom emoji",
+        searchText: "custom emoji add picture reaction",
+        meta: "See, add, and remove them",
+        icon: "custom_emoji",
+      },
     );
 
     if (capabilities.manageMembers) {
@@ -329,6 +340,8 @@ export function QuickSwitcher({
             return <CompassIcon size={15} />;
           case "new_dm":
             return <ComposeIcon size={15} />;
+          case "custom_emoji":
+            return <SmilePlusIcon size={15} />;
           case "members":
             return <UsersIcon size={15} />;
           case "invites":

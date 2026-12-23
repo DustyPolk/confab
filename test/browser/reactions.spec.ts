@@ -459,16 +459,16 @@ test("supports any Unicode emoji through the picker's free-entry field with inli
     // The picker keeps its grid and adds a labelled free-entry field beside it.
     const picker = await openReactionPicker(adminItem);
     await expect(picker.getByRole("button", { name: "React with 😀", exact: true })).toBeFocused();
-    const input = picker.getByLabel("Enter any emoji");
+    const input = picker.getByLabel("Find or enter an emoji");
     await expect(input).toBeVisible();
     const addButton = picker.getByRole("button", { name: "Add", exact: true });
     await expect(addButton).toBeVisible();
 
     // Invalid free entry shows a clear inline error, adds no Reaction, and
     // clears as soon as the input changes.
-    await input.fill("not an emoji");
+    await input.fill("not an emoji!");
     await addButton.click();
-    await expect(picker.getByRole("alert")).toHaveText("Reaction must be a single Unicode emoji.");
+    await expect(picker.getByRole("alert")).toHaveText("Enter one emoji, or the name of a Custom emoji.");
     await expect(input).toHaveAttribute("aria-invalid", "true");
     await expect(picker).toBeVisible();
     await expect(adminItem.getByTestId("reaction-chip")).toHaveCount(0);
@@ -496,7 +496,7 @@ test("supports any Unicode emoji through the picker's free-entry field with inli
 
     // Bob adds another non-grid emoji with the Add button; both contexts update.
     const bobPicker = await openReactionPicker(bobItem);
-    await bobPicker.getByLabel("Enter any emoji").fill(ringedPlanet);
+    await bobPicker.getByLabel("Find or enter an emoji").fill(ringedPlanet);
     await bobPicker.getByRole("button", { name: "Add", exact: true }).click();
     await expect(bobPicker).toHaveCount(0);
     const bobPlanet = chip(bobItem, ringedPlanet);
@@ -514,8 +514,8 @@ test("supports any Unicode emoji through the picker's free-entry field with inli
     // Entering an emoji Bob already used toggles his own Reaction off through
     // the same existing add/remove path; Admin's 🦄 is untouched.
     const bobTogglePicker = await openReactionPicker(bobItem);
-    await bobTogglePicker.getByLabel("Enter any emoji").fill(ringedPlanet);
-    await bobTogglePicker.getByLabel("Enter any emoji").press("Enter");
+    await bobTogglePicker.getByLabel("Find or enter an emoji").fill(ringedPlanet);
+    await bobTogglePicker.getByLabel("Find or enter an emoji").press("Enter");
     await expect(bobTogglePicker).toHaveCount(0);
     await expect(chip(bobItem, ringedPlanet)).toHaveCount(0);
     await expect(chip(adminItem, ringedPlanet)).toHaveCount(0);
@@ -523,7 +523,7 @@ test("supports any Unicode emoji through the picker's free-entry field with inli
 
     // Escape from the free-entry field still closes the picker and returns focus.
     const escapePicker = await openReactionPicker(adminItem);
-    await escapePicker.getByLabel("Enter any emoji").focus();
+    await escapePicker.getByLabel("Find or enter an emoji").focus();
     await adminPage.keyboard.press("Escape");
     await expect(escapePicker).toHaveCount(0);
     await expect(addReactionButton(adminItem)).toBeFocused();
@@ -532,10 +532,10 @@ test("supports any Unicode emoji through the picker's free-entry field with inli
     await adminPage.setViewportSize({ width: 390, height: 844 });
     await expect(adminItem).toBeVisible();
     const mobilePicker = await openReactionPicker(adminItem);
-    await expect(mobilePicker.getByLabel("Enter any emoji")).toBeVisible();
+    await expect(mobilePicker.getByLabel("Find or enter an emoji")).toBeVisible();
     await expect(mobilePicker.getByRole("button", { name: "Add", exact: true })).toBeVisible();
     expect(await horizontalOverflow(adminPage)).toBeLessThanOrEqual(0);
-    await mobilePicker.getByLabel("Enter any emoji").fill("🌮");
+    await mobilePicker.getByLabel("Find or enter an emoji").fill("🌮");
     await mobilePicker.getByRole("button", { name: "Add", exact: true }).click();
     await expect(mobilePicker).toHaveCount(0);
     await expect(chip(adminItem, "🌮")).toHaveAttribute("data-count", "1");

@@ -404,6 +404,11 @@ async function seedState() {
       64,
     ),
     avatarImageUrl: null,
+    emojiName: "restore-canary",
+    emojiBytes: makeAvatarPng(
+      { top: [12, 120, 40], bottom: [240, 200, 20], accent: [0, 0, 0] },
+      32,
+    ),
     bob: null,
     channel: null,
     roomRoot1: null,
@@ -447,6 +452,9 @@ async function seedState() {
     `unexpected Avatar upload response: ${JSON.stringify(avatarSession.user?.avatar)}`,
   );
   note(`uploaded Admin User Avatar ${state.avatarImageUrl} (${state.avatarBytes.length} bytes)`);
+
+  const emoji = await client.addCustomEmoji(state.emojiName, state.emojiBytes);
+  note(`added the Custom emoji :${emoji.name}: (${state.emojiBytes.length} bytes)`);
 
   // Second Member through the real invite flow. Bob auto-joins #general and
   // later joins a second Channel that carries the read-state, Reaction, and
@@ -779,6 +787,16 @@ async function verifySeededStateThroughPublicBoundary(label, { extraMessageBodie
     await bobClient.downloadAvatar(seeded.avatarImageUrl),
     seeded.avatarBytes,
     { label: `${label}: download restored User Avatar as Bob` },
+  );
+  const emoji = await bobClient.listCustomEmoji();
+  assert(
+    emoji.length === 1 && emoji[0].name === seeded.emojiName,
+    `${label}: restored Custom emoji mismatch: ${JSON.stringify(emoji)}`,
+  );
+  assertAvatarDownloadResponse(
+    await bobClient.downloadCustomEmoji(emoji[0].id),
+    seeded.emojiBytes,
+    { label: `${label}: download restored Custom emoji as Bob` },
   );
   (await client.fork().downloadAvatar(seeded.avatarImageUrl)).assertStatus(
     401,
