@@ -61,6 +61,7 @@
     "yjs": "13.6.33"
   },
   "devDependencies": {
+    "@anthropic-ai/sdk": "1.23.0",
     "@cloudflare/workers-types": "5.20261217.1",
     "@fontsource-variable/instrument-sans": "5.3.1",
     "@playwright/test": "1.66.1",

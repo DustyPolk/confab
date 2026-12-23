@@ -43,6 +43,7 @@ A one-minute walkthrough. Select the preview for the full-quality video, or reco
 - **Bots:** any Member can make a bot in their profile, add it to a Channel, and let a program read, post,
   reply, and react there with the bot's key. A bot is in a Channel only while its maker is. It reads what
   mentions it and the Threads it takes part in, unless its maker lets it read everything.
+  [Write a bot](docs/bots.md) in twelve lines, or run the example AI assistant.
 - **Notes:** each Channel has a Notes tab with shared pages of headings, lists, to-dos, quotes, and
   code. Members can write in the same paragraph at the same time.
 - **Whiteboards:** each Channel has a Whiteboards tab with shared drawings in the
@@ -104,6 +105,7 @@ fresh first-run state. For a real deployment on a server with HTTPS, see
 
 ## Project links
 
+- [docs/bots.md](docs/bots.md): write your own bot, or run the example AI assistant
 - [docs/deployment.md](docs/deployment.md): production deployment, TLS, backups, and upgrades
 - [SECURITY.md](SECURITY.md): supported versions, how to report a vulnerability, and the security model
 - [CONTRIBUTING.md](CONTRIBUTING.md): development workflow and tests

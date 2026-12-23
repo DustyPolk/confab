@@ -2359,7 +2359,8 @@ says why its secret is in the address. Migration 36 adds the table `webhooks`.
 
 ## Bots
 
-A bot is a program outside Confab that takes part in Channels under its own name.
+A bot is a program outside Confab that takes part in Channels under its own name. [Bots](bots.md) is the
+guide to writing one.
 [ADR-0016](adr/0016-bots-and-their-keys.md) says how it is tied to its maker. Migration 37 adds the table
 `bots`, and migration 38 what each one reads.
 
