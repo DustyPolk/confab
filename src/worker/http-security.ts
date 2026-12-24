@@ -10,12 +10,15 @@
  */
 import { resolveAppOrigin, type ConfigEnv } from "./config";
 
-/** Baseline browser defense-in-depth headers emitted on every Worker response. */
+/**
+ * Baseline browser defense-in-depth headers emitted on every Worker response. The app itself may ask for the
+ * microphone, for Voice messages. The browser still asks the person.
+ */
 export const BASELINE_SECURITY_HEADERS = {
   "x-content-type-options": "nosniff",
   "x-frame-options": "DENY",
   "referrer-policy": "no-referrer",
-  "permissions-policy": "camera=(), geolocation=(), microphone=(), payment=(), usb=()",
+  "permissions-policy": "camera=(), geolocation=(), microphone=(self), payment=(), usb=()",
 } as const;
 
 /** HSTS value, matching the one `docker/Caddyfile` sends. */
@@ -43,10 +46,15 @@ export function withStrictTransportSecurity(response: Response, env: ConfigEnv):
 export const SANDBOX_CONTENT_SECURITY_POLICY = "default-src 'none'; sandbox";
 
 /**
- * What a page may use a Member's uploaded file for: show it, download it, or
+ * What a page may use a Member's uploaded file for: show it, play it, download it, or
  * open it in a tab. `fetch()` sends "empty".
  */
-const UPLOAD_FETCH_DESTINATIONS: ReadonlySet<string> = new Set(["document", "empty", "image"]);
+const UPLOAD_FETCH_DESTINATIONS: ReadonlySet<string> = new Set([
+  "audio",
+  "document",
+  "empty",
+  "image",
+]);
 
 /**
  * Whether the browser wants an uploaded file as code, such as a script, a
@@ -93,12 +101,13 @@ export function resolveAppWebSocketOrigin(env: ConfigEnv): string | null {
  * Builds the strict SPA Content-Security-Policy for HTML documents.
  * Derives `connect-src` WebSocket access strictly from `APP_URL` (removing
  * wildcard `ws:`/`wss:`) and restricts `img-src` to `'self' blob: data:`. The whiteboard editor
- * draws its cursors and icons from `data:` URLs.
+ * draws its cursors and icons from `data:` URLs. `media-src` has `blob:` to play a Voice message
+ * before it is sent.
  */
 export function buildSpaContentSecurityPolicy(env: ConfigEnv): string {
   const wsOrigin = resolveAppWebSocketOrigin(env);
   const connectSrc = wsOrigin === null ? "'self'" : `'self' ${wsOrigin}`;
-  return `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; font-src 'self'; connect-src ${connectSrc}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'`;
+  return `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; font-src 'self'; connect-src ${connectSrc}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'`;
 }
 
 /** Extracts the lowercase MIME essence (`type/subtype`) from a Content-Type header. */

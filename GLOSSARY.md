@@ -178,6 +178,10 @@ _Avoid_: Like, emoji
 A file shared as part of a Message.
 _Avoid_: File, upload
 
+**Voice message**:
+An **Attachment** that a Member recorded in Confab, at most five minutes long.
+_Avoid_: Voice note, audio message, recording
+
 **Pin**:
 A live Message highlighted at the Conversation level for quick reference by Conversation members.
 _Avoid_: Bookmark, starred message

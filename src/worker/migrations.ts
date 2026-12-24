@@ -2540,6 +2540,16 @@ export const MIGRATIONS: readonly Migration[] = [
       ) WITHOUT ROWID`,
     ],
   },
+  {
+    version: 50,
+    name: "voice_messages",
+    statements: [
+      // The length of an Attachment that was recorded as a Voice message; null for other files.
+      // The recorder measures it, because browsers write no length into what they record.
+      `ALTER TABLE attachments ADD COLUMN voice_duration_ms INTEGER
+        CHECK (voice_duration_ms IS NULL OR voice_duration_ms BETWEEN 1 AND 300000)`,
+    ],
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

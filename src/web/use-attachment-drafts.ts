@@ -23,6 +23,8 @@ export interface DraftAttachment {
   filename: string;
   contentType: string;
   byteSize: number;
+  /** A Voice message, to hear before it is sent. */
+  voice: { readonly file: File; readonly durationMs: number } | null;
   state: "uploading" | "uploaded" | "failed";
   /** Upload progress percentage (0-100). */
   progress: number;
@@ -39,6 +41,10 @@ export interface AttachmentDraftController {
   hasFailed: boolean;
   /** Validates and starts uploading the selected files; returns nothing. */
   addFiles(files: readonly File[]): void;
+  /** The same for a Voice message. */
+  addVoiceMessage(file: File, durationMs: number): void;
+  /** Keeps one place free while a Voice message is recorded, so it isn't lost to the limit. */
+  keepPlaceForVoice(keep: boolean): void;
   retry(localId: string): void;
   remove(localId: string): void;
   /** Drops all draft entries and aborts in-flight uploads (after a send starts). */
@@ -70,7 +76,8 @@ export function useAttachmentDrafts(
   const [attachments, setAttachments] = useState<DraftAttachment[]>([]);
   const [error, setError] = useState<string | null>(null);
   const attachmentsRef = useRef<DraftAttachment[]>([]);
-  const filesRef = useRef(new Map<string, File>());
+  const filesRef = useRef(new Map<string, { file: File; voiceDurationMs?: number }>());
+  const keptPlacesRef = useRef(0);
   const uploadsRef = useRef(new Map<string, AbortController>());
 
   const commitAttachments = useCallback(
@@ -90,7 +97,11 @@ export function useAttachmentDrafts(
   }, []);
 
   const startUpload = useCallback(
-    (localId: string, file: File): void => {
+    (localId: string): void => {
+      const selected = filesRef.current.get(localId);
+      if (selected === undefined) {
+        return;
+      }
       const controller = new AbortController();
       uploadsRef.current.get(localId)?.abort();
       uploadsRef.current.set(localId, controller);
@@ -108,7 +119,7 @@ export function useAttachmentDrafts(
         ),
       );
       uploadAttachment({
-        file,
+        ...selected,
         signal: controller.signal,
         onProgress: (percent) => {
           if (controller.signal.aborted) {
@@ -170,14 +181,14 @@ export function useAttachmentDrafts(
     [commitAttachments],
   );
 
-  const addFiles = useCallback(
-    (files: readonly File[]): void => {
+  const add = useCallback(
+    (files: readonly File[], voiceDurationMs?: number): void => {
       if (files.length === 0) {
         return;
       }
-      let count = attachmentsRef.current.length;
+      let count =
+        attachmentsRef.current.length + (voiceDurationMs === undefined ? keptPlacesRef.current : 0);
       const accepted: DraftAttachment[] = [];
-      const fileByLocalId = new Map<string, File>();
       const errors: string[] = [];
 
       for (const file of files) {
@@ -192,12 +203,13 @@ export function useAttachmentDrafts(
         }
         count += 1;
         const localId = crypto.randomUUID();
-        fileByLocalId.set(localId, file);
+        filesRef.current.set(localId, { file, voiceDurationMs });
         accepted.push({
           localId,
           filename: filename.trim(),
           contentType: file.type.length > 0 ? file.type : "application/octet-stream",
           byteSize: file.size,
+          voice: voiceDurationMs === undefined ? null : { file, durationMs: voiceDurationMs },
           state: "uploading",
           progress: 0,
           attachment: null,
@@ -214,29 +226,22 @@ export function useAttachmentDrafts(
       if (accepted.length === 0) {
         return;
       }
-      for (const [localId, file] of fileByLocalId) {
-        filesRef.current.set(localId, file);
-      }
       commitAttachments((previous) => [...previous, ...accepted]);
       for (const entry of accepted) {
-        const file = fileByLocalId.get(entry.localId);
-        if (file !== undefined) {
-          startUpload(entry.localId, file);
-        }
+        startUpload(entry.localId);
       }
     },
     [commitAttachments, startUpload],
   );
 
-  const retry = useCallback(
-    (localId: string): void => {
-      const file = filesRef.current.get(localId);
-      if (file !== undefined) {
-        startUpload(localId, file);
-      }
-    },
-    [startUpload],
+  const addFiles = useCallback((files: readonly File[]): void => add(files), [add]);
+  const addVoiceMessage = useCallback(
+    (file: File, durationMs: number): void => add([file], durationMs),
+    [add],
   );
+  const keepPlaceForVoice = useCallback((keep: boolean): void => {
+    keptPlacesRef.current = keep ? 1 : 0;
+  }, []);
 
   const remove = useCallback(
     (localId: string): void => {
@@ -285,7 +290,9 @@ export function useAttachmentDrafts(
     uploading,
     hasFailed,
     addFiles,
-    retry,
+    addVoiceMessage,
+    keepPlaceForVoice,
+    retry: startUpload,
     remove,
     clear,
     clearError,

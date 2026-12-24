@@ -17,6 +17,7 @@
  * and never runs inside a SQLite transaction.
  */
 import {
+  type ByteRange,
   attachmentContentDisposition,
   isInlinePreviewContentType,
 } from "../../shared/attachments";
@@ -45,7 +46,7 @@ export interface AttachmentR2Bucket {
     key: string,
     value: ReadableStream<Uint8Array> | Uint8Array,
   ): Promise<AttachmentR2Object | null>;
-  get(key: string): Promise<AttachmentR2ObjectBody | null>;
+  get(key: string, options?: { range: ByteRange }): Promise<AttachmentR2ObjectBody | null>;
   delete(key: string): Promise<void>;
   head(key: string): Promise<AttachmentR2Object | null>;
 }
@@ -170,6 +171,8 @@ export interface GetAttachmentDownloadInput {
   objectKey: string;
   filename: string;
   contentType: string;
+  /** The part to send; without it, the whole file. */
+  range?: ByteRange | null;
 }
 
 export interface AttachmentDownloadStream {
@@ -187,7 +190,10 @@ export async function getAttachmentDownload(
   bucket: Pick<AttachmentR2Bucket, "get">,
   input: GetAttachmentDownloadInput,
 ): Promise<AttachmentDownloadStream | null> {
-  const object = await bucket.get(input.objectKey);
+  const { range = null } = input;
+  const object = await (range === null
+    ? bucket.get(input.objectKey)
+    : bucket.get(input.objectKey, { range }));
   if (object === null) {
     return null;
   }
@@ -195,10 +201,17 @@ export async function getAttachmentDownload(
   const inline = isInlinePreviewContentType(input.contentType);
   const headers = buildSandboxedDownloadHeaders({
     contentType: input.contentType,
-    contentLength: object.size,
+    contentLength: range?.length ?? object.size,
     contentDisposition: attachmentContentDisposition(input.filename, inline),
     cacheControl: "private, no-store",
   });
+  headers.set("accept-ranges", "bytes");
+  if (range !== null) {
+    headers.set(
+      "content-range",
+      `bytes ${range.offset}-${range.offset + range.length - 1}/${object.size}`,
+    );
+  }
   return { body: object.body, headers };
 }
 

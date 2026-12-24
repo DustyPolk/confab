@@ -85,9 +85,9 @@ const BACKUP_STATUS_TOKEN = crypto.randomBytes(32).toString("hex");
 const BACKUP_STATUS_PATH = "/api/internal/backup-status";
 const EXPECTED_HSTS = "max-age=31536000; includeSubDomains";
 const EXPECTED_PERMISSIONS_POLICY =
-  "camera=(), geolocation=(), microphone=(), payment=(), usb=()";
+  "camera=(), geolocation=(), microphone=(self), payment=(), usb=()";
 const EXPECTED_SPA_CSP =
-  `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; font-src 'self'; connect-src 'self' wss://${LOCAL_HOST}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'`;
+  `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; font-src 'self'; connect-src 'self' wss://${LOCAL_HOST}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'`;
 const EXPECTED_ATTACHMENT_CSP = SANDBOX_CONTENT_SECURITY_POLICY;
 
 // State captured by earlier checks and re-verified after the workerd restart.

@@ -343,7 +343,7 @@ describe("local-R2 storage module (ADR-0005)", () => {
       expect(download!.headers.get("x-frame-options")).toBe("DENY");
       expect(download!.headers.get("referrer-policy")).toBe("no-referrer");
       expect(download!.headers.get("permissions-policy")).toBe(
-        "camera=(), geolocation=(), microphone=(), payment=(), usb=()",
+        "camera=(), geolocation=(), microphone=(self), payment=(), usb=()",
       );
       expect(download!.headers.get("content-security-policy")).toBe(
         "default-src 'none'; sandbox",
@@ -369,7 +369,7 @@ describe("local-R2 storage module (ADR-0005)", () => {
       expect(download!.headers.get("x-frame-options")).toBe("DENY");
       expect(download!.headers.get("referrer-policy")).toBe("no-referrer");
       expect(download!.headers.get("permissions-policy")).toBe(
-        "camera=(), geolocation=(), microphone=(), payment=(), usb=()",
+        "camera=(), geolocation=(), microphone=(self), payment=(), usb=()",
       );
       expect(download!.headers.get("content-security-policy")).toBe(
         "default-src 'none'; sandbox",
@@ -410,7 +410,7 @@ describe("local-R2 storage module (ADR-0005)", () => {
       expect(download!.headers.get("x-frame-options")).toBe("DENY");
       expect(download!.headers.get("referrer-policy")).toBe("no-referrer");
       expect(download!.headers.get("permissions-policy")).toBe(
-        "camera=(), geolocation=(), microphone=(), payment=(), usb=()",
+        "camera=(), geolocation=(), microphone=(self), payment=(), usb=()",
       );
       expect(download!.headers.get("content-security-policy")).toBe(
         "default-src 'none'; sandbox",

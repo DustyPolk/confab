@@ -1,6 +1,6 @@
 /**
  * Attachment rendering for Messages: inline previews for safe raster images
- * (PNG, JPEG, GIF, WebP) and download cards for every other file type
+ * (PNG, JPEG, GIF, WebP), a player for audio, and download cards for every other file type
  * (including SVG and HTML). Images track loading/error state and fall back to a
  * download card when a preview cannot be loaded. Optimistic (local) entries
  * render non-clickable pending cards because pending Attachments are not
@@ -17,8 +17,10 @@ import {
   attachmentDownloadPath,
   formatAttachmentSize,
   isInlinePreviewContentType,
+  isPlayableAudioContentType,
   mediaTypeOf,
 } from "../shared/attachments";
+import { AudioPlayer } from "./AudioPlayer";
 import { useConnection } from "./connection";
 import { ExpandIcon } from "./Icons";
 import { onMessageCommand } from "./context-menu/message-commands";
@@ -55,6 +57,31 @@ function AttachmentDownloadCard({
         Download
       </span>
     </a>
+  );
+}
+
+function AttachmentAudio({ attachment }: { attachment: Attachment }): React.JSX.Element {
+  // Nothing is asked before the server said who is signed in.
+  const { opened } = useConnection();
+  const { filename, voiceDurationMs } = attachment;
+  const href = attachmentDownloadPath(attachment.id);
+  const name = voiceDurationMs === undefined ? filename : "Voice message";
+  return (
+    <div className="attachment-audio" data-testid="attachment-audio">
+      <AudioPlayer src={opened ? href : undefined} name={name} knownMs={voiceDurationMs} />
+      <div className="attachment-audio-caption">
+        <span className="attachment-filename">{name}</span>
+        <span className="attachment-meta">{formatAttachmentSize(attachment.byteSize)}</span>
+        <a
+          className="attachment-download-link"
+          href={href}
+          download={filename}
+          aria-label={`Download ${filename}`}
+        >
+          Download
+        </a>
+      </div>
+    </div>
   );
 }
 
@@ -251,6 +278,8 @@ export function MessageAttachments({
                   setLightbox({ index: inlineIndex, returnFocusTo });
                 }}
               />
+            ) : isPlayableAudioContentType(attachment.contentType) ? (
+              <AttachmentAudio attachment={attachment} />
             ) : (
               <AttachmentDownloadCard attachment={attachment} />
             )}

@@ -19,6 +19,7 @@ import type {
   MemberDirectoryEntry,
   MessageAuthor,
 } from "../shared/api";
+import { MAX_ATTACHMENTS_PER_MESSAGE } from "../shared/attachments";
 import { extractMentions, requestedChannelMention } from "../shared/mentions";
 import type { ScheduleMessageValues } from "../shared/scheduled-messages";
 import { validateMessageComposition } from "../shared/validation";
@@ -80,6 +81,8 @@ import {
   useAttachmentDrafts,
   type AttachmentDraftController,
 } from "./use-attachment-drafts";
+import { useVoiceRecorder, type VoiceRecorder } from "./use-voice-recorder";
+import { VoiceMessageButton, VoiceRecorderBar } from "./VoiceRecorderBar";
 import { isTouchPrimary } from "./touch";
 
 function authorOf({ user }: AuthSessionResponse): MessageAuthor {
@@ -245,6 +248,7 @@ export interface MessageStreamComposerController {
   sendDisabled: boolean;
   textareaRef: RefObject<HTMLTextAreaElement | null>;
   attachmentDrafts: AttachmentDraftController;
+  voiceRecorder: VoiceRecorder;
   mention: ReturnType<typeof useMentionAutocomplete>;
   submit: () => void;
   /** Sends the text at that time instead. Null where nothing can be scheduled. */
@@ -306,6 +310,10 @@ export function useMessageComposer({
     resetKey,
     onUnauthorized,
   });
+  const voiceRecorder = useVoiceRecorder(resetKey, attachmentDrafts.addVoiceMessage);
+  const { keepPlaceForVoice } = attachmentDrafts;
+  const isRecording = voiceRecorder.state.status !== "idle";
+  useEffect(() => keepPlaceForVoice(isRecording), [keepPlaceForVoice, isRecording]);
 
   useEffect(() => {
     showDraft(savedDraft());
@@ -350,7 +358,8 @@ export function useMessageComposer({
   const composerDisabled = sending || scheduling || disabled;
   // Without the server, a Message can be written but not sent.
   const { serverReached } = useConnection();
-  const sendDisabled = composerDisabled || !serverReached || attachmentDrafts.uploading || attachmentDrafts.hasFailed;
+  const sendDisabled = composerDisabled || !serverReached || attachmentDrafts.uploading || attachmentDrafts.hasFailed ||
+    isRecording;
 
   const handleSchedule = useCallback(
     async (place: DraftPlace, text: string, body: string, at: Date): Promise<void> => {
@@ -593,6 +602,7 @@ export function useMessageComposer({
     sendDisabled,
     textareaRef,
     attachmentDrafts,
+    voiceRecorder,
     mention,
     submit,
     schedule: draftPlace === null ? null : schedule,
@@ -742,6 +752,7 @@ export function MessageStreamComposer({
     sendDisabled,
     textareaRef,
     attachmentDrafts,
+    voiceRecorder,
     mention,
     submit,
     schedule,
@@ -1033,12 +1044,22 @@ export function MessageStreamComposer({
 
           <AttachmentDraftList controller={attachmentDrafts} disabled={composerDisabled} />
 
+          <VoiceRecorderBar recorder={voiceRecorder} textareaRef={textareaRef} />
+
           <div className="composer-footer">
             <div className="composer-footer-left">
               <AttachmentPickerButton
                 controller={attachmentDrafts}
                 inputId={attachmentsInputId}
                 disabled={composerDisabled || !serverReached}
+              />
+              <VoiceMessageButton
+                recorder={voiceRecorder}
+                disabled={
+                  composerDisabled ||
+                  !serverReached ||
+                  attachmentDrafts.attachments.length >= MAX_ATTACHMENTS_PER_MESSAGE
+                }
               />
               <button
                 type="button"

@@ -165,7 +165,7 @@ describe("application logging", () => {
       expect(response.headers.get("x-frame-options")).toBe("DENY");
       expect(response.headers.get("referrer-policy")).toBe("no-referrer");
       expect(response.headers.get("permissions-policy")).toBe(
-        "camera=(), geolocation=(), microphone=(), payment=(), usb=()",
+        "camera=(), geolocation=(), microphone=(self), payment=(), usb=()",
       );
       expect(await response.json()).toEqual({
         error: { code: "internal_error", message: "Internal server error" },

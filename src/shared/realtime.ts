@@ -839,7 +839,9 @@ function isAttachmentSummary(value: unknown): boolean {
     value.contentType.length > 0 &&
     typeof value.byteSize === "number" &&
     Number.isFinite(value.byteSize) &&
-    value.byteSize > 0
+    value.byteSize > 0 &&
+    (value.voiceDurationMs === undefined ||
+      (isNonNegativeInteger(value.voiceDurationMs) && value.voiceDurationMs > 0))
   );
 }
 

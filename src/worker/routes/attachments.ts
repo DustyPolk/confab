@@ -12,6 +12,7 @@
  * images (PNG/JPEG/GIF/WebP) are inline; all other types, including SVG and
  * HTML, are served with `Content-Disposition: attachment`,
  * `X-Content-Type-Options: nosniff`, a sandboxing CSP, and no-store caching.
+ * One `Range` is answered with `206`, which audio players need.
  */
 import type { UploadAttachmentResponse } from "../../shared/api";
 import {
@@ -20,7 +21,10 @@ import {
   ATTACHMENT_MAX_BYTES,
   ATTACHMENT_SIZE_ERROR,
   decodeAttachmentFilenameHeader,
+  resolveByteRange,
   resolveUploadContentType,
+  resolveVoiceDuration,
+  VOICE_DURATION_HEADER,
 } from "../../shared/attachments";
 import { resolveR2DeleteGraceSeconds } from "../config";
 import type { AttachmentClaimError, MarkAttachmentStoredResult } from "../domain/attachments";
@@ -140,6 +144,14 @@ export async function handleAttachmentUpload({
     return errorResponse(400, "invalid_content_type", contentType.message);
   }
 
+  const voiceDuration = resolveVoiceDuration(
+    request.headers.get(VOICE_DURATION_HEADER),
+    contentType.value,
+  );
+  if (!voiceDuration.ok) {
+    return errorResponse(400, "invalid_voice_duration", voiceDuration.message);
+  }
+
   const requestBody = request.body;
   if (requestBody === null) {
     return errorResponse(400, "invalid_upload", "Attachment upload is missing a request body.");
@@ -158,6 +170,7 @@ export async function handleAttachmentUpload({
     filename: filename.value,
     contentType: contentType.value,
     byteSize: declaredLength,
+    voiceDurationMs: voiceDuration.value,
   });
   if (pending.status !== "created") {
     switch (pending.status) {
@@ -238,13 +251,27 @@ export async function handleAttachmentDownload({
     return attachmentNotFoundResponse();
   }
 
+  // A file never changes, but nothing says so to the client, so `If-Range` can't match.
+  const range = request.headers.has("if-range")
+    ? null
+    : resolveByteRange(request.headers.get("range"), resolved.byteSize);
+  if (range === "unsatisfiable") {
+    const refused = errorResponse(416, "range_not_satisfiable", "The file has no such part.");
+    refused.headers.set("content-range", `bytes */${resolved.byteSize}`);
+    return refused;
+  }
+
   const download = await getAttachmentDownload(env.FILES, {
     objectKey: resolved.objectKey,
     filename: resolved.filename,
     contentType: resolved.contentType,
+    range,
   });
   if (download === null) {
     return attachmentNotFoundResponse();
   }
-  return new Response(download.body, { status: 200, headers: download.headers });
+  return new Response(download.body, {
+    status: range === null ? 200 : 206,
+    headers: download.headers,
+  });
 }
