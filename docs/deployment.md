@@ -1181,12 +1181,12 @@ from a database copy made earlier, find every file that copy refers to. What thi
   The queue row stays; when its wait ends the sweep finds the object already gone, which counts as
   deleted, and drops the row.
 - The `backup_contract` and `r2_object_references` views are what a backup reads from a copy of the
-  database (`VACUUM INTO`). `backup_contract` has one row with `version` (3) and
+  database (`VACUUM INTO`). `backup_contract` has one row with `version` (4) and
   `r2_delete_grace_seconds`; `r2_object_references` has one row per referenced object key, with its
-  `kind` (`attachment`, `avatar`, `custom_emoji`, `link_preview`, or `pending_avatar`) and `required`. `required` is 1 when the
+  `kind` (`attachment`, `attachment_preview`, `avatar`, `custom_emoji`, `link_preview`, or `pending_avatar`) and `required`. `required` is 1 when the
   file exists, so a snapshot must hold it: an Attachment whose upload finished (answered `201`) and
-  a set Avatar, a Custom emoji, or the picture of a Link preview. It is 0 for an upload that may not have written anything yet: an
-  Attachment upload still streaming, and one of the other three in flight (all are
+  a set Avatar, a Custom emoji, the preview of a photo, or the picture of a Link preview. It is 0 for an upload that may not have written anything yet: an
+  Attachment upload still streaming, and one of the other four in flight (all are
   `pending_avatar`). ADR 0005 has the details.
 
 ### Realtime WebSocket delivery in production
@@ -3576,11 +3576,12 @@ it writes anything and points here.
   | 50 | `voice_messages` | Adds a column to `attachments` for the length of a Voice message. Files that exist have none. |
   | 51 | `polls` | Adds the empty tables for Polls and their votes. |
   | 52 | `slack_import` | Adds the empty tables for Slack imports and two indexes on `messages`. The triggers that refuse to delete Messages, Channels, and people now let an import that is being removed delete what it brought. |
+  | 53 | `attachment_previews` | Adds columns to `attachments` for the preview of a photo, and the kind `attachment_preview` in `r2_object_references`. `backup_contract` goes to version 4 (below). Files that exist have no preview. |
 
-- Migrations 46 (`custom_emoji`) and 47 (`link_previews`) need the backup scripts of the same version. Older ones
+- Migrations 46 (`custom_emoji`), 47 (`link_previews`), and 53 (`attachment_previews`) need the backup scripts of the same version. Older ones
   can't take an online backup of the migrated database. They warn "Upgrade the backup scripts" and stop chat for
   each backup instead, or fail with `CONFAB_BACKUP_ONLINE_FALLBACK=fail`. The new scripts read
-  `backup_contract` versions 1 to 3, so they can be updated first.
+  `backup_contract` versions 1 to 4, so they can be updated first.
 
 - Migration 23 (`backup_contract_and_r2_delete_grace`) prepares online backups. It adds two views
   that a backup reads from a copy of the database, `backup_contract` (the contract version, `1` until Migration 46,

@@ -530,6 +530,8 @@ describe("application migrations", () => {
         UNION ALL SELECT conversation_id, user_high_id FROM dm_conversations`);
       db.exec("ALTER TABLE messages ADD COLUMN channel_mention TEXT");
       db.exec("ALTER TABLE attachments ADD COLUMN voice_duration_ms INTEGER");
+      db.exec("ALTER TABLE attachments ADD COLUMN preview_width INTEGER");
+      db.exec("ALTER TABLE attachments ADD COLUMN preview_height INTEGER");
       db.exec("ALTER TABLE messages ADD COLUMN link_preview_version INTEGER NOT NULL DEFAULT 0");
       db.exec("CREATE TABLE polls (message_id, options, multiple, closed_at, version)");
       db.exec("CREATE TABLE link_previews (id, message_id, url, title, description, object_key, byte_size, width, height, removed)");

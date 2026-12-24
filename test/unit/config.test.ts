@@ -575,6 +575,15 @@ describe("RATE_LIMIT_POLICIES and resolveRateLimit", () => {
       resetOnSuccess: false,
     },
     {
+      policy: "attachmentPreviewUpload",
+      maxEnvVar: "ATTACHMENT_PREVIEW_UPLOAD_RATE_LIMIT_MAX",
+      windowEnvVar: "ATTACHMENT_PREVIEW_UPLOAD_RATE_LIMIT_WINDOW_SECONDS",
+      defaultMaxAttempts: 60,
+      defaultWindowSeconds: 900,
+      partition: "user",
+      resetOnSuccess: false,
+    },
+    {
       policy: "avatarUpload",
       maxEnvVar: "AVATAR_UPLOAD_RATE_LIMIT_MAX",
       windowEnvVar: "AVATAR_UPLOAD_RATE_LIMIT_WINDOW_SECONDS",

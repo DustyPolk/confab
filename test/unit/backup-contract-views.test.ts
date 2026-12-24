@@ -14,7 +14,7 @@ describe("backup_contract", () => {
   it("reports contract version 3 and the delete grace the Worker uses", () => {
     const db = openMigrated();
     expect(db.prepare("SELECT version, r2_delete_grace_seconds FROM backup_contract").all()).toEqual([
-      { version: 3, r2_delete_grace_seconds: R2_DELETE_GRACE_SECONDS },
+      { version: 4, r2_delete_grace_seconds: R2_DELETE_GRACE_SECONDS },
     ]);
   });
 
@@ -54,6 +54,7 @@ describe("r2_object_references", () => {
       "A column that holds an R2 object key is not in this list. Add it to the r2_object_references view in a new migration, to the seeding below, and to this list; a backup copies only the objects the view names.",
     ).toEqual([
       "attachments.object_key",
+      "attachments.preview_object_key",
       "custom_emoji.object_key",
       "link_previews.object_key",
       "pending_avatars.object_key",
@@ -66,6 +67,10 @@ describe("r2_object_references", () => {
     insertAttachment(db, "att_live", "obj_attached", "attached");
     insertAttachment(db, "att_wait", "obj_pending", "pending");
     insertAttachment(db, "att_streaming", "obj_streaming", "pending", { stored: false });
+    db.prepare(
+      `UPDATE attachments SET preview_object_key = 'obj_preview', preview_content_type = 'image/webp',
+                              preview_byte_size = 10, preview_width = 2, preview_height = 1 WHERE id = 'att_wait'`,
+    ).run();
     db.prepare(
       `UPDATE users SET avatar_id = 'avt_1', avatar_object_key = 'obj_avatar', avatar_content_type = 'image/png',
                         avatar_byte_size = 10, avatar_updated_at = ?, updated_at = ? WHERE id = 'usr_bob'`,
@@ -91,6 +96,7 @@ describe("r2_object_references", () => {
       // A pending Attachment whose bytes landed exists, and the grace keeps it after its row goes.
       { object_key: "obj_pending", kind: "attachment", required: 1 },
       { object_key: "obj_pending_avatar", kind: "pending_avatar", required: 0 },
+      { object_key: "obj_preview", kind: "attachment_preview", required: 1 },
       // An upload still streaming may have written nothing.
       { object_key: "obj_streaming", kind: "attachment", required: 0 },
     ]);

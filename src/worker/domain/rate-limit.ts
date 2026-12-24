@@ -114,6 +114,7 @@ const POLICY_BUCKET_PREFIX: Readonly<Record<RateLimitPolicyName, string>> = {
   adminWorkspace: "admin_workspace:",
   channelCreate: "channel_create:",
   attachmentUpload: "attachment_upload:",
+  attachmentPreviewUpload: "attachment_preview_upload:",
   avatarUpload: "avatar_upload:",
   customEmojiWrite: "custom_emoji_write:",
   messageSend: "message_send:",

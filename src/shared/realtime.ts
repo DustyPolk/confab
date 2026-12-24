@@ -842,7 +842,13 @@ function isAttachmentSummary(value: unknown): boolean {
     Number.isFinite(value.byteSize) &&
     value.byteSize > 0 &&
     (value.voiceDurationMs === undefined ||
-      (isNonNegativeInteger(value.voiceDurationMs) && value.voiceDurationMs > 0))
+      (isNonNegativeInteger(value.voiceDurationMs) && value.voiceDurationMs > 0)) &&
+    (value.preview === undefined ||
+      (isRecord(value.preview) &&
+        isNonNegativeInteger(value.preview.width) &&
+        value.preview.width > 0 &&
+        isNonNegativeInteger(value.preview.height) &&
+        value.preview.height > 0))
   );
 }
 

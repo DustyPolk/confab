@@ -21,6 +21,10 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   again. Extras that some phones add, such as HDR brightness and the short video of a motion photo, go too. Files
   that were sent before, those that bots send, and the subtitles in which some drones write their route, stay
   as they are.
+- Conversations with photos load much faster. The browser that sends a large photo also makes a small preview of it,
+  and Conversations show that one in a place that is kept free for it. A click still opens the photo itself. Photos that
+  were sent before, those that bots send, and moving pictures are shown as they are. The previews count toward the storage
+  quota. Online backups of the upgraded database need the backup scripts of this version.
 
 ## [0.8.2-beta.1] - 2026-12-24
 

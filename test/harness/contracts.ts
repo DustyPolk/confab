@@ -371,8 +371,10 @@ export function assertAttachmentSummary(response: ContractResponse, value: unkno
   const record = assertRecordWithExactKeys(
     response,
     value,
-    typeof value === "object" && value !== null && "voiceDurationMs" in value
-      ? [...ATTACHMENT_KEYS, "voiceDurationMs"] : ATTACHMENT_KEYS,
+    [
+      ...ATTACHMENT_KEYS,
+      ...["voiceDurationMs", "preview"].filter((key) => typeof value === "object" && value !== null && key in value),
+    ],
     "Attachment",
   );
   if (

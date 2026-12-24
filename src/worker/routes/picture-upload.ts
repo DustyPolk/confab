@@ -1,5 +1,5 @@
-/** What the uploads of Avatars and Custom emoji share: raw image bytes in the body, checked and stored. */
-import { isPictureSizeAllowed, PICTURE_MAX_SIDE } from "../../shared/picture-bytes";
+/** What the uploads of Avatars, Custom emoji, and previews of photos share: raw image bytes in the body, checked and stored. */
+import { isPictureSizeAllowed, PICTURE_MAX_SIDE, pictureSize, type PictureSize } from "../../shared/picture-bytes";
 import type { FilesBucket } from "../storage/attachments";
 import { putAvatarBytes } from "../storage/attachments";
 import { errorResponse, parseContentLengthHeader, readBoundedBytes } from "../http";
@@ -92,7 +92,7 @@ export async function storeReservedPicture<ContentType extends string>(
   }: { request: Request; files: FilesBucket; workspace: DurableObjectStub<Workspace> },
   kind: PictureKind<ContentType>,
   reserved: ReservedPicture,
-  commit: (stored: { contentType: ContentType; byteSize: number }) => Promise<Response>,
+  commit: (stored: { contentType: ContentType; byteSize: number } & PictureSize) => Promise<Response>,
 ): Promise<Response> {
   let objectWritten = false;
   const refuse = async (response: Response): Promise<Response> => {
@@ -115,7 +115,8 @@ export async function storeReservedPicture<ContentType extends string>(
     if (contentType === null) {
       return await refuse(errorResponse(422, `invalid_${kind.code}_image`, kind.wrongKind));
     }
-    if (!isPictureSizeAllowed(read.bytes)) {
+    const size = pictureSize(read.bytes);
+    if (size === null || !isPictureSizeAllowed(read.bytes)) {
       return await refuse(errorResponse(422, `invalid_${kind.code}_image`, TOO_MANY_PIXELS));
     }
 
@@ -131,7 +132,7 @@ export async function storeReservedPicture<ContentType extends string>(
         ),
       );
     }
-    return await commit({ contentType, byteSize: read.bytes.byteLength });
+    return await commit({ contentType, byteSize: read.bytes.byteLength, ...size });
   } catch (error) {
     await discard(workspace, reserved, objectWritten);
     throw error;

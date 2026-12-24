@@ -3,6 +3,7 @@ import type {
   ArchiveChannelResponse,
   AdminMemberListResponse,
   ApiErrorBody,
+  AttachmentPreviewResponse,
   AuthSessionResponse,
   BackupStatusResponse,
   ChannelDirectoryResponse,
@@ -86,6 +87,7 @@ import type { ScheduleMessageValues } from "../shared/scheduled-messages";
 import {
   ATTACHMENT_FILENAME_HEADER,
   ATTACHMENT_UPLOAD_PATH,
+  attachmentPreviewPath,
   VOICE_DURATION_HEADER,
   encodeAttachmentFilenameHeader,
 } from "../shared/attachments";
@@ -1324,3 +1326,16 @@ export function createBrowserWebTransport(realtime: WebRealtimePort): WebTranspo
     closePoll,
   };
 }
+
+/** PUT /api/attachments/:attachmentId/preview: for whoever uploaded the photo, before it is sent. */
+export const uploadPhotoPreview = (
+  attachmentId: string,
+  preview: Blob,
+  signal: AbortSignal,
+): Promise<AttachmentPreviewResponse> =>
+  requestJson(attachmentPreviewPath(attachmentId), {
+    method: "PUT",
+    headers: { "content-type": preview.type },
+    body: preview,
+    signal,
+  });

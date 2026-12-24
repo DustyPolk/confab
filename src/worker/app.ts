@@ -9,7 +9,12 @@ import {
   type AuthContext,
 } from "./http";
 import { createRouter, defineRoutes } from "./router";
-import { handleAttachmentDownload, handleAttachmentUpload } from "./routes/attachments";
+import {
+  handleAttachmentDownload,
+  handleAttachmentPreviewDownload,
+  handleAttachmentPreviewUpload,
+  handleAttachmentUpload,
+} from "./routes/attachments";
 import {
   handleAuthLogin,
   handleAuthLogout,
@@ -409,6 +414,8 @@ export const API_ROUTES = defineRoutes<Env, ExecutionContext, AuthContext>((r) =
   // Attachments
   r.member("POST", "/api/attachments", handleAttachmentUpload),
   r.member("GET", "/api/attachments/:attachmentId", handleAttachmentDownload),
+  r.member("PUT", "/api/attachments/:attachmentId/preview", handleAttachmentPreviewUpload),
+  r.member("GET", "/api/attachments/:attachmentId/preview", handleAttachmentPreviewDownload),
 ]);
 
 const apiRouter = createRouter({

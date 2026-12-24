@@ -251,6 +251,9 @@ export const WRITE_ROUTES: Readonly<Record<string, WriteRoute>> = {
       headers: { "content-type": "text/plain", "x-confab-filename": "a.txt" },
     },
   },
+  "PUT /api/attachments/:attachmentId/preview": {
+    file: { bytes: new Uint8Array([1]), headers: { "content-type": "image/webp" } },
+  },
 
   // Search
   "GET /api/search": { query: "?q=hello" },

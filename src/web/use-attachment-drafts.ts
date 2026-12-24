@@ -6,7 +6,8 @@
  * before any request is sent; arbitrary file types are accepted. Each accepted
  * file uploads independently via `POST /api/attachments` with progress and can
  * be retried or removed before the Message is sent. A photo or video is sent without
- * what the camera wrote about it, such as where it was taken. Removing a pending file
+ * what the camera wrote about it, such as where it was taken, and a large photo gets a
+ * small preview. Removing a pending file
  * aborts an in-flight upload; unclaimed server-side uploads expire after 24
  * hours. A Message can only be sent when no upload is in flight and no upload
  * has failed; `clear()` drops the draft and its returned Attachment IDs once a
@@ -17,8 +18,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { Attachment } from "../shared/api";
 import { validateAttachmentCandidate } from "../shared/attachments";
-import { ApiRequestError, uploadAttachment } from "./api";
+import { ApiRequestError, uploadAttachment, uploadPhotoPreview } from "./api";
 import { withoutCameraDetails } from "./camera-details";
+import { makePhotoPreview } from "./photo-preview";
 
 export interface DraftAttachment {
   localId: string;
@@ -66,6 +68,35 @@ function uploadErrorMessage(error: unknown): string {
     return error.message;
   }
   return "Upload failed. Please try again.";
+}
+
+/** A preview only saves time, so sending waits no longer for one than this. */
+const PREVIEW_PATIENCE_MS = 10_000;
+
+/** Adds the preview to an uploaded photo. When that fails, the photo is sent without one. */
+async function withPreview(
+  attachment: Attachment,
+  making: Promise<Blob | null>,
+  removed: AbortSignal,
+): Promise<Attachment> {
+  const stop = new AbortController();
+  const onRemoved = (): void => stop.abort();
+  removed.addEventListener("abort", onRemoved, { once: true });
+  const timer = setTimeout(onRemoved, PREVIEW_PATIENCE_MS);
+  try {
+    const late = new Promise<null>((resolve) => {
+      stop.signal.addEventListener("abort", () => resolve(null), { once: true });
+    });
+    const preview = await Promise.race([making, late]);
+    return preview === null || stop.signal.aborted
+      ? attachment
+      : (await uploadPhotoPreview(attachment.id, preview, stop.signal)).attachment;
+  } catch {
+    return attachment;
+  } finally {
+    clearTimeout(timer);
+    removed.removeEventListener("abort", onRemoved);
+  }
 }
 
 export function useAttachmentDrafts(
@@ -121,8 +152,9 @@ export function useAttachmentDrafts(
         ),
       );
       withoutCameraDetails(selected.file)
-        .then((file) =>
-          uploadAttachment({
+        .then(async (file) => {
+          const making = makePhotoPreview(file);
+          const { attachment } = await uploadAttachment({
             ...selected,
             file,
             signal: controller.signal,
@@ -138,9 +170,10 @@ export function useAttachmentDrafts(
                 ),
               );
             },
-          }),
-        )
-        .then((result) => {
+          });
+          return withPreview(attachment, making, controller.signal);
+        })
+        .then((attachment) => {
           if (controller.signal.aborted) {
             return;
           }
@@ -151,7 +184,7 @@ export function useAttachmentDrafts(
                     ...entry,
                     state: "uploaded",
                     progress: 100,
-                    attachment: result.attachment,
+                    attachment,
                     error: null,
                   }
                 : entry,

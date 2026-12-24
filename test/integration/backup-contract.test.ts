@@ -119,6 +119,17 @@ describe("the backup contract against the bucket", () => {
           const doomedMessage = await sendMessage(admin.client, room, { body: "to delete", attachmentIds: [doomed.attachment.id] });
           await deleteMessage(admin.client, doomedMessage.message.id);
 
+          // A photo with its preview, and one that was deleted with it.
+          for (const doomedPhoto of [false, true]) {
+            const { attachment } = await uploadPendingAttachment(admin.client, { filename: "photo.png", contentType: "image/png", bytes: minimalPngBytes() });
+            const added = await admin.client.put(`/api/attachments/${attachment.id}/preview`, { body: minimalPngBytes() });
+            expect(added.status).toBe(201);
+            const { message } = await sendMessage(admin.client, room, { body: "a photo", attachmentIds: [attachment.id] });
+            if (doomedPhoto) {
+              await deleteMessage(admin.client, message.id);
+            }
+          }
+
           // An Avatar, replaced once (the first object waits out the grace), and an Avatar upload that is still in flight.
           await uploadAvatar(admin.client, { bytes: minimalPngBytes(), contentType: "image/png" });
           await uploadAvatar(admin.client, { bytes: minimalPngBytes(), contentType: "image/png" });
@@ -137,16 +148,18 @@ describe("the backup contract against the bucket", () => {
               { timeoutMs: 10_000, intervalMs: 50, description: "the in-flight Avatar reservation in the database" },
             );
 
-            expect(state.contract).toEqual({ version: 3, r2_delete_grace_seconds: R2_DELETE_GRACE_SECONDS });
+            expect(state.contract).toEqual({ version: 4, r2_delete_grace_seconds: R2_DELETE_GRACE_SECONDS });
             // A pending Attachment whose upload answered 201 is stored, so its object is required too.
             expect(state.references.map(({ kind, required }) => `${kind}:${required}`).sort()).toEqual([
               "attachment:1",
               "attachment:1",
+              "attachment:1",
+              "attachment_preview:1",
               "avatar:1",
               "custom_emoji:1",
               "pending_avatar:0",
             ]);
-            expect(state.queued).toHaveLength(3);
+            expect(state.queued).toHaveLength(5);
 
             const bucket = await listBucket(dataDir);
             const referenced = new Set(state.references.map((reference) => reference.object_key));
@@ -165,7 +178,7 @@ describe("the backup contract against the bucket", () => {
             for (const key of queued) {
               expect(bucket.has(key), `queued ${key} was deleted inside the grace`).toBe(true);
             }
-            expect(bucket.size).toBe(7);
+            expect(bucket.size).toBe(11);
           } finally {
             inFlight.destroy();
           }
