@@ -51,6 +51,7 @@ import type {
   PasswordResetInspectResponse,
   PasswordResetRequestResponse,
   PinMessageResponse,
+  PollChangeResponse,
   ReactionMutationResponse,
   QuietHours,
   RemoveChannelMemberResponse,
@@ -88,6 +89,7 @@ import {
   VOICE_DURATION_HEADER,
   encodeAttachmentFilenameHeader,
 } from "../shared/attachments";
+import type { NewPoll } from "../shared/polls";
 import type {
   ChannelCreateFormValues,
   CreateInviteFormValues,
@@ -352,6 +354,19 @@ export function actionErrorMessage(error: unknown, fallback: string): string {
 }
 
 /** DELETE /api/messages/:messageId/link-preview: for the author. */
+/** All of the Member's choices, by their place in the Poll. None takes the vote back. */
+export const voteInPoll = (
+  messageId: string,
+  options: readonly number[],
+): Promise<PollChangeResponse> =>
+  requestJson(`/api/messages/${encodeURIComponent(messageId)}/poll/vote`, {
+    method: "PUT",
+    body: JSON.stringify({ options }),
+  });
+
+export const closePoll = (messageId: string): Promise<PollChangeResponse> =>
+  requestJson(`/api/messages/${encodeURIComponent(messageId)}/poll/close`, { method: "POST" });
+
 export const removeLinkPreview = (messageId: string): Promise<void> =>
   requestJson<void>(`/api/messages/${encodeURIComponent(messageId)}/link-preview`, {
     method: "DELETE",
@@ -917,7 +932,7 @@ export function markConversationUnread(
  */
 export function sendMessage(
   conversationId: string,
-  input: { body: string; clientMessageId: string; attachmentIds?: string[] },
+  input: { body: string; clientMessageId: string; attachmentIds?: string[]; poll?: NewPoll },
 ): Promise<SendMessageResponse> {
   return requestJson<SendMessageResponse>(
     `/api/conversations/${encodeURIComponent(conversationId)}/messages`,
@@ -927,6 +942,7 @@ export function sendMessage(
         body: input.body,
         clientMessageId: input.clientMessageId,
         ...(input.attachmentIds !== undefined ? { attachmentIds: input.attachmentIds } : {}),
+        poll: input.poll,
       }),
     },
   );
@@ -1304,5 +1320,7 @@ export function createBrowserWebTransport(realtime: WebRealtimePort): WebTranspo
     deleteMessage,
     addReaction,
     removeReaction,
+    voteInPoll,
+    closePoll,
   };
 }

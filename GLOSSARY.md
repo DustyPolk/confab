@@ -182,6 +182,10 @@ _Avoid_: File, upload
 An **Attachment** that a Member recorded in Confab, at most five minutes long.
 _Avoid_: Voice note, audio message, recording
 
+**Poll**:
+A root **Message** that is a question with 2 to 10 choices, in which every **Member** of the Conversation can vote until its author closes it.
+_Avoid_: Survey, questionnaire
+
 **Pin**:
 A live Message highlighted at the Conversation level for quick reference by Conversation members.
 _Avoid_: Bookmark, starred message

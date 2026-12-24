@@ -79,26 +79,25 @@ export type AddReactionResult =
   | { status: "unknown_emoji" };
 export type RemoveReactionResult = ReactionMutationResult;
 
+export type MessageForChangeRefusal =
+  | "forbidden"
+  | "not_found"
+  | "member_required"
+  | "archived"
+  | "message_not_found"
+  | "message_deleted";
+
 type TargetResolution =
   | { ok: true; row: MessageAccessRow }
-  | {
-      ok: false;
-      status:
-        | "forbidden"
-        | "not_found"
-        | "member_required"
-        | "archived"
-        | "message_not_found"
-        | "message_deleted";
-    };
+  | { ok: false; status: MessageForChangeRefusal };
 
 /**
- * Resolves a Reaction target in the established authorization order: unknown
+ * Resolves the Message to react to, or whose Poll to vote in, in the established authorization order: unknown
  * Message, then Conversation access, then Tombstone state. Access is checked
  * against the Message's own Conversation, so a Message ID from another
  * Conversation cannot be mutated across the access boundary.
  */
-function resolveReactionTarget(
+export function resolveMessageForChange(
   sql: DomainSqlStorage,
   messageId: string,
   actingUserId: string,
@@ -220,7 +219,7 @@ export function addReaction(
     return { status: "rate_limited", retryAfterSeconds: rate.retryAfterSeconds };
   }
 
-  const target = resolveReactionTarget(sql, input.messageId, input.actingUserId);
+  const target = resolveMessageForChange(sql, input.messageId, input.actingUserId);
   if (!target.ok) {
     return { status: target.status };
   }
@@ -288,7 +287,7 @@ export function removeReaction(
     return { status: "rate_limited", retryAfterSeconds: rate.retryAfterSeconds };
   }
 
-  const target = resolveReactionTarget(sql, input.messageId, input.actingUserId);
+  const target = resolveMessageForChange(sql, input.messageId, input.actingUserId);
   if (!target.ok) {
     return { status: target.status };
   }

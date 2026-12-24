@@ -623,6 +623,8 @@ export function ConversationTimeline({
                           onDeleteMessage={engine.deleteMessage}
                           onAddReaction={engine.addReaction}
                           onRemoveReaction={engine.removeReaction}
+                          onVoteInPoll={engine.voteInPoll}
+                          onClosePoll={engine.closePoll}
                           isPinned={
                             entry.kind === "sent" &&
                             pinnedMessageIds !== undefined &&

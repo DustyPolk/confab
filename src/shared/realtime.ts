@@ -16,6 +16,7 @@ import {
   type CustomEmoji,
   type CustomStatus,
   type LinkPreview,
+  type Poll,
   type MemberDirectoryEntry,
   type Message,
   type MessageMention,
@@ -301,7 +302,7 @@ export type MessageCreatedEvent = RealtimeEventEnvelope<"message.created", Messa
 export type MessageUpdatedEvent = RealtimeEventEnvelope<"message.updated", MessageUpdatedPayload>;
 export type MessageDeletedEvent = RealtimeEventEnvelope<"message.deleted", MessageDeletedPayload>;
 /** A Message is sent again because something about it changed, not its text. */
-export type MessageRefreshedType = "reaction.updated" | "link-preview.updated";
+export type MessageRefreshedType = "reaction.updated" | "link-preview.updated" | "poll.updated";
 export type MessageRefreshedEvent = {
   [Type in MessageRefreshedType]: RealtimeEventEnvelope<Type, MessageRefreshedPayload>;
 }[MessageRefreshedType];
@@ -497,8 +498,8 @@ export function buildMessageDeletedEvent(
 }
 
 /**
- * Builds the `reaction.updated` or `link-preview.updated` envelope for one
- * canonical Message whose Reaction summary or Link preview changed. `message` must already be computed for the
+ * Builds the `reaction.updated`, `link-preview.updated`, or `poll.updated` envelope for one
+ * canonical Message whose Reaction summary, Link preview, or Poll changed. `message` must already be computed for the
  * receiving Member so `reactedByMe` is correct for that socket.
  */
 export function buildMessageRefreshedEvent(
@@ -963,6 +964,23 @@ function isLinkPreview(value: unknown): value is LinkPreview {
   );
 }
 
+function isPoll(value: unknown): value is Poll {
+  return (
+    isRecord(value) &&
+    typeof value.multiple === "boolean" &&
+    (value.closedAt === null || typeof value.closedAt === "string") &&
+    isNonNegativeInteger(value.version) &&
+    Array.isArray(value.options) &&
+    value.options.every(
+      (option) =>
+        isRecord(option) &&
+        typeof option.text === "string" &&
+        Array.isArray(option.voters) &&
+        option.voters.every(isUserDirectoryIdentity),
+    )
+  );
+}
+
 function isMessage(value: unknown): value is Message {
   if (!isRecord(value)) {
     return false;
@@ -991,6 +1009,9 @@ function isMessage(value: unknown): value is Message {
     !isNonNegativeInteger(value.linkPreviewVersion) ||
     !(value.linkPreview === null || (value.deletedAt === null && isLinkPreview(value.linkPreview)))
   ) {
+    return false;
+  }
+  if (value.poll !== undefined && (value.deletedAt !== null || !isPoll(value.poll))) {
     return false;
   }
   if (!isMentionList(value.mentions)) {
@@ -1195,7 +1216,11 @@ export function parseRealtimeEvent(raw: unknown): RealtimeEvent | null {
     return { type: "message.deleted", payload: payload as unknown as MessageDeletedPayload };
   }
 
-  if (raw.type === "reaction.updated" || raw.type === "link-preview.updated") {
+  if (
+    raw.type === "reaction.updated" ||
+    raw.type === "link-preview.updated" ||
+    raw.type === "poll.updated"
+  ) {
     if (
       typeof payload.conversationId !== "string" ||
       typeof payload.messageId !== "string" ||
@@ -1205,8 +1230,8 @@ export function parseRealtimeEvent(raw: unknown): RealtimeEvent | null {
     ) {
       return null;
     }
-    // The routing fields must agree with the canonical Message, and neither
-    // event ever carries a Tombstone.
+    // The routing fields must agree with the canonical Message, and none of
+    // these events ever carries a Tombstone.
     if (
       payload.message.id !== payload.messageId ||
       payload.message.conversationId !== payload.conversationId ||

@@ -15,6 +15,7 @@ import {
   MAX_ATTACHMENTS_PER_MESSAGE,
 } from "./attachments";
 import { MAX_DM_RECIPIENTS } from "./dm";
+import { pollQuestionProblem, validateNewPoll, type NewPoll } from "./polls";
 import { isReservedMentionHandle } from "./mentions";
 import { parseSecondStepCode, type SecondStepCode } from "./two-factor";
 
@@ -1144,6 +1145,8 @@ export interface SendMessageFormValues {
   clientMessageId: string;
   /** Ordered pending Attachment IDs to claim atomically with this Message. */
   attachmentIds: string[];
+  /** Only for a root Message in a Conversation that exists. */
+  poll?: NewPoll;
 }
 
 export type SendMessageField =
@@ -1168,6 +1171,7 @@ export type SendMessageValidationResult =
 function validateMessageSend(
   raw: Record<string, unknown> | SendMessageFormValues,
   rootMessageIdError: string,
+  takesPoll = false,
 ): SendMessageValidationResult {
   const record = raw as Record<string, unknown>;
   const fields: SendMessageFieldErrors = {};
@@ -1190,6 +1194,23 @@ function validateMessageSend(
   if (!clientMessageId.ok) {
     fields.clientMessageId = clientMessageId.message;
   }
+  let poll: NewPoll | undefined;
+  if (record.poll !== undefined) {
+    const result = validateNewPoll(record.poll);
+    if (!takesPoll) {
+      fields.poll = "A Poll can only be sent to a Channel or a direct message that exists.";
+    } else if (attachmentCount > 0) {
+      fields.poll = "A Poll can’t have files.";
+    } else if (!result.ok) {
+      fields.poll = result.message;
+    } else {
+      poll = result.poll;
+    }
+    const problem = body.ok ? pollQuestionProblem(body.value) : null;
+    if (problem !== null) {
+      fields.body = problem;
+    }
+  }
 
   if (!body.ok || !clientMessageId.ok || !attachmentIds.ok || Object.keys(fields).length > 0) {
     return { ok: false, fields };
@@ -1200,14 +1221,20 @@ function validateMessageSend(
       body: body.value,
       clientMessageId: clientMessageId.value,
       attachmentIds: attachmentIds.value,
+      ...(poll === undefined ? {} : { poll }),
     },
   };
 }
 
 export function validateSendMessageInput(
   raw: Record<string, unknown> | SendMessageFormValues,
+  { takesPoll = false } = {},
 ): SendMessageValidationResult {
-  return validateMessageSend(raw, "Thread replies are sent through the Thread replies endpoint.");
+  return validateMessageSend(
+    raw,
+    "Thread replies are sent through the Thread replies endpoint.",
+    takesPoll,
+  );
 }
 
 export type SendReplyField = SendMessageField;

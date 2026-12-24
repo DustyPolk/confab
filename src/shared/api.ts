@@ -301,6 +301,17 @@ export interface ReactionSummary {
   reactedByMe: boolean;
 }
 
+/** Choices that Members vote for. Everyone who can read the Message sees who voted. */
+export interface Poll {
+  /** `voters` is in the order in which they voted. */
+  options: { text: string; voters: MessageAuthor[] }[];
+  /** Whether a Member may choose more than one. */
+  multiple: boolean;
+  closedAt: string | null;
+  /** Counts the changes, to order snapshots and events. */
+  version: number;
+}
+
 /**
  * Derived Thread metadata carried by a root Message. `replyCount` counts the
  * Thread's non-Tombstone Replies; `lastReplyAt` and `lastReplyAuthor` identify
@@ -444,6 +455,8 @@ export interface Message {
   linkPreview: LinkPreview | null;
   /** Counts the changes of `linkPreview`, to order snapshots and events. */
   linkPreviewVersion: number;
+  /** Only on a live root Message with a Poll. Its text is the question. */
+  poll?: Poll;
   /**
    * True when this is a root Message and the requesting Member participates in
    * its Thread (root author, Reply author, or mentioned Member); always false
@@ -647,6 +660,11 @@ export interface UnpinMessageResponse {
   removed: boolean;
   messageId: string;
   pinCount: number;
+}
+
+/** Response of PUT /api/messages/:messageId/poll/vote and POST /api/messages/:messageId/poll/close. */
+export interface PollChangeResponse {
+  message: Message;
 }
 
 /**

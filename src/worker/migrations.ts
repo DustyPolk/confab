@@ -2550,6 +2550,27 @@ export const MIGRATIONS: readonly Migration[] = [
         CHECK (voice_duration_ms IS NULL OR voice_duration_ms BETWEEN 1 AND 300000)`,
     ],
   },
+  {
+    version: 51,
+    name: "polls",
+    statements: [
+      // The choices never change, so they are one JSON list, and a vote names the place of its choice in it.
+      `CREATE TABLE polls (
+        message_id TEXT PRIMARY KEY REFERENCES messages(id),
+        options TEXT NOT NULL,
+        multiple INTEGER NOT NULL CHECK (multiple IN (0, 1)),
+        closed_at TEXT,
+        version INTEGER NOT NULL DEFAULT 0
+      ) WITHOUT ROWID`,
+      `CREATE TABLE poll_votes (
+        message_id TEXT NOT NULL REFERENCES polls(message_id),
+        user_id TEXT NOT NULL REFERENCES users(id),
+        option_index INTEGER NOT NULL,
+        voted_at TEXT NOT NULL,
+        PRIMARY KEY (message_id, user_id, option_index)
+      ) WITHOUT ROWID`,
+    ],
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

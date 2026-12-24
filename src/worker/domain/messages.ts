@@ -35,6 +35,7 @@ import { deriveAvatar } from "../../shared/avatar";
 import type {
   Attachment,
   LinkPreview,
+  Poll,
   Message,
   MessageAuthor,
   ChannelMention,
@@ -49,6 +50,7 @@ import {
   isCompatibleMessageReplay,
   type MessageWindowCursor,
 } from "../../shared/messages";
+import type { NewPoll } from "../../shared/polls";
 import { buildReactionsByMessage } from "../../shared/reactions";
 import { isBot } from "../../shared/bots";
 import { isWebhookAuthor } from "../../shared/webhooks";
@@ -62,6 +64,7 @@ import {
 } from "./attachments";
 import { isActiveAdmin, isActiveMember } from "./auth";
 import { readLinkPreviewsByMessage } from "./link-previews";
+import { insertPoll, readPollsByMessage } from "./polls";
 import {
   checkConversationAccess,
   checkConversationChangeAccess,
@@ -360,6 +363,7 @@ function buildMessageDto(
   reactions: ReactionSummary[],
   mentions: MessageMention[],
   linkPreview: LinkPreview | null,
+  poll: Poll | undefined,
   threadSummary: ThreadSummary | null,
   viewerThreadState: ThreadViewerState,
 ): Message {
@@ -379,6 +383,7 @@ function buildMessageDto(
     reactionsVersion: Number(row.reactions_version),
     linkPreview,
     linkPreviewVersion: Number(row.link_preview_version),
+    ...(poll === undefined ? {} : { poll }),
     threadParticipant:
       row.root_message_id === null ? viewerThreadState.threadParticipant : false,
     unreadReplyCount:
@@ -421,6 +426,7 @@ export function toMessages(
   const reactionsByMessage = readReactionsByMessage(sql, liveIds, viewerUserId);
   const mentionsByMessage = readMentionsByMessage(sql, liveIds);
   const previewsByMessage = readLinkPreviewsByMessage(sql, liveIds);
+  const pollsByMessage = readPollsByMessage(sql, liveIds);
   const threadSummaries = new Map<string, ThreadSummary>();
   const viewerStates = new Map<string, ThreadViewerState>();
   const rootsByConversation = new Map<string, string[]>();
@@ -455,6 +461,7 @@ export function toMessages(
       row.deleted_at === null ? (reactionsByMessage.get(row.id) ?? []) : [],
       row.deleted_at === null ? (mentionsByMessage.get(row.id) ?? []) : [],
       previewsByMessage.get(row.id) ?? null,
+      pollsByMessage.get(row.id),
       row.root_message_id === null ? (threadSummaries.get(row.id) ?? EMPTY_THREAD_SUMMARY) : null,
       viewerStates.get(row.id) ?? NO_THREAD_VIEWER_STATE,
     ),
@@ -792,6 +799,7 @@ export interface SendMessageInput {
   /** Ordered pending Attachment IDs to claim atomically with this Message. */
   attachmentIds: string[];
   clientMessageId: string;
+  poll?: NewPoll;
 }
 
 /** Who has Confab open right now, read only when a Message mentions `@here`. */
@@ -859,6 +867,7 @@ export interface InsertMessageInConversationInput {
   /** Ordered pending Attachment IDs to claim atomically with this Message. */
   attachmentIds: string[];
   clientMessageId: string;
+  poll?: NewPoll;
   /** Given only for a root Message to an existing Conversation, which may mention a whole Channel. */
   onlineUserIds?: ReadOnlineUserIds;
   /** The author is a webhook, which mentions nobody and takes part in no Thread. */
@@ -898,12 +907,20 @@ export function insertMessageInConversation(
           body: existing.body,
           rootMessageId: existing.rootMessageId,
           attachmentIds: existing.attachments.map((attachment) => attachment.id),
+          poll:
+            existing.poll === undefined
+              ? null
+              : {
+                  options: existing.poll.options.map(({ text }) => text),
+                  multiple: existing.poll.multiple,
+                },
         },
         {
           conversationId: input.conversationId,
           body: input.body,
           rootMessageId: input.rootMessageId,
           attachmentIds: input.attachmentIds,
+          poll: input.poll,
         },
       )
     ) {
@@ -953,6 +970,9 @@ export function insertMessageInConversation(
     attachmentIds: input.attachmentIds,
     nowMs,
   });
+  if (input.poll !== undefined) {
+    insertPoll(sql, input.messageId, input.poll);
+  }
   indexMessageForSearch(sql, {
     messageId: input.messageId,
     conversationId: input.conversationId,
@@ -1057,6 +1077,7 @@ export function sendMessage(
       body: input.body,
       attachmentIds: input.attachmentIds,
       clientMessageId: input.clientMessageId,
+      poll: input.poll,
       onlineUserIds,
     },
     nowMs,
@@ -1166,6 +1187,7 @@ export type EditMessageResult =
       };
     }
   | { status: "body_required" }
+  | { status: "is_poll" }
   | { status: "forbidden" }
   | { status: "not_found" }
   | { status: "member_required" }
@@ -1228,6 +1250,9 @@ export function editMessage(
     return { status: "message_deleted" };
   }
 
+  if (readPollsByMessage(sql, [input.messageId]).size > 0) {
+    return { status: "is_poll" };
+  }
   const normalizedBody = input.body.trim().length === 0 ? "" : input.body;
   if (normalizedBody === "" && !messageHasAttachments(sql, input.messageId)) {
     return { status: "body_required" };

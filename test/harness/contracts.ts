@@ -414,7 +414,12 @@ export function assertReactionSummaryList(
 }
 
 export function assertMessageSummary(response: ContractResponse, value: unknown): Message {
-  const record = assertRecordWithExactKeys(response, value, MESSAGE_KEYS, "Message");
+  const record = assertRecordWithExactKeys(
+    response,
+    value,
+    typeof value === "object" && value !== null && "poll" in value ? [...MESSAGE_KEYS, "poll"] : MESSAGE_KEYS,
+    "Message",
+  );
   if (
     !isNonEmptyString(record.id) ||
     !isNonEmptyString(record.conversationId) ||

@@ -55,6 +55,7 @@ V exec <run> -- pnpm exec playwright test test/browser/<area>.spec.ts
 | `scheduled` | Scheduled messages asked for ten times, changed as they come due, killed with `SIGKILL`, and with their author or recipient gone | Lost, doubled, or leaked Messages; S2, S4, S5 |
 | `favorites` | Holds back an answer, and a Conversation list, while the Favorite changes, then takes a Channel away from someone who has it as a Favorite, by access and by archiving, and gives it back | A star that lies, or a Favorite that others see |
 | `voice` | Records with a made-up microphone, plays it on a phone, takes the Channel away during a recording and after one, answers the permission late, unplugs the microphone, and lets an upload fail | A microphone that stays on, a recording that is cut or changed, sound for someone without access |
+| `polls` | Holds back the answer to a vote while another tab changes it, closes a Poll while people vote, and takes the Channel away | Votes that are lost, doubled, late, or seen by others |
 
 The first six are about the whole app. Each of the others attacks one feature, and was kept from the run that verified it.
 
