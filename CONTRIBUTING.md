@@ -93,6 +93,10 @@ to contribute.
 - Keep the rules in [docs/security-model.md](docs/security-model.md) and the limits in
   [docs/performance.md](docs/performance.md). An exception needs the maintainer's approval first.
 - Make sure `pnpm check` passes, and run the other suites that cover the code you touched.
+- When you add or change a feature, add a test that tries to break it to the verify skill, in
+  `.claude/skills/verify/probes/`. A check fails without one. It takes a new entry under "Added" or "Changed" in the
+  CHANGELOG, or a new API route, as a feature. If no test makes sense, write `Verify skill: <why not>` on a line of
+  its own in the description.
 
 ## Commit style
 
@@ -111,12 +115,15 @@ docs: correct smoke check counts and add v0.2 test inventory
 For maintainers. Pushing a version tag publishes an image that cannot be taken back once someone has
 pulled it, so the tag is the last step.
 
-1. On a branch, run `node scripts/release.mjs set <version>`. It writes the version everywhere it
+1. Run the whole verify skill once on `main`, with every probe
+   ([SKILL.md](.claude/skills/verify/SKILL.md)). Fix the tests that are outdated, and delete those that are slow or
+   that another test covers.
+2. On a branch, run `node scripts/release.mjs set <version>`. It writes the version everywhere it
    appears and turns the CHANGELOG's Unreleased section into that release.
-2. In `CHANGELOG.md`, make sure the release has one `### Upgrade notes` section that says what an
+3. In `CHANGELOG.md`, make sure the release has one `### Upgrade notes` section that says what an
    operator must do, or that nothing is needed. When the minor version changes, update the supported
    versions in `SECURITY.md`. Merge the pull request once its checks pass.
-3. Tag the merge commit on `main` and push the tag: `git tag -a v<version> -m "Confab <version>"`,
+4. Tag the merge commit on `main` and push the tag: `git tag -a v<version> -m "Confab <version>"`,
    then `git push origin v<version>`.
 
 `.github/workflows/release.yml` then checks the tag against the tree and the commit's CI result,

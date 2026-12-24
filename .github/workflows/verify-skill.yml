@@ -1,0 +1,35 @@
+name: Verify skill
+
+# A pull request that adds or changes a feature also adds a test for it to the
+# verify skill, or says in its description why not. Separate from CI because it
+# takes seconds and also has to run when only the description changes.
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, edited]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-skill-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  covered:
+    name: New features have a test in the verify skill
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # The pull request merged into its base: the first parent is the base.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26.12.1
+
+      - name: New features have a test
+        run: node scripts/check-verify-skill.mjs HEAD^1
+        env:
+          PR_DESCRIPTION: ${{ github.event.pull_request.body }}
