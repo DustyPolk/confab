@@ -96,6 +96,34 @@ describe("Drafts", () => {
     expect(drafts.get(thread("a"))).toBe("something new");
   });
 
+  it("forgets an unanswered try to schedule a Draft once that Draft is gone, also when another tab emptied it", () => {
+    const tryOf = (clientMessageId: string) =>
+      ({ conversationId: "a", rootMessageId: null, body: "again", sendAt: "2030-01-01T09:00:00.000Z", clientMessageId });
+    const endings: (() => void)[] = [
+      () => drafts.set(main("a"), " "),
+      () => drafts.clearSent(main("a"), "again"),
+      () => drafts.take({ ...main("a"), body: "" }),
+      () => drafts.drop("a"),
+    ];
+    for (const end of endings) {
+      drafts.set(main("a"), "again");
+      drafts.save();
+      drafts.startTry(main("a"), tryOf("first"));
+      expect(drafts.unansweredTry(main("a"))?.clientMessageId).toBe("first");
+      expect(drafts.unansweredTry(thread("a"))).toBeUndefined();
+      end();
+      expect(drafts.unansweredTry(main("a"))).toBeUndefined();
+    }
+
+    const [first, second] = [tryOf("first"), tryOf("second")];
+    drafts.startTry(main("a"), first);
+    drafts.startTry(main("a"), second);
+    drafts.endTry(main("a"), first);
+    expect(drafts.unansweredTry(main("a"))).toBe(second);
+    drafts.endTry(main("a"), second);
+    expect(drafts.unansweredTry(main("a"))).toBeUndefined();
+  });
+
   it("lets go of a Conversation that the Member lost, without saving what waited", () => {
     drafts.set(main("a"), "one");
     drafts.set(thread("a"), "two");

@@ -4,7 +4,7 @@
  */
 import { randomUUID } from "node:crypto";
 
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import type { ScheduledMessage } from "../../src/shared/api";
 import { connectRealtime, pollUntil, realtimeEventsOfType, sendDirectMessage, startApp, type HttpClient, type HttpResponse } from "../harness";
@@ -214,5 +214,86 @@ test("two tabs schedule a draft once, a late edit changes nothing, and text surv
     await expect(page.getByTestId("later-notice")).toBeVisible();
     await page.screenshot({ path: evidence("scheduled/late-edit.png") });
     expect((await bodies(mallory.client, generalId)).join()).not.toContain("rewrite");
+  }, { env: NO_RATE_LIMITS });
+});
+
+/** The server stores it, and its answer never arrives. */
+async function loseTheAnswer(page: Page, form: Locator): Promise<void> {
+  await page.route(`**${PATH}`, async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    await route.fetch();
+    await route.abort();
+  });
+  const failed = page.waitForEvent("requestfailed", (request) => request.url().endsWith(PATH));
+  await inAnHour(page, form);
+  await failed;
+  await expect(form.locator("textarea")).toBeEnabled();
+  await page.unroute(`**${PATH}`);
+}
+async function inAnHour(page: Page, form: Locator): Promise<void> {
+  await form.getByRole("button", { name: "Schedule message" }).click();
+  await inOneHour(page).click();
+}
+
+test("tried again after a lost answer it is stored once, and written again later it is a new one", async ({ page }) => {
+  await withApp(async (app) => {
+    const { alice, secret } = await buildWorld(app, "mark");
+    const named = async (body: string) => (await list(alice.client)).filter((row) => row.body === body);
+    const again = page.getByText("has been sent or changed since");
+    const draftMark = page.getByRole("img", { name: "Draft" });
+    const go = (slug: string) => page.getByRole("link", { name: `#${slug}` }).click();
+    await signInThroughUi(page, app, alice.email, alice.password);
+    await page.goto(app.url(`/channels/mark-room?thread=${secret.rootMessageId}`));
+    await waitForRealtimeConnected(page);
+    const inChannel = page.locator("form", { has: composer(page) });
+    const inThread = page.locator("form.thread-composer");
+    const reply = inThread.locator("textarea");
+
+    // A Thread and its Channel keep a try each, also with the same text.
+    await reply.fill("Same words");
+    await composer(page).fill("Same words");
+    await loseTheAnswer(page, inThread);
+    await loseTheAnswer(page, inChannel);
+    await inAnHour(page, inThread);
+    await expect(reply).toHaveValue("");
+    await expect(composer(page)).toHaveValue("Same words");
+    await inAnHour(page, inChannel);
+    await expect(composer(page)).toHaveValue("");
+    expect((await named("Same words")).map(({ thread }) => thread === null).sort()).toEqual([false, true]);
+
+    // Changed since on the list: said once, and then a second one on purpose.
+    await composer(page).fill("Edited since");
+    await loseTheAnswer(page, inChannel);
+    ok(await alice.client.patch(`${PATH}/${(await named("Edited since"))[0]!.id}`, { json: { body: "Edited to this" } }));
+    await inAnHour(page, inChannel);
+    await expect(again).toBeVisible();
+    expect(await named("Edited since")).toHaveLength(0);
+    await inAnHour(page, inChannel);
+    await expect(composer(page)).toHaveValue("");
+    expect([(await named("Edited since")).length, (await named("Edited to this")).length]).toEqual([1, 1]);
+
+    // Emptied by another tab, with this one in the Channel and then elsewhere: the same words are new ones.
+    const second = await page.context().newPage();
+    await second.goto(app.url("/channels/mark-room"));
+    await waitForRealtimeConnected(second);
+    for (const [index, elsewhere] of [false, true].entries()) {
+      await composer(page).fill("Every week");
+      await loseTheAnswer(page, inChannel);
+      await expect(composer(second)).toHaveValue("Every week");
+      if (elsewhere) {
+        await go("general");
+        await expect(draftMark).toHaveCount(1);
+      }
+      await composer(second).fill("");
+      if (elsewhere) {
+        await expect(draftMark).toHaveCount(0);
+        await go("mark-room");
+      }
+      await expect(composer(page)).toHaveValue("");
+      await composer(page).fill("Every week");
+      await inAnHour(page, inChannel);
+      await expect(composer(page)).toHaveValue("");
+      expect(await named("Every week")).toHaveLength(2 * (index + 1));
+    }
   }, { env: NO_RATE_LIMITS });
 });

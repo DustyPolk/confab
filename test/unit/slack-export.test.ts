@@ -59,8 +59,9 @@ describe("Slack's text", () => {
   };
   it.each([
     ["*bold* _it_ ~gone~", "**bold** _it_ ~~gone~~"],
-    ["(*a*), *b c*. 2*3*4 and * x *", "(**a**), **b c**. 2*3*4 and * x *"],
-    ["*~both~*", "**~~both~~**"],
+    ["(*a*), *b c*. 2*3*4 and * x *", "(**a**), **b c**. 2\\*3\\*4 and * x *"],
+    ["*~both~* ~*both*~ **a**", "**~~both~~** ~~**both**~~ \\*\\*a\\*\\*"],
+    ["* one\n* `a*b` <https://a.test/*x*>", "* one\n* `a*b` https://a.test/*x*"],
     ["&lt;b&gt; &amp;amp; Q&amp;A", "<b> &amp; Q&A"],
     ["<@U1> and <@U2|bob> and <@U3>", "@Ada Lovelace and @bob and @unknown"],
     ["<#C1> <#C9|other> <!here> <!subteam^S1|@team> <!date^1^x|today>", "#general #other @here @team today"],
@@ -77,6 +78,7 @@ describe("Slack's text", () => {
     ["see ```let a = 1 &amp; 2;\n*x*``` done", "see \n```\nlet a = 1 & 2;\n*x*\n```\n done"],
     ["• one\n    ◦ two", "- one\n    - two"],
     ["&gt; quote\nnot", "> quote\nnot"],
+    ["&gt;*Note* read\n&gt;~old~", ">**Note** read\n>~~old~~"],
     ["a\n&gt;&gt;&gt;b\nc", "a\n> b\n> c"],
     [":+1: :wave::skin-tone-4: :our-logo: 10:30:45", "👍 👋🏽 :our-logo: 10:30:45"],
     ["Really? Yes & no?", "Really? Yes & no?"],
@@ -104,7 +106,7 @@ describe("Slack's text", () => {
 const user = (id: string, name: string, email?: string) => ({ id, name: name.toLowerCase(), profile: { real_name: name, display_name: "", email } });
 const files = {
   "channels.json": [
-    { id: "C1", name: "general", created: 1500000000, members: ["U1", "U2", "U9"], topic: { value: "All &amp; <@U1>" }, purpose: { value: "" } },
+    { id: "C1", name: "general", created: 1500000000, members: ["U1", "U2", "U9"], topic: { value: "All *2*3* &amp; <@U1>" }, purpose: { value: "" } },
     { id: "C2", name: "old", created: 1500000001, is_archived: true, members: [], topic: { value: "" }, purpose: { value: "Why" } },
     { id: "C3", name: "empty", members: [] },
   ],
@@ -132,7 +134,7 @@ describe("a Slack export", () => {
     const file = await read(files);
     expect(file.leftOut).toEqual({ privateConversations: 3, notices: 1, files: 1 });
     expect(file.channels).toEqual([
-      { key: "C1", name: "general", topic: "All & @Ada", created: 1500000000, archived: false, members: ["U1"], messages: 7 },
+      { key: "C1", name: "general", topic: "All *2*3* & @Ada", created: 1500000000, archived: false, members: ["U1"], messages: 7 },
       { key: "C2", name: "old", topic: "Why", created: 1500000001, archived: true, members: [], messages: 0 },
       expect.objectContaining({ key: "C3", topic: null, messages: 0 }),
     ]);
@@ -164,6 +166,59 @@ describe("a Slack export", () => {
     expect((await read({ ...packed, "__MACOSX/channels.json": "x" })).messages).toBe(7);
     await expect(read({ "a.txt": "a" })).rejects.toThrow("not a Slack export");
     await expect(read({ "channels.json": "{" })).rejects.toThrow("channels.json in the ZIP file can’t be read.");
+  });
+
+  it("reads the text of a Message that has only blocks", async () => {
+    const section = (...elements: object[]) => ({ type: "rich_text_section", elements });
+    const file = await read({
+      "channels.json": [{ id: "C1", name: "general" }],
+      "users.json": [user("U1", "Ada")],
+      "general/2020-09-13.json": [
+        {
+          type: "message",
+          user: "U1",
+          text: "",
+          ts: "1600000000.000100",
+          blocks: [
+            { type: "header", text: { type: "plain_text", text: "Build" } },
+            {
+              type: "rich_text",
+              elements: [
+                section(
+                  { type: "text", text: "Deployed a<b " },
+                  { type: "link", url: "https://ci.test/7?a=1&b=2" },
+                  { type: "text", text: " by " },
+                  { type: "user", user_id: "U1" },
+                  { type: "text", text: " in " },
+                  { type: "channel", channel_id: "C1" },
+                  { type: "text", text: " " },
+                  { type: "emoji", name: "tada" },
+                ),
+                { type: "rich_text_list", elements: [section({ type: "text", text: "one" }), section({ type: "text", text: "two" })] },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    expect((await all(file, "C1"))[0]!.text).toBe("Build\nDeployed a<b https://ci.test/7?a=1&b=2 by @Ada in #general 🎉\none\ntwo");
+  });
+
+  it("takes any name, and no token from one", async () => {
+    const secret = "https://files.slack.com/a?t=xoxe-1-2";
+    const entry = { type: "message", text: "hi <@U1>", ts: "1600000000.000100" };
+    const file = await read({
+      "channels.json": [{ id: "C1", name: "general" }],
+      "users.json": [user("U1", "\uE0000\uE001")],
+      "general/2020-09-13.json": [
+        { ...entry, user: "U1", attachments: [{ is_share: true, author_name: secret, text: "x" }] },
+        { ...entry, subtype: "bot_message", bot_id: "B1", username: secret, ts: "1600000001.000100" },
+        { ...entry, user: "U7", user_profile: { real_name: secret }, ts: "1600000002.000100" },
+      ],
+    });
+    const messages = await all(file, "C1");
+    expect(messages.map(({ text }) => text)).toEqual(["hi @0\n> https://files.slack.com/a: x", "hi @0", "hi @0"]);
+    expect(JSON.stringify([messages, file.people])).not.toContain("xoxe");
   });
 
   it("cuts long text at a word", () => {
