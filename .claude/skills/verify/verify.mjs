@@ -34,9 +34,11 @@ const USAGE = `node ${path.relative(REPO, fileURLToPath(import.meta.url))} <comm
   report <run>                 write and print report.md from the ledger
   clean <run>                  stop everything the run started and delete its snapshot; keeps the evidence`;
 
+const APP_CODE = /^src\/|^test\/harness\//;
+
 // What a changed path calls for. A probe is run with \`probe\`, a suite with \`exec\`.
 const PLAN = [
-  { when: /^src\/|^test\/harness\//, probes: ["journey", "access", "hostile", "secrets"], why: "app code" },
+  { when: APP_CODE, probes: ["journey", "access", "hostile", "secrets"], why: "app code" },
   { when: /^src\/worker\/(workspace|migrations|do-effects|domain\/|realtime\/|storage\/)/, probes: ["crash", "upgrade"], why: "stored data" },
   { when: /^src\/web\/|^vite\.config/, suites: ["pnpm check:speed"], why: "loading and rendering (docs/performance.md)" },
   { when: /^scripts\/(backup|restore|lib\/|online-|status-post|test-backup)|^src\/worker\/(migrations|domain\/(avatars|local-r2|custom-emoji|pictures))/, suites: ["node scripts/test-backup-restore.mjs", "node scripts/test-backup-online.mjs"], docker: true, why: "what a backup must hold" },
@@ -179,6 +181,10 @@ function printPlan() {
     for (const suite of rule.suites ?? []) console.log(`  exec    ${suite.padEnd(40)} ${because}${rule.docker ? "  [Docker, loopback ports 80 and 443]" : ""}`);
     if (rule.note) console.log(`  drive   ${rule.note}`);
   }
+  // Every other probe is about one feature. Any app code can break it.
+  const general = PLAN.flatMap((rule) => rule.probes ?? []);
+  const features = builtInProbes().filter((name) => !general.includes(name));
+  if (files.some((file) => APP_CODE.test(file))) console.log(`  probe   ${features.join(" ").padEnd(40)} earlier features under attack: app code`);
   console.log("  your own probe for what this change adds         always; no built-in probe knows about it");
 }
 
@@ -252,16 +258,21 @@ async function check(args) {
   return results.every(Boolean) ? 0 : 1;
 }
 
+function builtInProbes() {
+  const files = fs.readdirSync(path.join(SKILL, "probes")).filter((file) => file.endsWith(".spec.ts"));
+  return files.map((file) => file.replace(".spec.ts", ""));
+}
+
 async function probe(args) {
   const run = load(args);
-  const builtIn = fs.readdirSync(path.join(SKILL, "probes"));
+  const builtIn = builtInProbes();
   const names = args.slice(1);
   const target = path.join(run.work, "candidate", "test", "verify");
   fs.rmSync(target, { recursive: true, force: true });
   fs.cpSync(path.join(SKILL, "probes"), target, { recursive: true });
-  const specs = (names.length > 0 ? names : builtIn.filter((file) => file.endsWith(".spec.ts")).map((file) => file.replace(".spec.ts", ""))).map((name) => {
-    if (builtIn.includes(`${name}.spec.ts`)) return `${name}.spec.ts`;
-    if (!name.endsWith(".spec.ts") || !fs.existsSync(name)) throw new Error(`no probe ${name}; built in: ${builtIn.filter((f) => f.endsWith(".spec.ts")).join(", ")}`);
+  const specs = (names.length > 0 ? names : builtIn).map((name) => {
+    if (builtIn.includes(name)) return `${name}.spec.ts`;
+    if (!name.endsWith(".spec.ts") || !fs.existsSync(name)) throw new Error(`no probe ${name}; built in: ${builtIn.join(", ")}`);
     const kept = path.join(run.evidence, path.basename(name));
     if (path.resolve(name) !== kept) fs.copyFileSync(name, kept);
     fs.copyFileSync(name, path.join(target, path.basename(name)));

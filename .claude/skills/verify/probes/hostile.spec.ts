@@ -4,8 +4,8 @@
  */
 import { expect, test } from "@playwright/test";
 
-import { connectRealtime, sendMessage, uploadPendingAttachment, waitForRealtimeEvent } from "../harness";
-import { withApp } from "../browser/support";
+import { connectRealtime, createChannel, sendMessage, uploadPendingAttachment, waitForRealtimeEvent } from "../harness";
+import { signInThroughUi, waitForRealtimeConnected, withApp } from "../browser/support";
 import { WRITE_ROUTES } from "../harness/write-routes";
 import { allMessages, buildWorld, evidence, messageId, NO_RATE_LIMITS, ok } from "./lib";
 
@@ -111,5 +111,42 @@ test("an uploaded page cannot run as one", async () => {
       const contained = /attachment/.test(headers.get("content-disposition") ?? "") || /sandbox/.test(headers.get("content-security-policy") ?? "");
       expect(contained, `${filename} is a download or sandboxed: ${JSON.stringify([...headers])}`).toBe(true);
     }
+  }, { env: NO_RATE_LIMITS });
+});
+
+test("a Channel full of hostile text opens as fast as one full of plain text", async ({ page }) => {
+  // Each made a parser retry from every character. The longest Message is 10,000 characters.
+  const long = (piece: string): string => piece.repeat(Math.floor(10_000 / piece.length));
+  const rooms = {
+    plain: [long("hello world ")],
+    hostile: ["-http://[".repeat(555) + ")".repeat(5_005), ...["-http://[", "[a](", "**a ", "~~a ", "<!--", ":ab", "- ", "> "].map(long)],
+  };
+  await withApp(async (app) => {
+    const { admin } = await buildWorld(app, "hostile");
+    for (const [slug, texts] of Object.entries(rooms)) {
+      const { channel } = await createChannel(admin.client, { slug, visibility: "public" });
+      for (let i = 0; i < 45; i += 1) await sendMessage(admin.client, channel.id, { body: texts[i % texts.length]! });
+    }
+    await signInThroughUi(page, app, admin.email, admin.password);
+    await waitForRealtimeConnected(page);
+    await page.evaluate(() => {
+      const state = window as unknown as { blockedMs: number };
+      new PerformanceObserver((entries) => {
+        for (const { duration } of entries.getEntries()) state.blockedMs += duration;
+      }).observe({ type: "longtask" });
+    });
+    const blocked: Record<string, number> = {};
+    for (const slug of Object.keys(rooms)) {
+      await page.evaluate(() => {
+        (window as unknown as { blockedMs: number }).blockedMs = 0;
+      });
+      await page.getByRole("link", { name: new RegExp(slug) }).first().click();
+      await expect(page.locator(".message-item")).toHaveCount(45, { timeout: 60_000 });
+      await page.waitForTimeout(500);
+      blocked[slug] = Math.round(await page.evaluate(() => (window as unknown as { blockedMs: number }).blockedMs));
+    }
+    evidence("hostile/blocked-ms.json", blocked);
+    console.log(`page blocked for ${JSON.stringify(blocked)} ms`);
+    expect(blocked.hostile!).toBeLessThan(blocked.plain! + 800);
   }, { env: NO_RATE_LIMITS });
 });

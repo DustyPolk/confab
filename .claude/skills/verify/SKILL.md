@@ -51,7 +51,11 @@ V exec <run> -- pnpm exec playwright test test/browser/<area>.spec.ts
 | `secrets` | Uses each kind of secret, then searches the log and the data directory for it | S6, S12 |
 | `crash` | `SIGKILL` during writes, six times, then compares every Message and file hash | Lost or doubled writes |
 | `upgrade` | Fills the newest release, starts this source on its data, compares every answer, then goes back | Migrations that lose or change data |
+| `previews` | Links to sites that drip, unpack to 300 MB, or write code and long words into the card; edits while the page is slow | A server that waits for ever, wrong or lost previews, S10 |
+| `scheduled` | Scheduled messages asked for ten times, changed as they come due, killed with `SIGKILL`, and with their author or recipient gone | Lost, doubled, or leaked Messages; S2, S4, S5 |
 | `favorites` | Holds back an answer, and a Conversation list, while the Favorite changes, then takes a Channel away from someone who has it as a Favorite, by access and by archiving, and gives it back | A star that lies, or a Favorite that others see |
+
+The first six are about the whole app. Each of the others attacks one feature, and was kept from the run that verified it.
 
 `access` and `hostile` read the route table and `test/harness/write-routes.ts`, so they try a new route
 by themselves. When `access` says that it does not know a path parameter, add a real value for it to
@@ -130,7 +134,25 @@ Find out whose it is before you explain it:
 A failure that the change did not cause still goes in the report. Fix what the change broke, then
 `V refresh <run>` and run the plan again: earlier results are about other source.
 
-## 7. Report
+## 7. Keep what you learned
+
+A pull request that adds or changes a feature also adds its best tests to this skill, so that every later change is
+checked against them. The check "New features have a test in the verify skill" fails without one.
+
+- **Which:** what only a running app shows, such as two things at once, access that ends, a killed server, a hostile
+  page, a second person's screen. Each has to have failed in step 5. Leave out what `test/` checks already.
+- **Where:** `probes/<feature>.spec.ts`, or the file that is there for the feature. A test that holds for the whole
+  app goes into the probe that is about it, such as `hostile`. Add a row to the table in step 3.
+- **How:** it runs beside all others on a busy machine. Wait for the event and never for a time, and allow several
+  times what it took alone. It needs no files or websites from outside the repo, and takes under 30 seconds.
+
+`node scripts/check-verify-skill.mjs origin/main` runs the same check on your commits. If no test makes sense, write
+`Verify skill: <why not>` on a line of its own in the pull request's description.
+
+Before a release, someone runs all probes once (CONTRIBUTING.md, "Releases"). Fix what is outdated, and delete
+what is slow or what another test covers.
+
+## 8. Report
 
 ```sh
 V report <run>     # what ran, made from the ledger; warns when the checkout has changed since
