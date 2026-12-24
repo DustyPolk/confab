@@ -5,7 +5,8 @@
  * Files are validated against the shared 10-file / 25 MB / non-empty limits
  * before any request is sent; arbitrary file types are accepted. Each accepted
  * file uploads independently via `POST /api/attachments` with progress and can
- * be retried or removed before the Message is sent. Removing a pending file
+ * be retried or removed before the Message is sent. A photo or video is sent without
+ * what the camera wrote about it, such as where it was taken. Removing a pending file
  * aborts an in-flight upload; unclaimed server-side uploads expire after 24
  * hours. A Message can only be sent when no upload is in flight and no upload
  * has failed; `clear()` drops the draft and its returned Attachment IDs once a
@@ -17,6 +18,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { Attachment } from "../shared/api";
 import { validateAttachmentCandidate } from "../shared/attachments";
 import { ApiRequestError, uploadAttachment } from "./api";
+import { withoutCameraDetails } from "./camera-details";
 
 export interface DraftAttachment {
   localId: string;
@@ -118,22 +120,26 @@ export function useAttachmentDrafts(
             : entry,
         ),
       );
-      uploadAttachment({
-        ...selected,
-        signal: controller.signal,
-        onProgress: (percent) => {
-          if (controller.signal.aborted) {
-            return;
-          }
-          commitAttachments((previous) =>
-            previous.map((entry) =>
-              entry.localId === localId && entry.state === "uploading"
-                ? { ...entry, progress: percent }
-                : entry,
-            ),
-          );
-        },
-      })
+      withoutCameraDetails(selected.file)
+        .then((file) =>
+          uploadAttachment({
+            ...selected,
+            file,
+            signal: controller.signal,
+            onProgress: (percent) => {
+              if (controller.signal.aborted) {
+                return;
+              }
+              commitAttachments((previous) =>
+                previous.map((entry) =>
+                  entry.localId === localId && entry.state === "uploading"
+                    ? { ...entry, progress: percent }
+                    : entry,
+                ),
+              );
+            },
+          }),
+        )
         .then((result) => {
           if (controller.signal.aborted) {
             return;
