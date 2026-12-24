@@ -39,6 +39,10 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 
 - A Conversation that shows its newest Message keeps showing it when a Reaction or a Link preview makes a Message taller.
 
+### Fixed
+
+- A Reminder in another year says the year.
+
 ## [0.8.0-beta.1] - 2026-12-23
 
 ### Upgrade notes

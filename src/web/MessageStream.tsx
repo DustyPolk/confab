@@ -232,11 +232,15 @@ export interface UseMessageComposerOptions {
 }
 
 const SCHEDULE_FAILED = "Could not schedule the message. Please try again.";
+const SCHEDULED_BEFORE =
+  "This message was scheduled by an earlier try, and has been sent or changed since. Scheduling it again makes a second one.";
 /**
- * The last one that got no yes. The server may have it all the same, so trying it again, also
- * for another time or after coming back to the Conversation, must name the same one.
+ * The last one of each composer that got no yes. The server may have it all the same, so trying it again, also
+ * for another time or after coming back to the Conversation, must name the same one. Once the composer was
+ * empty, the same text is a new Message.
  */
-let lastUnscheduled: ScheduleMessageValues | null = null;
+const unscheduled = new Map<string, ScheduleMessageValues>();
+const composerKey = ({ conversationId, threadRootId }: DraftPlace): string => threadRootId ?? conversationId;
 
 export interface MessageStreamComposerController {
   draft: string;
@@ -293,6 +297,9 @@ export function useMessageComposer({
       showDraft(next);
       if (draftPlaceRef.current !== null) {
         drafts.set(draftPlaceRef.current, next);
+        if (next.trim() === "") {
+          unscheduled.delete(composerKey(draftPlaceRef.current));
+        }
       }
     },
     [drafts],
@@ -337,6 +344,9 @@ export function useMessageComposer({
           taken.threadRootId === place.threadRootId
         ) {
           showDraft(taken.body);
+          if (taken.body === "") {
+            unscheduled.delete(composerKey(place));
+          }
         }
       }),
     [drafts],
@@ -365,20 +375,24 @@ export function useMessageComposer({
     async (place: DraftPlace, text: string, body: string, at: Date): Promise<void> => {
       const { conversationId, threadRootId: rootMessageId } = place;
       const sendAt = at.toISOString();
-      const tried = lastUnscheduled;
+      const key = composerKey(place);
+      const tried = unscheduled.get(key);
       const input: ScheduleMessageValues =
-        tried !== null &&
-        tried.conversationId === conversationId &&
-        tried.rootMessageId === rootMessageId &&
-        tried.body === body
+        tried?.body === body
           ? { ...tried, sendAt }
           : { conversationId, rootMessageId, body, sendAt, clientMessageId: createClientMessageId() };
-      lastUnscheduled = input;
+      unscheduled.set(key, input);
+      const forget = (): void => {
+        // They may have come back and scheduled something else in the meantime.
+        if (unscheduled.get(key) === input) {
+          unscheduled.delete(key);
+        }
+      };
       returnFocusRef.current = true;
       setScheduling(true);
       try {
         await scheduleMessage(input);
-        lastUnscheduled = null;
+        forget();
         // Kept until here: a Message that can't be scheduled must not be lost.
         drafts.clearSent(place, text);
         later?.announce({
@@ -391,7 +405,11 @@ export function useMessageComposer({
           onUnauthorized();
           return;
         }
-        const problem = actionErrorMessage(caught, SCHEDULE_FAILED);
+        const wasScheduled = caught instanceof ApiRequestError && caught.code === "client_message_id_conflict";
+        if (wasScheduled) {
+          forget();
+        }
+        const problem = wasScheduled ? SCHEDULED_BEFORE : actionErrorMessage(caught, SCHEDULE_FAILED);
         if (textareaRef.current !== null && isSamePlace(draftPlaceRef.current, place)) {
           setBodyError(problem);
         } else {

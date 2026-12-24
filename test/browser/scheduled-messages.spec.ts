@@ -215,6 +215,71 @@ test("what can't be scheduled stays in the composer", async ({ page }) => {
     await page.getByRole("link", { name: "#closing" }).click();
     await expect(composer(page)).toHaveValue("Do not lose me");
 
+    // The answer gets lost, and the Message is sent before they try again.
+    await composer(page).fill("Only once");
+    await page.route("**/api/scheduled-messages", async (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      await route.fetch();
+      await route.abort();
+    });
+    const inAnHour = async () => {
+      await clock(page).first().click();
+      await page.getByRole("menuitem", { name: "In 1 hour" }).click();
+    };
+    const lostAnswer = page.waitForEvent("requestfailed");
+    await inAnHour();
+    await lostAnswer;
+    await expect(composer(page)).toBeEnabled();
+    await page.unroute("**/api/scheduled-messages");
+    const lost = (await listOf(bob)).find(({ body }) => body === "Only once")!;
+    expect((await bob.post(`/api/scheduled-messages/${lost.id}/send`)).ok).toBe(true);
+    await inAnHour();
+    await expect(page.getByText("has been sent or changed since")).toBeVisible();
+    await expect(composer(page)).toHaveValue("Only once");
+    await inAnHour();
+    await expect(composer(page)).toHaveValue("");
+    expect((await listOf(bob)).filter(({ body }) => body === "Only once")).toHaveLength(1);
+
+    // Scheduling in another Conversation between the two tries doesn't make a second one.
+    await composer(page).fill("Still one");
+    await page.route("**/api/scheduled-messages", async (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      await route.fetch();
+      await route.abort();
+    });
+    const lostAgain = page.waitForEvent("requestfailed");
+    await inAnHour();
+    await lostAgain;
+    await expect(composer(page)).toBeEnabled();
+    await page.unroute("**/api/scheduled-messages");
+    await page.getByRole("link", { name: "#general" }).click();
+    await composer(page).fill("Elsewhere");
+    await inAnHour();
+    await expect(composer(page)).toHaveValue("");
+    await page.getByRole("link", { name: "#closing" }).click();
+    await expect(composer(page)).toHaveValue("Still one");
+    await inAnHour();
+    await expect(composer(page)).toHaveValue("");
+    expect((await listOf(bob)).filter(({ body }) => body === "Still one")).toHaveLength(1);
+
+    // Written again after the composer was emptied, the same text is another Message.
+    await composer(page).fill("Every week");
+    await page.route("**/api/scheduled-messages", async (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      await route.fetch();
+      await route.abort();
+    });
+    const lostOnceMore = page.waitForEvent("requestfailed");
+    await inAnHour();
+    await lostOnceMore;
+    await expect(composer(page)).toBeEnabled();
+    await page.unroute("**/api/scheduled-messages");
+    await composer(page).fill("");
+    await composer(page).fill("Every week");
+    await inAnHour();
+    await expect(composer(page)).toHaveValue("");
+    expect((await listOf(bob)).filter(({ body }) => body === "Every week")).toHaveLength(2);
+
     // Files can't wait.
     await page.locator("#message-composer-attachments").setInputFiles({
       name: "a.txt",

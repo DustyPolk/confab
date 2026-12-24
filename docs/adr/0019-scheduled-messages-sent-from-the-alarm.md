@@ -22,4 +22,5 @@ A Scheduled message has to go out when its author's app is closed. **The Durable
 ## Consequences
 
 - The text of a Scheduled message is in the database and its backups before anyone else can read it, as a Message is.
+- A Message can go out up to a second before its time when another one is due just before it. The alarm may run a moment early, and workerd drops one that is then set again for the same time, so what is due within a second counts as due.
 - Restoring an older backup can bring back Scheduled messages that were sent since. They are sent when the server starts. The restored database has lost the Messages that they became, so each shows once, but people can be alerted a second time.

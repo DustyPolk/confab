@@ -6,13 +6,15 @@ const MINUTE_MS = 60_000;
 const MORNING_HOUR = 9;
 
 export const timeOfDayText = dateText({ hour: "numeric", minute: "2-digit" });
-const dayAndTime = dateText({
+const DAY_AND_TIME: Intl.DateTimeFormatOptions = {
   weekday: "short",
   month: "short",
   day: "numeric",
   hour: "numeric",
   minute: "2-digit",
-});
+};
+const dayAndTime = dateText(DAY_AND_TIME);
+const dayYearAndTime = dateText({ ...DAY_AND_TIME, year: "numeric" });
 
 export interface ReminderChoice {
   id: string;
@@ -38,7 +40,11 @@ export function reminderChoices(now: Date): ReminderChoice[] {
   ];
 }
 
-export const reminderText = (at: string): string => dayAndTime(new Date(at));
+/** With the year when it isn't this one: almost a year ahead would look like yesterday. */
+export function reminderText(at: string, now = new Date()): string {
+  const date = new Date(at);
+  return (date.getFullYear() === now.getFullYear() ? dayAndTime : dayYearAndTime)(date);
+}
 
 /** The value of a `datetime-local` field for a moment. */
 export function toLocalInput(date: Date): string {
