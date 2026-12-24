@@ -51,7 +51,7 @@ V exec <run> -- pnpm exec playwright test test/browser/<area>.spec.ts
 | `secrets` | Uses each kind of secret, then searches the log and the data directory for it | S6, S12 |
 | `crash` | `SIGKILL` during writes, six times, then compares every Message and file hash | Lost or doubled writes |
 | `upgrade` | Fills the newest release, starts this source on its data, compares every answer, then goes back | Migrations that lose or change data |
-| `favorites` | Holds back an answer while another tab changes the Favorite, then takes a Channel away from someone who has it as a Favorite | A star that lies, or a Favorite that others see |
+| `favorites` | Holds back an answer, and a Conversation list, while the Favorite changes, then takes a Channel away from someone who has it as a Favorite, by access and by archiving, and gives it back | A star that lies, or a Favorite that others see |
 
 `access` and `hostile` read the route table and `test/harness/write-routes.ts`, so they try a new route
 by themselves. When `access` says that it does not know a path parameter, add a real value for it to
