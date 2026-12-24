@@ -32,6 +32,7 @@ import {
   buildAdminResetUpdatedEvent,
   buildTwoFactorUpdatedEvent,
   buildLaterUpdatedEvent,
+  buildFavoriteUpdatedEvent,
   buildNotificationPreferenceUpdatedEvent,
   buildPresenceSnapshotEvent,
   buildPresenceUpdatedEvent,
@@ -183,6 +184,7 @@ function sampleDmSummary(): ConversationSummary {
     unreadThreadReplyCount: 0,
     unreadThreads: [],
     notificationPreference: "all",
+    favoritedAt: null,
   };
 }
 
@@ -207,6 +209,7 @@ function sampleChannelSummary(): ConversationSummary {
     unreadThreadReplyCount: 0,
     unreadThreads: [],
     notificationPreference: "mentions",
+    favoritedAt: null,
   };
 }
 
@@ -1410,6 +1413,22 @@ describe("user.updated events", () => {
       { waiting: 1, failed: 0, body: "Hi" },
     ]) {
       expect(parseRealtimeEvent({ type: event.type, payload }), JSON.stringify(payload)).toBeNull();
+    }
+  });
+
+  it("builds and parses favorite.updated events and rejects malformed payloads", () => {
+    for (const favoritedAt of ["2026-12-24T10:00:00.000Z", null]) {
+      const event = buildFavoriteUpdatedEvent({ conversationId: "cnv_room", favoritedAt });
+      expect(parseRealtimeEvent(JSON.parse(JSON.stringify(event)))).toEqual(event);
+    }
+    for (const payload of [
+      {},
+      { conversationId: "", favoritedAt: null },
+      { conversationId: "cnv_room" },
+      { conversationId: "cnv_room", favoritedAt: true },
+      { conversationId: "cnv_room", favoritedAt: null, userId: "usr_1" },
+    ]) {
+      expect(parseRealtimeEvent({ type: "favorite.updated", payload }), JSON.stringify(payload)).toBeNull();
     }
   });
 

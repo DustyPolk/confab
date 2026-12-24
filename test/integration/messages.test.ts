@@ -916,6 +916,7 @@ describe("Sidebar Conversation last-activity metadata", () => {
       expect(Object.keys(adminAfterZebra.conversations[0] ?? {}).sort()).toEqual([
         "channel",
         "dm",
+        "favoritedAt",
         "id",
         "kind",
         "lastActivityAt",

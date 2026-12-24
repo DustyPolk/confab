@@ -179,9 +179,12 @@ import {
 } from "./domain/channels";
 import {
   listConversations as listConversationsInTransaction,
+  setConversationFavorite as setConversationFavoriteInTransaction,
   setConversationNotificationPreference as setConversationNotificationPreferenceInTransaction,
   type ListConversationsInput,
   type ListConversationsResult,
+  type SetConversationFavoriteInput,
+  type SetConversationFavoriteResult,
   type SetConversationNotificationPreferenceInput,
   type SetConversationNotificationPreferenceResult,
 } from "./domain/conversations";
@@ -537,6 +540,7 @@ import {
   publishCustomEmojiEvent,
   publishLaterUpdated,
   publishScheduledMessagesUpdated,
+  publishFavoriteUpdated,
   publishNotificationPreferenceUpdated,
   publishPinUpdated,
   publishChannelContentEvent,
@@ -1044,6 +1048,9 @@ export class Workspace extends DurableObject<Env> {
         return;
       case "two-factor.updated":
         publishTwoFactorUpdated(this.ctx, effect.userId);
+        return;
+      case "favorite.updated":
+        publishFavoriteUpdated(this.ctx, effect.userId, effect.favorite);
         return;
       case "alert-settings.updated":
         publishAlertSettingsUpdated(this.ctx, effect.userId, effect.alertSettings);
@@ -2531,6 +2538,34 @@ export class Workspace extends DurableObject<Env> {
                 },
               ],
               maintenance: "ensure_alarm",
+            }
+          : PRUNE_RATE_LIMIT_BUCKETS,
+    );
+  }
+
+  /** Makes a Conversation one of the acting Member's Favorites, or takes it off, on all their devices. */
+  async setConversationFavorite(
+    input: SetConversationFavoriteInput,
+  ): Promise<SetConversationFavoriteResult | RateLimited> {
+    return this.runner.run(
+      (sql, nowMs) =>
+        this.limited(sql, "notificationPreference", input.actingUserId, nowMs, () =>
+          setConversationFavoriteInTransaction(sql, input, nowMs),
+        ),
+      (result) =>
+        result.status === "ok"
+          ? {
+              publishRealtime: [
+                {
+                  kind: "favorite.updated",
+                  userId: input.actingUserId,
+                  favorite: {
+                    conversationId: result.conversationId,
+                    favoritedAt: result.favoritedAt,
+                  },
+                },
+              ],
+              ...PRUNE_RATE_LIMIT_BUCKETS,
             }
           : PRUNE_RATE_LIMIT_BUCKETS,
     );

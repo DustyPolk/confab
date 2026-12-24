@@ -15,6 +15,7 @@ import { ConversationTimeline } from "./ConversationTimeline";
 import { DirectMessageAvatar } from "./DirectMessageAvatar";
 import { GroupPeoplePanel } from "./GroupPeoplePanel";
 import { PinIcon, UsersIcon } from "./Icons";
+import { FavoriteButton } from "./FavoriteButton";
 import { NotificationPreferencePicker } from "./NotificationPreferencePicker";
 import { useOpenedConversations } from "./opened-conversations-context";
 import { useConversationPins } from "./use-conversation-pins";
@@ -32,6 +33,7 @@ interface DirectMessagePageProps {
   /** Reports updated Conversation read state so the sidebar badge clears. */
   onConversationReadState?: (state: ConversationReadState) => void;
   onMarkedUnread?: (marked: MarkedUnread) => () => void;
+  onFavoriteChange: (conversationId: string, favorite: boolean) => void;
   onNotificationPreferenceChange?: (
     conversationId: string,
     level: NotificationPreferenceLevel,
@@ -67,6 +69,7 @@ export function DirectMessagePage({
   onRefreshConversations,
   onConversationReadState,
   onMarkedUnread,
+  onFavoriteChange,
   onNotificationPreferenceChange,
   initialThreadRootId = null,
   targetMessageSequence = null,
@@ -163,6 +166,10 @@ export function DirectMessagePage({
             </div>
           </div>
           <div className="conversation-header-actions" inert={!serverReached}>
+            <FavoriteButton
+              isFavorite={conversation.favoritedAt !== null}
+              onChange={(favorite) => onFavoriteChange(conversationId, favorite)}
+            />
             <NotificationPreferencePicker
               conversationId={conversationId}
               level={conversation.notificationPreference}

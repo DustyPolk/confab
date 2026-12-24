@@ -8,6 +8,7 @@ import {
   type ChannelDirectoryResponse,
   type ChannelMemberListResponse,
   type ConversationListResponse,
+  type ConversationFavoriteResponse,
   type ConversationNotificationPreferenceResponse,
   type ConversationPinsResponse,
   type ConversationReadResponse,
@@ -534,6 +535,50 @@ export async function handleConversationNotificationPreferencePut({
       return rateLimitedResponse(
         result.retryAfterSeconds,
         "Too many notification setting changes. Try again shortly.",
+      );
+  }
+}
+
+/** PUT /api/conversations/:conversationId/favorite: `{ "favorite": boolean }`, for the acting Member only. */
+export async function handleConversationFavoritePut({
+  request,
+  auth,
+  workspace,
+  params,
+}: ApiAuthContext<{ readonly conversationId: string }>): Promise<Response> {
+  const body = await readJsonObject(request);
+  if (!body.ok) {
+    return body.response;
+  }
+  const { favorite, ...others } = body.value;
+  const unsupported = Object.keys(others);
+  if (typeof favorite !== "boolean" || unsupported.length > 0) {
+    return validationErrorResponse({
+      ...Object.fromEntries(unsupported.map((key) => [key, "Unsupported field."])),
+      ...(typeof favorite === "boolean" ? {} : { favorite: "Must be true or false." }),
+    });
+  }
+  const result = await workspace.setConversationFavorite({
+    actingUserId: auth.identity.user.id,
+    conversationId: params.conversationId,
+    favorite,
+  });
+  switch (result.status) {
+    case "ok": {
+      const responseBody: ConversationFavoriteResponse = {
+        conversationId: result.conversationId,
+        favoritedAt: result.favoritedAt,
+      };
+      return jsonResponse(responseBody);
+    }
+    case "forbidden":
+    case "not_found":
+    case "member_required":
+      return conversationAccessErrorResponse(result.status);
+    case "rate_limited":
+      return rateLimitedResponse(
+        result.retryAfterSeconds,
+        "Too many changes to your favorites. Try again shortly.",
       );
   }
 }

@@ -8,6 +8,7 @@ import type {
   ChannelDirectoryResponse,
   ChannelMemberListResponse,
   ConversationListResponse,
+  ConversationFavoriteResponse,
   ConversationNotificationPreferenceResponse,
   ConversationPinsResponse,
   ConversationReadResponse,
@@ -606,6 +607,17 @@ export function updateConversationNotificationPreference(
       method: "PUT",
       body: JSON.stringify({ level }),
     },
+  );
+}
+
+/** PUT /api/conversations/:conversationId/favorite */
+export function setConversationFavorite(
+  conversationId: string,
+  favorite: boolean,
+): Promise<ConversationFavoriteResponse> {
+  return requestJson<ConversationFavoriteResponse>(
+    `/api/conversations/${encodeURIComponent(conversationId)}/favorite`,
+    { method: "PUT", body: JSON.stringify({ favorite }) },
   );
 }
 

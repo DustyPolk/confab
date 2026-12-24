@@ -53,6 +53,7 @@ V exec <run> -- pnpm exec playwright test test/browser/<area>.spec.ts
 | `upgrade` | Fills the newest release, starts this source on its data, compares every answer, then goes back | Migrations that lose or change data |
 | `previews` | Links to sites that drip, unpack to 300 MB, or write code and long words into the card; edits while the page is slow | A server that waits for ever, wrong or lost previews, S10 |
 | `scheduled` | Scheduled messages asked for ten times, changed as they come due, killed with `SIGKILL`, and with their author or recipient gone | Lost, doubled, or leaked Messages; S2, S4, S5 |
+| `favorites` | Holds back an answer, and a Conversation list, while the Favorite changes, then takes a Channel away from someone who has it as a Favorite, by access and by archiving, and gives it back | A star that lies, or a Favorite that others see |
 
 The first six are about the whole app. Each of the others attacks one feature, and was kept from the run that verified it.
 

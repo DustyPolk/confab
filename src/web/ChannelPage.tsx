@@ -30,6 +30,7 @@ import { ConversationTimeline } from "./ConversationTimeline";
 import { ChannelNotes, ChannelProjects, ChannelWhiteboards } from "./later-screens";
 import { LeaveChannelConfirm } from "./LeaveChannelConfirm";
 import { HashIcon, LockIcon, MoreIcon, PencilIcon, PinIcon, UsersIcon } from "./Icons";
+import { FavoriteButton } from "./FavoriteButton";
 import { NotificationPreferencePicker } from "./NotificationPreferencePicker";
 import { useChannelMembers } from "./use-channel-members";
 import { useOpenedConversations } from "./opened-conversations-context";
@@ -66,6 +67,7 @@ interface ChannelPageProps {
   onWebhooks: (channel: ChannelSummary) => void;
   onConversationReadState?: (state: ConversationReadState) => void;
   onMarkedUnread?: (marked: MarkedUnread) => () => void;
+  onFavoriteChange: (conversationId: string, favorite: boolean) => void;
   onNotificationPreferenceChange?: (
     conversationId: string,
     level: NotificationPreferenceLevel,
@@ -108,6 +110,7 @@ export function ChannelPage({
   onWebhooks,
   onConversationReadState,
   onMarkedUnread,
+  onFavoriteChange,
   onNotificationPreferenceChange,
   initialThreadRootId = null,
   targetMessageSequence = null,
@@ -144,6 +147,7 @@ export function ChannelPage({
   const joinedChannel =
     conversationChannel ??
     (slug === generalChannel.slug && generalChannel.joined ? generalChannel : null);
+  const isFavorite = (channelConversation?.favoritedAt ?? null) !== null;
   const notificationPreference: NotificationPreferenceLevel =
     channelConversation?.notificationPreference ?? "mentions";
   const publicChannel = directory === null ? null : findChannelBySlug(directory, slug);
@@ -465,6 +469,10 @@ export function ChannelPage({
           </div>
 
           <div className="conversation-header-actions" inert={!serverReached}>
+            <FavoriteButton
+              isFavorite={isFavorite}
+              onChange={(favorite) => onFavoriteChange(joinedChannel.id, favorite)}
+            />
             <NotificationPreferencePicker
               conversationId={joinedChannel.id}
               level={notificationPreference}
@@ -653,6 +661,13 @@ export function ChannelPage({
                             {hasTopic ? "Edit topic" : "Set topic"}
                           </button>
                         ) : null}
+                        <button
+                          type="button"
+                          className="button button--ghost"
+                          onClick={() => onFavoriteChange(joinedChannel.id, !isFavorite)}
+                        >
+                          {isFavorite ? "Remove from favorites" : "Add to favorites"}
+                        </button>
                         {channelSettingsItems({
                           isGeneral: joinedChannel.isGeneral,
                           isArchived: archived !== null,

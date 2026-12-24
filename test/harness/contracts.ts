@@ -58,6 +58,7 @@ const GROUP_DM_SUMMARY_KEYS = ["counterpart", "group"] as const;
 const CONVERSATION_KEYS = [
   "channel",
   "dm",
+  "favoritedAt",
   "id",
   "kind",
   "lastActivityAt",
@@ -317,7 +318,8 @@ export function assertConversationSummary(
     !isNonNegativeInteger(record.unreadThreadReplyCount) ||
     !Array.isArray(record.unreadThreads) ||
     !record.unreadThreads.every(isNonEmptyString) ||
-    !isNotificationPreferenceLevel(record.notificationPreference)
+    !isNotificationPreferenceLevel(record.notificationPreference) ||
+    !isNullableString(record.favoritedAt)
   ) {
     fail(response, "Response is missing a valid Conversation summary");
   }

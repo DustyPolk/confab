@@ -131,6 +131,7 @@ function validDmConversation(overrides: Partial<ConversationSummary> = {}): Conv
     unreadThreadReplyCount: 0,
     unreadThreads: [],
     notificationPreference: "all",
+    favoritedAt: null,
     ...overrides,
   };
 }
@@ -257,6 +258,7 @@ describe("harness contract assertions", () => {
       unreadThreadReplyCount: 0,
       unreadThreads: [],
       notificationPreference: "mentions",
+      favoritedAt: null,
     };
     expect(assertConversationSummary(RESPONSE, channelConv)).toEqual(channelConv);
     expect(() => assertDmConversationSummary(RESPONSE, channelConv)).toThrow();

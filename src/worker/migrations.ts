@@ -2526,6 +2526,20 @@ export const MIGRATIONS: readonly Migration[] = [
       END`,
     ],
   },
+  {
+    version: 49,
+    name: "favorite_conversations",
+    statements: [
+      // A Member's Favorites. A row stays when the Member loses the Conversation, like
+      // their Notification preference, and counts again if they get back in.
+      `CREATE TABLE favorite_conversations (
+        user_id TEXT NOT NULL REFERENCES users(id),
+        conversation_id TEXT NOT NULL REFERENCES conversations(id),
+        added_at TEXT NOT NULL,
+        PRIMARY KEY (user_id, conversation_id)
+      ) WITHOUT ROWID`,
+    ],
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

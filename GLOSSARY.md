@@ -188,7 +188,7 @@ _Avoid_: Inbox, followed threads, subscriptions
 
 **Later list**:
 The live Messages that a **Member** saved for themselves to come back to. Only they can see it, and it shows only what they can open now.
-_Avoid_: Bookmarks, saved items, favorites
+_Avoid_: Bookmarks, saved items
 
 **Reminder**:
 A time at which Confab alerts a **Member** about one Message on their **Later list**. It is due from that time until the Member finishes the entry, sets a new time, or removes the Reminder.
@@ -197,6 +197,10 @@ _Avoid_: Alarm, snooze, scheduled message
 **Scheduled message**:
 A Message or Reply that waits until the time its author chose, when Confab sends it for them. Until then only the author can see it. If it can't be sent, it stays on their list with the reason.
 _Avoid_: Delayed message, send later, queued message
+
+**Favorite**:
+A Channel or DM that a **Member** keeps at the top of their own sidebar. Only they can see that it is one.
+_Avoid_: Starred, pinned conversation, bookmark
 
 **Tombstone**:
 The placeholder left in a Conversation when a Message is deleted, preserving ordering and any Thread.

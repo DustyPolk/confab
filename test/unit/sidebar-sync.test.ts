@@ -42,6 +42,7 @@ function channelSummary(
     unreadThreadReplyCount: 0,
     unreadThreads: [],
     notificationPreference: "mentions",
+    favoritedAt: null,
     ...overrides,
   };
 }
@@ -70,6 +71,7 @@ function dmSummary(
     unreadThreadReplyCount: 0,
     unreadThreads: [],
     notificationPreference: "all",
+    favoritedAt: null,
     ...overrides,
   };
 }
@@ -584,14 +586,14 @@ describe("createSidebarSyncStore", () => {
         conversations: [
           channelSummary("cnv_mentions", "mentions", {
             notificationPreference: "mentions",
-            unreadCount: 3,
+              unreadCount: 3,
             unreadMentionCount: 1,
             unreadThreadReplyCount: serverThreadReplies,
             unreadThreads: [],
           }),
           channelSummary("cnv_all", "all", {
             notificationPreference: "all",
-            unreadCount: 0,
+              unreadCount: 0,
             unreadMentionCount: 0,
             unreadThreadReplyCount: 0,
             unreadThreads: [],
@@ -924,6 +926,41 @@ describe("marking a Message unread", () => {
     expect(general().unreadCount).toBe(5);
     store.applyConversationReadState(readState({ readRevision: 3 }));
     expect(general().unreadCount).toBe(0);
+    store.dispose();
+  });
+
+  it("doesn't let a late answer put back an older Favorite", async () => {
+    const { store, transport } = await open();
+    const shown = () =>
+      store.getSnapshot().conversations?.find(({ id }) => id === "cnv_general")?.favoritedAt;
+    const answer = (favoritedAt: string | null) => ({ conversationId: "cnv_general", favoritedAt });
+    type Answer = ReturnType<typeof createDeferred<ReturnType<typeof answer>>>;
+    const [added, removed, late, slow] = [1, 2, 3, 4].map(() => createDeferred<ReturnType<typeof answer>>()) as [Answer, Answer, Answer, Answer];
+
+    // Two quick changes, answered in the wrong order.
+    const both = [
+      store.changeFavorite("cnv_general", () => added.promise),
+      store.changeFavorite("cnv_general", () => removed.promise),
+    ];
+    removed.resolve(answer(null));
+    await both[1];
+    added.resolve(answer("2026-12-24T00:00:00.000Z"));
+    await both[0];
+    expect(shown()).toBeNull();
+
+    // The first counts when the second fails.
+    const first = store.changeFavorite("cnv_general", () => late.promise);
+    await expect(store.changeFavorite("cnv_general", () => Promise.reject(new Error("offline")))).rejects.toThrow("offline");
+    late.resolve(answer("2026-12-24T00:00:01.000Z"));
+    await first;
+    expect(shown()).toBe("2026-12-24T00:00:01.000Z");
+
+    // Another device took it off before this answer came.
+    const third = store.changeFavorite("cnv_general", () => slow.promise);
+    transport.realtime.emit({ type: "favorite.updated", payload: answer(null) });
+    slow.resolve(answer("2026-12-24T00:00:01.000Z"));
+    await third;
+    expect(shown()).toBeNull();
     store.dispose();
   });
 });

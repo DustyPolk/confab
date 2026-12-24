@@ -19,6 +19,7 @@ export type IconName =
   | "reply"
   | "shield"
   | "smile-plus"
+  | "star"
   | "trash"
   | "user"
   | "users";

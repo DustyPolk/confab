@@ -632,6 +632,7 @@ describe("Conversation summaries for the sidebar", () => {
           unreadThreadReplyCount: 0,
           unreadThreads: [],
           notificationPreference: "mentions",
+          favoritedAt: null,
         },
         {
           id: leadership.id,
@@ -644,6 +645,7 @@ describe("Conversation summaries for the sidebar", () => {
           unreadThreadReplyCount: 0,
           unreadThreads: [],
           notificationPreference: "mentions",
+          favoritedAt: null,
         },
         {
           id: projectNews.id,
@@ -656,11 +658,13 @@ describe("Conversation summaries for the sidebar", () => {
           unreadThreadReplyCount: 0,
           unreadThreads: [],
           notificationPreference: "mentions",
+          favoritedAt: null,
         },
       ]);
       expect(Object.keys(adminBody.conversations[0] ?? {}).sort()).toEqual([
         "channel",
         "dm",
+        "favoritedAt",
         "id",
         "kind",
         "lastActivityAt",
@@ -689,6 +693,7 @@ describe("Conversation summaries for the sidebar", () => {
           unreadThreadReplyCount: 0,
           unreadThreads: [],
           notificationPreference: "mentions",
+          favoritedAt: null,
         },
         {
           id: alpha.id,
@@ -701,6 +706,7 @@ describe("Conversation summaries for the sidebar", () => {
           unreadThreadReplyCount: 0,
           unreadThreads: [],
           notificationPreference: "mentions",
+          favoritedAt: null,
         },
       ]);
       expect(aliceResponse.bodyText).not.toContain("leadership");
@@ -722,6 +728,7 @@ describe("Conversation summaries for the sidebar", () => {
           unreadThreadReplyCount: 0,
           unreadThreads: [],
           notificationPreference: "mentions",
+          favoritedAt: null,
         },
       ]);
 

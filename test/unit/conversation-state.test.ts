@@ -46,6 +46,7 @@ function channelSummary(
     unreadThreadReplyCount: 0,
     unreadThreads: [],
     notificationPreference: "mentions",
+    favoritedAt: null,
     ...overrides,
   };
 }
@@ -74,6 +75,7 @@ function dmSummary(
     unreadThreadReplyCount: 0,
     unreadThreads: [],
     notificationPreference: "all",
+    favoritedAt: null,
     ...overrides,
   };
 }
@@ -532,6 +534,7 @@ describe("notification-preference.updated and computeAlertUnreadCount", () => {
       unreadCount: 3,
       unreadMentionCount: 2,
       notificationPreference: "all",
+      favoritedAt: null,
     });
     expect(computeAlertUnreadCount([channel])).toBeGreaterThan(0);
     expect(
@@ -544,21 +547,25 @@ describe("notification-preference.updated and computeAlertUnreadCount", () => {
   it("computes alertUnreadCount respecting all, mentions (including participated Thread replies), and muted", () => {
     const allChannel = channelSummary("cnv_all", "all", {
       notificationPreference: "all",
+      favoritedAt: null,
       unreadCount: 3,
       unreadMentionCount: 1,
     });
     const mentionsChannel = channelSummary("cnv_mentions", "mentions", {
       notificationPreference: "mentions",
+      favoritedAt: null,
       unreadCount: 5,
       unreadMentionCount: 2,
     });
     const mutedChannel = channelSummary("cnv_muted", "muted", {
       notificationPreference: "muted",
+      favoritedAt: null,
       unreadCount: 10,
       unreadMentionCount: 4,
     });
     const dmAll = dmSummary("cnv_dm", "bob", "2026-12-16T12:00:00.000Z", {
       notificationPreference: "all",
+      favoritedAt: null,
       unreadCount: 1,
       unreadMentionCount: 1,
     });
@@ -597,6 +604,7 @@ describe("notification-preference.updated and computeAlertUnreadCount", () => {
     // without double-counting live tracked Threads, and live non-participated Replies count only for "all".
     const reloadedMentions = channelSummary("cnv_mentions_reload", "mentions-reload", {
       notificationPreference: "mentions",
+      favoritedAt: null,
       unreadCount: 4,
       unreadMentionCount: 1,
       unreadThreadReplyCount: 2,
@@ -604,6 +612,7 @@ describe("notification-preference.updated and computeAlertUnreadCount", () => {
     });
     const reloadedAll = channelSummary("cnv_all_reload", "all-reload", {
       notificationPreference: "all",
+      favoritedAt: null,
       unreadCount: 1,
       unreadMentionCount: 0,
       unreadThreadReplyCount: 2,
