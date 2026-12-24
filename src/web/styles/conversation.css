@@ -1424,14 +1424,11 @@ ul.markdown-list ul.markdown-list {
 
 .voice-recorder {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
   margin: 0;
   padding: var(--space-2) var(--space-3);
-}
-
-.voice-recorder-status:not(:has(+ .voice-recorder-time)) {
-  margin-right: auto;
 }
 
 .voice-recorder-status {
@@ -1443,7 +1440,13 @@ ul.markdown-list ul.markdown-list {
 }
 
 .voice-recorder-time {
-  margin-right: auto;
+  white-space: nowrap;
+}
+
+.voice-recorder-actions {
+  display: flex;
+  gap: var(--space-2);
+  margin-left: auto;
 }
 
 .voice-recorder-dot {

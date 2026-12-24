@@ -105,14 +105,16 @@ function RecordingControls({
           {audioTime(state.elapsedMs)} / {audioTime(VOICE_MESSAGE_MAX_MS)}
         </span>
       ) : null}
-      <button type="button" className="button button--ghost" onClick={cancel}>
-        Cancel
-      </button>
-      {recording ? (
-        <button type="button" className="button button--primary" ref={doneRef} onClick={finish}>
-          Done
+      <span className="voice-recorder-actions">
+        <button type="button" className="button button--ghost" onClick={cancel}>
+          Cancel
         </button>
-      ) : null}
+        {recording ? (
+          <button type="button" className="button button--primary" ref={doneRef} onClick={finish}>
+            Done
+          </button>
+        ) : null}
+      </span>
     </div>
   );
 }
