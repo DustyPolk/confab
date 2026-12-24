@@ -74,7 +74,9 @@ function refusal(result: Refusal): Response {
     case "rate_limited":
       return rateLimitedResponse(
         result.retryAfterSeconds,
-        "Too many requests. The import can go on shortly.",
+        result.retryAfterSeconds < 60
+          ? "Too many requests. The import can go on shortly."
+          : `Too many requests. The import can go on in ${Math.ceil(result.retryAfterSeconds / 60)} min.`,
       );
   }
 }

@@ -25,6 +25,13 @@ import { RESERVED_CHANNEL_SLUG } from "../../shared/validation";
 import { validateReactionEmoji } from "../../shared/reactions";
 import { isActiveAdmin, isActiveMember } from "./auth";
 import { isSlugTaken, takeOverPreviousSlug } from "./channels";
+import type { RateLimited } from "./channel-content";
+import {
+  channelCreateRateLimitBucket,
+  consumeRateLimit,
+  wouldAllowRateLimits,
+  type RateLimitOptions,
+} from "./rate-limit";
 import { initializeConversationReadPosition, registerThreadParticipant } from "./read-state";
 import { indexMessageForSearch } from "./search-index";
 import type { DomainSqlStorage } from "./sql-storage";
@@ -262,13 +269,44 @@ function personOf(sql: DomainSqlStorage, importId: string, key: string): string 
   );
 }
 
-function freeSlug(sql: DomainSqlStorage, name: string): string {
+/** Whether a Channel has the name that the Admin can't see. Those of an import that isn't published are the Admin's own. */
+function isHiddenSlug(sql: DomainSqlStorage, slug: string, userId: string): boolean {
+  return (
+    sql
+      .exec(
+        `SELECT 1 AS found FROM channels c
+          WHERE c.slug = ? AND c.visibility = 'private'
+            AND NOT EXISTS (SELECT 1 FROM channel_members m WHERE m.conversation_id = c.conversation_id AND m.user_id = ?)
+            AND NOT EXISTS (
+              SELECT 1 FROM slack_import_channels i JOIN slack_imports s ON s.id = i.import_id
+               WHERE i.conversation_id = c.conversation_id AND s.status != 'published')`,
+        slug,
+        userId,
+      )
+      .toArray().length > 0
+  );
+}
+
+/**
+ * A free name. Another name than Slack's can tell that a private Channel exists, so each of those counts against
+ * the limit for creating Channels. A wrong guess costs nothing, so this limits what an Admin learns, not how many
+ * names they try (SECURITY.md, "Known limits").
+ */
+function freeSlug(
+  sql: DomainSqlStorage,
+  name: string,
+  countHidden: (slug: string) => RateLimited | null,
+): string | RateLimited {
   const base = slugFromSlack(name);
   for (let attempt = 0; ; attempt += 1) {
     const suffix = attempt === 0 ? "" : attempt === 1 ? "-slack" : `-slack-${attempt}`;
     const slug = `${base.slice(0, 50 - suffix.length).replace(/-$/, "")}${suffix}`;
     if (slug !== RESERVED_CHANNEL_SLUG && !isSlugTaken(sql, slug)) {
       return slug;
+    }
+    const limited = countHidden(slug);
+    if (limited !== null) {
+      return limited;
     }
   }
 }
@@ -279,16 +317,32 @@ export function addSlackChannels(
   input: SlackImportRef & {
     channels: readonly SlackChannel[];
     newConversationId: () => string;
+    channelCreateLimit: Omit<RateLimitOptions, "bucket">;
   },
   nowMs: number,
-): AddToSlackImportResult {
+): AddToSlackImportResult | RateLimited {
   const access = admit(sql, input, ["importing"]);
   if (access.status !== "ok") {
     return access;
   }
+  const limit = { bucket: channelCreateRateLimitBucket(input.actingUserId), ...input.channelCreateLimit };
+  /** Null while the limit isn't reached. */
+  const count = (): RateLimited | null => {
+    const { allowed, retryAfterSeconds } = consumeRateLimit(sql, limit, nowMs);
+    return allowed ? null : { status: "rate_limited", retryAfterSeconds };
+  };
+  const countHidden = (slug: string): RateLimited | null =>
+    isHiddenSlug(sql, slug, input.actingUserId) ? count() : null;
   for (const channel of input.channels) {
     if (findChannel(sql, input.importId, channel.key) !== null) {
       continue;
+    }
+    // Once the limit is reached, a free name is refused like a taken one. Otherwise the refusal would tell.
+    const refused = wouldAllowRateLimits(sql, [limit], nowMs) ? null : count();
+    const slug = refused ?? freeSlug(sql, channel.name, countHidden);
+    if (typeof slug !== "string") {
+      // The Channels before it stay, and the others can be sent again later.
+      return slug;
     }
     const conversationId = input.newConversationId();
     const createdAt = new Date(Math.min(channel.created * 1000, nowMs)).toISOString();
@@ -301,7 +355,7 @@ export function addSlackChannels(
       `INSERT INTO channels (conversation_id, slug, visibility, is_general, created_at, topic)
        VALUES (?, ?, 'private', 0, ?, ?)`,
       conversationId,
-      freeSlug(sql, channel.name),
+      slug,
       createdAt,
       channel.topic?.trim() ?? null,
     );

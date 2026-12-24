@@ -2504,7 +2504,9 @@ calls these routes one after another (ADR-0020). All are for Admins only and sha
 - **Status:** `importing`, `publishing`, `published`, or `removing`. A request that doesn't fit it is `409 slack_import_wrong_step`.
 - **Before it is published** its Channels are private and have no members, so nobody can find or open them. Their names are taken.
 - **People** whose email address a Member has are that Member. The others have an ID that starts with `imp_`, and no Membership.
-- **Channels** are always new: `general` becomes `general-slack`. Members who were in one on Slack join it when it is published.
+- **Channels** are always new: `general` becomes `general-slack`. A name that a private Channel has which the Admin
+  isn't in counts against `CHANNEL_CREATE_RATE_LIMIT_*`. Once that is reached, more Channels are `429`, whatever their name.
+  Members who were in one on Slack join it when it is published.
   One that was archived is archived here.
 - **Messages** have an ID that starts with `msg_imp.` and show "From Slack". They keep their dates (none in the future), Threads, and
   Reactions, except those with an emoji that Confab doesn't have. A Reply without its root becomes a Message of the Channel.

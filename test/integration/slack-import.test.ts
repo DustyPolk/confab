@@ -348,6 +348,37 @@ describe("Slack import", () => {
     expect(app).toBeDefined();
   });
 
+  it("tells an Admin at most 10 names of private Channels in 15 minutes", async () => {
+    const { app, ada, bob, at } = await setUp();
+    const { client: cleo } = await joinViaInvite(app, ada, { handle: "cleo", email: "cleo@example.test" });
+    // Bob has 8 private Channels and Cleo 4. Ada is in one of Bob's.
+    const secret = Array.from({ length: 12 }, (_, i) => `secret-${i}`);
+    const ids: string[] = [];
+    for (const [i, slug] of secret.entries()) {
+      const response = await (i < 8 ? bob : cleo).post("/api/channels", { json: { slug, visibility: "private" } });
+      expect(response.status).toBe(201);
+      ids.push(response.json<{ channel: { id: string } }>().channel.id);
+    }
+    const adaId = (await ada.get("/api/auth/me")).json<{ user: { id: string } }>().user.id;
+    expect((await bob.post(`/api/channels/${ids[0]}/members`, { json: { userId: adaId } })).status).toBeLessThan(300);
+
+    // Names that are free, or that Ada sees, cost nothing: not even many of them, or the import's own.
+    const own = Array.from({ length: 30 }, (_, i) => channel(`D${i}`, i < 15 ? "same" : "secret-0"));
+    await post(ada, `${at}/channels`, { channels: own });
+    const channels = secret.slice(1).map((slug, i) => channel(`S${i}`, slug));
+    const { error } = await post<{ error: { message: string } }>(ada, `${at}/channels`, { channels }, 429);
+    expect(error.message).toBe("Too many requests. The import can go on in 15 min.");
+    const [found] = (await ada.get(base)).json<{ imports: SlackImport[] }>().imports;
+    expect(found!.channels.filter(({ slug }) => /^secret-[1-9]\d*-slack$/.test(slug))).toHaveLength(10);
+    // It is one limit for both, and doing it over doesn't start it again.
+    expect((await ada.post("/api/channels", { json: { slug: "mine", visibility: "public" } })).status).toBe(429);
+    await remove(ada, at);
+    const { import: next } = await post<{ import: SlackImport }>(ada, "", { source });
+    await post(ada, `/${next.id}/channels`, { channels: channels.slice(-1) }, 429);
+    // Refused as well, or the answer would tell which names are taken.
+    await post(ada, `/${next.id}/channels`, { channels: [channel("F", "free")] }, 429);
+  });
+
   it("dates no Channel in the future, and cuts a long name that is taken at a whole word", async () => {
     const { app, ada, at } = await setUp();
     const long = `${"b".repeat(43)}-c`;
