@@ -43,6 +43,7 @@ import {
   uploadPendingAttachment,
   type UploadAttachmentOptions,
   type UploadedAttachment,
+  videoBytes,
 } from "./attachments";
 import {
   avatarPath,
@@ -299,6 +300,7 @@ export {
   uploadAttachment,
   uploadAvatar,
   uploadPendingAttachment,
+  videoBytes,
   waitForRealtimeEvent,
   waitForSessionRevoked,
   waitForSetupInfo,

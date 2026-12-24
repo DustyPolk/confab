@@ -7,16 +7,9 @@ import { useEffect, useRef, useState } from "react";
 
 import { audioTime } from "./audio-time";
 import { PauseIcon, PlayIcon } from "./Icons";
+import { claimPlayback, releasePlayback } from "./playback";
 
 const SPEEDS = [1, 1.5, 2] as const;
-
-/** Only one plays at a time. */
-let playing: HTMLAudioElement | null = null;
-
-/** Before a recording, which would pick it up. */
-export function pauseAudio(): void {
-  playing?.pause();
-}
 
 export function AudioPlayer({
   src,
@@ -39,12 +32,7 @@ export function AudioPlayer({
 
   useEffect(() => {
     const audio = audioRef.current;
-    return () => {
-      audio?.pause();
-      if (playing === audio) {
-        playing = null;
-      }
-    };
+    return () => releasePlayback(audio);
   }, []);
 
   function fail(): void {
@@ -68,10 +56,7 @@ export function AudioPlayer({
       audio.pause();
       return;
     }
-    if (playing !== audio) {
-      pauseAudio();
-    }
-    playing = audio;
+    claimPlayback(audio);
     audio.playbackRate = speed;
     audio.play().catch((error: unknown) => {
       // Pausing before it started also ends up here.

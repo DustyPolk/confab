@@ -9,6 +9,11 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 
 ## [Unreleased]
 
+### Added
+
+- Videos play inside Confab. MP4, MOV, and WebM files, which include the videos of iPhones, show a player with the first
+  picture instead of only a download. When the browser can't play one, it says so and the download stays.
+
 ### Changed
 
 - A photo or video sent as an Attachment no longer says where and when it was taken, or with what camera. The browser

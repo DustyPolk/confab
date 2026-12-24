@@ -17,6 +17,7 @@ import {
   formatAttachmentSize,
   isAttachmentExpired,
   isInlinePreviewContentType,
+  isPlayableVideoContentType,
   mediaTypeOf,
   resolveUploadContentType,
   validateAttachmentCandidate,
@@ -73,6 +74,15 @@ describe("attachment media types", () => {
       "",
     ]) {
       expect(isInlinePreviewContentType(contentType), contentType).toBe(false);
+    }
+  });
+
+  it("plays the video that phones and browsers make, and no other type", () => {
+    for (const type of ["video/mp4", "video/quicktime", "video/webm", "Video/MP4; codecs=avc1"]) {
+      expect(isPlayableVideoContentType(type), type).toBe(true);
+    }
+    for (const type of ["video/x-msvideo", "video/", "text/html", "image/svg+xml", "audio/mp4", ""]) {
+      expect(isPlayableVideoContentType(type), type).toBe(false);
     }
   });
 

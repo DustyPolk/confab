@@ -1691,6 +1691,36 @@ ul.markdown-list ul.markdown-list {
   max-width: 100%;
 }
 
+.attachment-video {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  width: 400px;
+  max-width: 100%;
+  margin: 0;
+}
+
+/* One size for every video, so nothing moves when it loads. */
+.attachment-video-element {
+  display: block;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  border-radius: var(--radius-md);
+  /* The browser draws light controls on it, in every theme. */
+  background: rgb(10 10 14);
+}
+
+.attachment-video-error {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+
+.attachment-video-error > p {
+  margin: 0;
+}
+
 .attachment-image-element {
   display: block;
   max-width: 100%;
