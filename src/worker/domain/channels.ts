@@ -211,7 +211,7 @@ export function listJoinedChannels(sql: DomainSqlStorage, userId: string): Chann
  *
  * Known, accepted limitation: slugs are unique across public and private Channels, so
  * `slug_taken` lets any Member confirm a guessed private slug. Creating and renaming
- * share one throttle to curb that.
+ * share one throttle to curb that, and a Slack import counts the names that it finds.
  */
 export function isSlugTaken(sql: DomainSqlStorage, slug: string): boolean {
   return (

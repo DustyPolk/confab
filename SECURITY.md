@@ -224,7 +224,8 @@ Storage are documented by restic but were not run against those providers in thi
   is the data you expect (`docs/deployment.md`, "Restore drill").
 - Known, accepted limitation: Channel slugs are unique across public and private Channels, so a
   Member who tries to create a Channel with a guessed slug learns whether a private Channel with
-  that slug exists.
+  that slug exists. So does an Admin whose Slack import has a Channel with that name. Both count
+  against one limit, by default 10 in 15 minutes.
 - **With email off, an Admin can take over a Member's account with a password reset link.** Somebody has
   to pass the link on, so Confab shows it to the Admin who creates it. An Admin who uses it signs in as
   that Member and can read their private Channels and DMs. Every device where the Member is signed in
