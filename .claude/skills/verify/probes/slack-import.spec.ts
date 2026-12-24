@@ -5,7 +5,12 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
+
+import { readSlackChannels, readSlackMessages, readSlackPeople } from "../../src/shared/slack-import";
+import { inBatches } from "../../src/web/slack-export/batches";
+import { readSlackExport } from "../../src/web/slack-export/read-export";
+import { ZipError } from "../../src/web/slack-export/zip";
 
 import { completeFirstRunSetup, connectRealtime, startApp, type HttpClient, type RunningApp } from "../harness";
 import { makeZip } from "../harness/zip";
@@ -273,5 +278,97 @@ test("only public Channels leave the browser, without Slack's tokens, and their 
     expect(sent.join("\n"), "the Messages were sent").toContain("last one");
     expect(sent.join("\n")).not.toMatch(/private words|hidden-|never-wrote|xoxe|DIALOG/);
     expect(await list.locator("script, img[src=x], [onclick], a[href^=javascript]").count(), "live markup").toBe(0);
+  }, { env: NO_RATE_LIMITS });
+});
+
+/** The same on every run, so that a failure can be seen again. */
+let seed = 7;
+const rnd = (n: number): number => ((seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) >>> 8) % n;
+const stamp = (n: number, micro = 100): string => `${1_600_000_000 + n}.${String(micro).padStart(6, "0")}`;
+const slackMessage = (n: number, text: string, more: object = {}) => ({ type: "message", user: "U1", text, ts: stamp(n), ...more });
+const readZip = (buffer: Buffer) => readSlackExport(new Blob([new Uint8Array(buffer)]), () => {}, new AbortController().signal);
+const section = (page: Page) => page.getByRole("region", { name: "Import from Slack" });
+const choose = (page: Page, buffer: Buffer) =>
+  page.getByLabel("Slack export file").setInputFiles({ name: "e.zip", mimeType: "application/zip", buffer });
+
+test("whatever is in an export, the server takes what the browser makes of it", async () => {
+  test.setTimeout(60_000);
+  const junk: (() => unknown)[] = [
+    () => null, () => 5, () => "", () => [], () => ({}), () => true, () => "x".repeat(300), () => "\ud800 lone", () => "\u0000\u0007\u2028",
+    () => "```".repeat(5000), () => "👩‍👩‍👧".repeat(9000), () => "a b\n".repeat(9000), () => "```\n" + "code ".repeat(5000), () => "\u200b", () => "\u3164",
+    () => "<@U1> <#C1|> <!x> <|> <https://a|> <https://a.test/`b`|`c` *d*>", () => ":+1::skin-tone-9: :__proto__:", () => -1, () => 1e99,
+    () => stamp(rnd(500), rnd(999999)), () => "9999999999.999999", () => "U1", () => ["U1", 4, null], () => [{ name: "+1", users: ["U1"] }, { name: "constructor", users: ["U1", "U1"] }],
+    () => [{ text: "part", from_url: "https://a.test" }, { is_share: true, text: "q\nq" }, { fields: [{ title: 1 }] }],
+  ];
+  const any = () => junk[rnd(junk.length)]!();
+  const keys = ["user", "text", "subtype", "thread_ts", "edited", "reactions", "files", "attachments", "blocks", "username", "bot_id", "bot_profile", "user_profile", "comment", "hidden"];
+  const crashes: string[] = [];
+  for (let round = 0; round < 150; round += 1) {
+    const day = () => Array.from({ length: 1 + rnd(12) }, () => {
+      const m: any = slackMessage(rnd(30), "hi", { ts: stamp(rnd(30), rnd(3) === 0 ? 999_998 + rnd(2) : rnd(5)) });
+      for (let k = rnd(4); k > 0; k -= 1) m[keys[rnd(keys.length)]!] = any();
+      return m;
+    });
+    const users = [{ id: "U1", name: "ada" }, { id: "U2", name: any(), profile: { real_name: any(), display_name: any(), email: any() } }, any()];
+    const channels = [{ id: "C1", name: "one", created: any(), members: any(), topic: { value: any() }, purpose: any(), is_archived: any() }, { id: "C2", name: any() }, any()];
+    const buffer = makeZip({ "users.json": users, "channels.json": channels, "dms.json": JSON.stringify(any()), "one/2020-01-01.json": day(), "one/2020-01-02.json": day(), "C2/2020-01-01.json": rnd(5) ? day() : JSON.stringify(any()) });
+    try {
+      const file = await readZip(buffer);
+      for (const people of inBatches(file.people, 200)) expect(readSlackPeople({ people }), `people ${round}`).toMatchObject({ ok: true });
+      const people = new Set(file.people.map(({ key }) => key));
+      for (const batch of inBatches(file.channels.map(({ messages: _, ...c }) => c), 50))
+        expect(readSlackChannels({ channels: batch }), `channels ${round}`).toMatchObject({ ok: true });
+      for (const { key, messages } of file.channels) {
+        const list = [];
+        for await (const d of file.readMessages(key, "")) list.push(...d);
+        expect(list.length).toBe(messages);
+        for (const batch of inBatches(list, 200))
+          expect(readSlackMessages(JSON.parse(JSON.stringify({ channel: key, messages: batch }))), `messages ${round}`).toMatchObject({ ok: true });
+        expect(list.every(({ author }) => people.has(author))).toBe(true);
+        // From any place, the rest is the same.
+        const at = rnd(list.length + 1);
+        const rest = [];
+        for await (const d of file.readMessages(key, list[at - 1]?.ts ?? "")) rest.push(...d);
+        expect(rest).toEqual(list.slice(at));
+      }
+    } catch (error: any) {
+      if (error.matcherResult) throw error;
+      crashes.push(`${round}: ${error.constructor.name} ${String(error.message).slice(0, 90)}`);
+    }
+  }
+  expect(crashes.filter((c) => !c.includes("ZipError"))).toEqual([]);
+});
+
+test("a damaged file is refused in words, whatever byte is wrong", async () => {
+  test.setTimeout(60_000);
+  const good = makeZip({ "users.json": [{ id: "U1", name: "a" }], "channels.json": [{ id: "C1", name: "one" }], "one/2020-01-01.json": Array.from({ length: 50 }, (_, n) => slackMessage(n, `note ${n}`)) }, { zip64: true });
+  const plain = makeZip({ "users.json": [{ id: "U1", name: "a" }], "channels.json": [{ id: "C1", name: "one" }], "one/2020-01-01.json": [slackMessage(1, "x")] });
+  const seen: Record<string, number> = {};
+  for (let round = 0; round < 500; round += 1) {
+    const bytes = Buffer.from(round % 2 ? good : plain);
+    for (let k = 0; k <= rnd(3); k += 1) bytes[rnd(bytes.length)] = rnd(4) ? rnd(256) : 255;
+    let result = "read";
+    try { await readZip(rnd(6) ? bytes : bytes.subarray(0, rnd(bytes.length))); }
+    catch (error: any) { result = error instanceof ZipError ? "ZipError" : `${error.constructor.name}: ${error.message}`; }
+    seen[result] = (seen[result] ?? 0) + 1;
+  }
+  console.log(JSON.stringify(seen));
+  expect(Object.keys(seen).sort()).toEqual(["ZipError", "read"]);
+});
+
+test("two tabs that send the same file at once store it once", async ({ page, context }) => {
+  test.setTimeout(60_000);
+  await withApp(async (app) => {
+    const { admin } = await buildWorld(app, "other");
+    const zip = (count: number) => makeZip({ "users.json": [{ id: "U1", name: "ada" }], "channels.json": [{ id: "C1", name: "busy" }], "busy/2020-01-01.json": Array.from({ length: count }, (_, n) => slackMessage(n, `note ${n}`)) });
+    await signInThroughUi(page, app, admin.email, admin.password);
+    await page.goto(app.url("/admin/workspace"));
+    const other = await context.newPage();
+    await other.goto(app.url("/admin/workspace"));
+    const button = (p: Page, name: string) => section(p).getByRole("button", { name, exact: true });
+    for (const p of [page, other]) { await choose(p, zip(3000)); await expect(button(p, "Import")).toBeVisible(); }
+    await Promise.all([button(page, "Import").click(), button(other, "Import").click()]);
+    for (const p of [page, other]) await expect(section(p).getByTestId("slack-import")).toContainText("3,000 messages", { timeout: 30_000 });
+    expect(ok(await admin.client.get(BASE)).json<any>().imports.map((i: any) => i.channels[0].messages)).toEqual([3000]);
   }, { env: NO_RATE_LIMITS });
 });

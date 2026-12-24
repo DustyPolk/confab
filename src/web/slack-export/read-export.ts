@@ -52,7 +52,7 @@ function line(value: string, max: number): string | null {
 }
 
 const nameOf = (...candidates: unknown[]): string =>
-  candidates.map((name) => line(text(name), SLACK_IMPORT_NAME_MAX_LENGTH)).find((name) => name !== null) ??
+  candidates.map((name) => line(withoutToken(text(name)), SLACK_IMPORT_NAME_MAX_LENGTH)).find((name) => name !== null) ??
   "Unknown person";
 
 /** What people write. Everything else with a subtype is a notice, such as "Ada joined". */
@@ -114,6 +114,29 @@ function hashOf(value: string): string {
   return hash.toString(36);
 }
 
+const escape = (value: string): string =>
+  value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+/** A piece of rich text, as Slack writes it in the text of a Message. */
+function textOfPiece(piece: Raw): string {
+  switch (piece.type) {
+    case "link":
+      return `<${escape(text(piece.url))}${text(piece.text) === "" ? "" : `|${escape(text(piece.text))}`}>`;
+    case "user":
+      return `<@${text(piece.user_id)}>`;
+    case "channel":
+      return `<#${text(piece.channel_id)}>`;
+    case "usergroup":
+      return `<!subteam^${text(piece.usergroup_id)}>`;
+    case "broadcast":
+      return `<!${text(piece.range)}>`;
+    case "emoji":
+      return `:${text(piece.name)}:`;
+    default:
+      return escape(text(piece.text));
+  }
+}
+
 /** The text of a Message that has only `blocks`, as those of apps can. */
 function textOfBlocks(value: unknown): string {
   if (Array.isArray(value)) {
@@ -121,6 +144,9 @@ function textOfBlocks(value: unknown): string {
   }
   if (!isObject(value)) {
     return "";
+  }
+  if (/^rich_text_(section|quote|preformatted)$/.test(text(value.type))) {
+    return objects(value.elements).map(textOfPiece).join("");
   }
   if (typeof value.text === "string") {
     return value.text;
@@ -194,7 +220,7 @@ class ExportReader {
       const paths = days.get(`${this.folder}${text(channel.name)}`) ?? days.get(`${this.folder}${key}`) ?? [];
       this.#days.set(key, paths.sort());
       const about = text(object(channel.topic).value) || text(object(channel.purpose).value);
-      const topic = line(slackToMarkdown(about, this.#names), SLACK_IMPORT_TOPIC_MAX_LENGTH);
+      const topic = line(slackToMarkdown(about, this.#names, false), SLACK_IMPORT_TOPIC_MAX_LENGTH);
       return {
         key,
         name: line(text(channel.name), SLACK_IMPORT_NAME_MAX_LENGTH) ?? key,
@@ -279,7 +305,7 @@ class ExportReader {
     const convert = (value: unknown): string => slackToMarkdown(text(value), this.#names);
     if (attachment.is_share === true || attachment.is_msg_unfurl === true) {
       // Another Message, which the text need not link to.
-      const author = line(text(attachment.author_name), SLACK_IMPORT_NAME_MAX_LENGTH);
+      const author = line(withoutToken(text(attachment.author_name)), SLACK_IMPORT_NAME_MAX_LENGTH);
       const words = convert(attachment.text) || convert(attachment.fallback);
       return [
         [author, words].filter(Boolean).join(": ").replace(/^/gm, "> "),

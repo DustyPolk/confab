@@ -9,6 +9,9 @@ export interface SlackNames {
 /** Mark where something finished waits, so that no later step changes it. Private-use characters, removed from the text before. */
 const OPEN = "\uE000";
 const CLOSE = "\uE001";
+/** An asterisk that is formatting. Those that are left in the text stand for themselves. */
+const STAR = "\uE002";
+const RESERVED = /[\uE000-\uE002]/g;
 
 const unescape = (text: string): string =>
   text.replace(/&(amp|lt|gt);/g, (_, name: string) => ({ amp: "&", lt: "<", gt: ">" })[name]!);
@@ -54,23 +57,28 @@ function convertReference(reference: string, names: SlackNames, standsAlone: boo
 
 /** `*bold*` and `~struck~`, which count only around words. */
 const BOLD =
-  /(^|[\s([{"'“‘_~>—-])\*(?=[^\s*])([^*\n]*)(?<=\S)\*(?=$|[\s)\]}"'”’.,!?:;_~—-])/gm;
+  /(^|&gt;|[\s([{"'“‘_~>—-])\*(?=[^\s*])([^*\n]*)(?<=\S)\*(?=$|[\s)\]}"'”’.,!?:;_~—-])/gm;
 const STRUCK =
-  /(^|[\s([{"'“‘_*>—-])~(?=[^\s~])([^~\n]*)(?<=\S)~(?=$|[\s)\]}"'”’.,!?:;_*—-])/gm;
+  /(^|&gt;|[\s([{"'“‘_*\uE002>—-])~(?=[^\s~])([^~\n]*)(?<=\S)~(?=$|[\s)\]}"'”’.,!?:;_*\uE002—-])/gm;
 const EMOJI = /(?<![A-Za-z0-9]):([a-z0-9_+'-]+(?:::skin-tone-[2-6])?):/g;
 
 export const convertEmoji = (text: string): string =>
   text.replace(EMOJI, (whole, name: string) => emojiOf(name) ?? whole);
 
-export function slackToMarkdown(source: string, names: SlackNames): string {
+/** Without `formatting` for what Confab shows as plain text, such as a topic. */
+export function slackToMarkdown(source: string, slackNames: SlackNames, formatting = true): string {
+  const names: SlackNames = {
+    person: (key) => slackNames.person(key)?.replace(RESERVED, ""),
+    channel: (key) => slackNames.channel(key)?.replace(RESERVED, ""),
+  };
   const kept: string[] = [];
   const keep = (text: string): string => `${OPEN}${kept.push(text) - 1}${CLOSE}`;
   /** Code has no formatting, but Slack marks the links in it all the same. */
   const code = (text: string): string =>
     withoutToken(unescape(text.replace(/<([^<>|]*)(?:\|([^<>]*))?>/g, (_, target: string, label?: string) => label ?? target)));
 
-  const text = source
-    .replace(/[\uE000\uE001]/g, "")
+  const parsed = source
+    .replace(RESERVED, "")
     .replace(/\r\n?/g, "\n")
     .replace(/\n?```\n?([\s\S]*?)\n?```\n?/g, (whole, inner: string, at: number, all: string) => {
       const before = at === 0 ? "" : "\n";
@@ -81,9 +89,16 @@ export function slackToMarkdown(source: string, names: SlackNames): string {
     .replace(/<([^<>\n]+)>/g, (whole, reference: string, at: number, all: string) => {
       const next = all.slice(at + whole.length, at + whole.length + 8);
       return keep(convertReference(reference, names, /^[.,;:!?)]*(\s|$)/.test(next)));
-    })
-    .replace(BOLD, "$1**$2**")
-    .replace(STRUCK, "$1~~$2~~")
+    });
+  const text = (
+    formatting
+      ? parsed
+          .replace(BOLD, `$1${STAR}${STAR}$2${STAR}${STAR}`)
+          .replace(STRUCK, "$1~~$2~~")
+          .replace(/(?<=\S)\*|\*(?=\S)/g, "\\*")
+          .replaceAll(STAR, "*")
+      : parsed
+  )
     .replace(/^([ \t]*)[•◦▪]\uFE0E?[ \t]+/gm, "$1- ")
     // Everything after it is a quote.
     .replace(/^&gt;&gt;&gt;\s?([\s\S]*)/m, (_, rest: string) => rest.replace(/^/gm, "&gt; "));
