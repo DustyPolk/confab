@@ -1,7 +1,7 @@
 /** The times that "Remind me" offers, in a time zone that changes its clocks. */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { readLocalInput, reminderChoices, toLocalInput } from "../../src/web/reminder-times";
+import { readLocalInput, reminderChoices, reminderText, toLocalInput } from "../../src/web/reminder-times";
 
 const zone = process.env.TZ;
 beforeAll(() => {
@@ -31,6 +31,12 @@ describe("the times of a Reminder", () => {
       "remind-tomorrow": "2026-11-01T14:00:00.000Z",
       "remind-monday": "2026-11-02T14:00:00.000Z",
     });
+  });
+
+  it("say the year when it isn't this one", () => {
+    const now = new Date("2026-12-24T12:00:00.000Z");
+    expect(reminderText("2026-12-28T14:00:00.000Z", now)).not.toContain("2026");
+    expect(reminderText("2027-12-23T14:00:00.000Z", now)).toContain("2027");
   });
 
   it("name the Monday after today, a week on when today is one", () => {

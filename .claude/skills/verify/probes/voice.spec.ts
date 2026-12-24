@@ -1,4 +1,7 @@
-/** Voice messages: what is heard is what was recorded, and losing the Channel ends both recording and listening. */
+/**
+ * Voice messages: what is heard is what was recorded, losing the Channel ends both recording and listening, the
+ * microphone is never left on, and a recording survives a failed upload.
+ */
 import { devices, expect, test, type Page } from "@playwright/test";
 
 import { signInThroughUi, waitForRealtimeConnected, withApp } from "../browser/support";
@@ -92,5 +95,61 @@ test("losing the Channel turns the microphone off, and nothing is uploaded", asy
     await expect(recorder(page)).toHaveCount(0);
     await expect.poll(microphone).toBe("ended");
     expect(uploads).toEqual([]);
+  }, { env: NO_RATE_LIMITS });
+});
+
+test("a late yes leaves no microphone on, an unplugged one keeps the recording, and a failed upload can be tried again", async ({ page }) => {
+  await withApp(async (app) => {
+    const { alice, secret } = await buildWorld(app, "mark");
+    await page.addInitScript(() => {
+      const tracks: MediaStreamTrack[] = [];
+      const real = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+      Object.assign(window, { tracks, asked: Promise.resolve() });
+      navigator.mediaDevices.getUserMedia = async (constraints) => {
+        await (window as unknown as { asked: Promise<void> }).asked;
+        const stream = await real(constraints);
+        tracks.push(...stream.getTracks());
+        return stream;
+      };
+    });
+    const microphones = () =>
+      page.evaluate(() => (window as unknown as { tracks: MediaStreamTrack[] }).tracks.map(({ readyState }) => readyState));
+    const ask = () => page.evaluate(() => void Object.assign(window, { asked: new Promise((yes) => Object.assign(window, { yes })) }));
+    const sayYes = () => page.evaluate(() => (window as unknown as { yes: () => void }).yes());
+    const record = page.getByRole("button", { name: "Record voice message" });
+    const draft = page.getByTestId("attachment-draft");
+    await signInThroughUi(page, app, alice.email, alice.password);
+    await page.goto(app.url("/channels/mark-room"));
+    await waitForRealtimeConnected(page);
+
+    // Cancelled, and then left, while the browser still asks.
+    await ask();
+    await record.click();
+    await recorder(page).getByRole("button", { name: "Cancel" }).click();
+    await sayYes();
+    await expect.poll(microphones).toEqual(["ended"]);
+    await ask();
+    await record.click();
+    await page.getByRole("link", { name: "general" }).click();
+    await sayYes();
+    await expect.poll(microphones).toEqual(["ended", "ended"]);
+    await expect(recorder(page)).toHaveCount(0);
+
+    await page.getByRole("link", { name: "mark-room" }).click();
+    await page.route("**/api/attachments", (route) => route.abort());
+    await record.click();
+    await expect(recorder(page)).toContainText("0:01");
+    // Stopping a track fires no event, but its recorder ends as it does when the microphone is unplugged.
+    await page.evaluate(() => (window as unknown as { tracks: MediaStreamTrack[] }).tracks.at(-1)!.stop());
+    await expect(recorder(page)).toHaveCount(0);
+    await expect(draft).toHaveAttribute("data-attachment-state", "failed");
+    await page.unroute("**/api/attachments");
+    await draft.getByRole("button", { name: /retry/i }).click();
+    await expect(draft).toHaveAttribute("data-attachment-state", "uploaded");
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await expect(page.getByTestId("attachment-audio")).toBeVisible();
+    const { voiceDurationMs } = (await allMessages(alice.client, secret.channelId!)).at(-1)!.attachments[0]!;
+    expect(voiceDurationMs).toBeGreaterThanOrEqual(1000);
+    expect(voiceDurationMs).toBeLessThan(4000);
   }, { env: NO_RATE_LIMITS });
 });
