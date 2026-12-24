@@ -274,7 +274,7 @@ export function MentionsPage({
         }
         return;
       }
-      if (event.type === "reaction.updated") {
+      if (event.type === "reaction.updated" || event.type === "link-preview.updated") {
         const current = itemsRef.current;
         if (
           current !== null &&

@@ -1,5 +1,6 @@
-# Opt-in override: let workerd reach the internet, for outbound email and for
-# push notifications (PUSH_NOTIFICATIONS=true).
+# Opt-in override: let workerd reach the internet, for outbound email, for
+# push notifications (PUSH_NOTIFICATIONS=true), and for Link previews
+# (LINK_PREVIEWS=true).
 #
 # Turn it on for every Compose command, the backup and restore scripts
 # included, by adding this line to env/production.env (which `.env` links to):
@@ -14,9 +15,9 @@
 #
 # What it opens: any TCP or UDP connection from the workerd container to any
 # address the host can reach, on any port. Docker cannot filter by port on its
-# own. Confab only connects to SMTP_HOST:SMTP_PORT and, with push on, to the
-# browsers' push services on port 443, and workerd itself refuses
-# connections to loopback, private, and link-local addresses, but neither of
+# own. Confab only connects to SMTP_HOST:SMTP_PORT, with push on to the
+# browsers' push services on port 443, and with Link previews on to websites on
+# ports 80 and 443, and workerd itself refuses connections to loopback, private, and link-local addresses, but neither of
 # those is a firewall. The bridge's Linux interface is pinned to the name
 # `confab-egress` so a host firewall rule can match it and keeps matching
 # after the network is recreated. See docs/deployment.md, "Outbound email".

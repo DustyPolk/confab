@@ -395,6 +395,17 @@ export type ChannelMention = "channel" | "here";
  * parent Thread state is carried by `ThreadResponse.threadState`; they are
  * recomputed per receiving Member for realtime events, just like Reactions.
  */
+/** What the web page behind a Message's first link says about itself. Has a title, a picture, or both. */
+export interface LinkPreview {
+  id: string;
+  /** The link as the Message has it. */
+  url: string;
+  title: string | null;
+  description: string | null;
+  /** The size of the picture in pixels, or null when there is none (`linkPreviewPicturePath`). */
+  picture: { width: number; height: number } | null;
+}
+
 export interface Message {
   id: string;
   conversationId: string;
@@ -419,6 +430,10 @@ export interface Message {
   reactions: ReactionSummary[];
   /** Monotonic Reaction revision used to order snapshots and events. */
   reactionsVersion: number;
+  /** Arrives some time after the Message. Null while there is none, once its author removed it, and on a Tombstone. */
+  linkPreview: LinkPreview | null;
+  /** Counts the changes of `linkPreview`, to order snapshots and events. */
+  linkPreviewVersion: number;
   /**
    * True when this is a root Message and the requesting Member participates in
    * its Thread (root author, Reply author, or mentioned Member); always false

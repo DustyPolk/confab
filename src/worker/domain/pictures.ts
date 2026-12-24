@@ -1,5 +1,5 @@
 /**
- * What the uploads of Avatars and Custom emoji share. An upload is reserved in
+ * What the uploads of Avatars and Custom emoji, and the pictures of Link previews, share. An upload is reserved in
  * `pending_avatars` before its bytes are written to local R2, so one that breaks
  * off leaves nothing: its row expires, and its object is deleted. Objects no
  * longer used wait in `avatar_cleanup`. Both tables are named after the Avatars
@@ -15,7 +15,7 @@ import type { DomainSqlStorage } from "./sql-storage";
  */
 export const PROVISIONAL_CONTENT_TYPE: AvatarContentType = "image/png";
 
-/** An Avatar or Custom emoji, by its own ID. */
+/** An Avatar, Custom emoji, or Link preview, by its own ID. */
 export interface StoredPicture {
   objectKey: string;
   pictureId: string;

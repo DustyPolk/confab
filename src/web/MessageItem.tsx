@@ -5,7 +5,7 @@ import { formatUnreadReplyCount } from "../shared/read-state";
 import { formatThreadReplyCount } from "../shared/threads";
 import { validateMessageComposition } from "../shared/validation";
 import { isWebhookAuthor } from "../shared/webhooks";
-import { ApiRequestError } from "./api";
+import { ApiRequestError, actionErrorMessage } from "./api";
 import { useConnection } from "./connection";
 import { dateText } from "./date-text";
 import { onMessageCommand, type MessageCommand } from "./context-menu/message-commands";
@@ -20,6 +20,7 @@ import {
   TrashIcon,
 } from "./Icons";
 import { LaterMark } from "./later-list";
+import { LinkPreviewCard } from "./LinkPreviewCard";
 import { MarkdownBody } from "./MarkdownBody";
 import { MessageAttachments } from "./MessageAttachments";
 import { QUICK_REACTIONS } from "./quick-reactions";
@@ -61,14 +62,6 @@ function formatEditedTitle(iso: string): string {
     return "Edited";
   }
   return `Edited ${fullText(date)}`;
-}
-
-/** Human-readable error for inline edit/delete forms without echoing Message bodies. */
-function actionErrorMessage(error: unknown, fallback: string): string {
-  if (error instanceof ApiRequestError) {
-    return error.fields?.body ?? error.message;
-  }
-  return fallback;
 }
 
 export interface MessageItemProps {
@@ -745,6 +738,14 @@ export const MessageItem = memo(function MessageItem({
           <MessageAttachments
             attachments={attachments}
             optimisticStatus={optimisticAttachmentStatus}
+          />
+        ) : null}
+        {sentMessage !== null && sentMessage.linkPreview !== null ? (
+          <LinkPreviewCard
+            key={sentMessage.linkPreview.id}
+            messageId={sentMessage.id}
+            preview={sentMessage.linkPreview}
+            removable={sentMessage.author.id === currentUserId && !archived}
           />
         ) : null}
         {isCompactRow && view.body.length === 0 ? laterMark : null}

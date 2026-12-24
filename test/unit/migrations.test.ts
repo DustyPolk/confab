@@ -529,6 +529,8 @@ describe("application migrations", () => {
         SELECT conversation_id, user_low_id FROM dm_conversations
         UNION ALL SELECT conversation_id, user_high_id FROM dm_conversations`);
       db.exec("ALTER TABLE messages ADD COLUMN channel_mention TEXT");
+      db.exec("ALTER TABLE messages ADD COLUMN link_preview_version INTEGER NOT NULL DEFAULT 0");
+      db.exec("CREATE TABLE link_previews (id, message_id, url, title, description, object_key, byte_size, width, height, removed)");
       db.exec("ALTER TABLE message_mentions ADD COLUMN by_handle INTEGER NOT NULL DEFAULT 1");
       db.exec(`
         INSERT INTO workspace (singleton, id, name, created_at, updated_at)

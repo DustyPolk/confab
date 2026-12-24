@@ -27,7 +27,7 @@ import type {
   MessageCreatedEvent,
   MessageDeletedEvent,
   MessageUpdatedEvent,
-  ReactionUpdatedEvent,
+  MessageRefreshedEvent,
   RealtimeEvent,
   ReadStateUpdatedPayload,
 } from "../shared/realtime";
@@ -259,7 +259,7 @@ type StreamMessageEvent =
   | MessageCreatedEvent
   | MessageUpdatedEvent
   | MessageDeletedEvent
-  | ReactionUpdatedEvent;
+  | MessageRefreshedEvent;
 
 interface InternalThreadState {
   readonly rootMessageId: string;
@@ -1654,7 +1654,7 @@ export function createConversationSyncEngine(
       }
       return;
     }
-    // reaction.updated
+    // reaction.updated and link-preview.updated
     if (eventRootId === null) {
       if (known) {
         seedViewerStates([message]);
@@ -1703,7 +1703,7 @@ export function createConversationSyncEngine(
       }
       return;
     }
-    // reaction.updated
+    // reaction.updated and link-preview.updated
     if (eventRootId === null) {
       if (message.id === threadState.rootMessageId) {
         applyThreadRootSnapshot(threadState, message);
@@ -1733,7 +1733,8 @@ export function createConversationSyncEngine(
       event.type !== "message.created" &&
       event.type !== "message.updated" &&
       event.type !== "message.deleted" &&
-      event.type !== "reaction.updated"
+      event.type !== "reaction.updated" &&
+      event.type !== "link-preview.updated"
     ) {
       return;
     }

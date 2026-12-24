@@ -7,10 +7,26 @@ import { expect, test } from "@playwright/test";
 
 import { connectRealtime, sendMessage, sendReply, waitForRealtimeEvent, type HttpClient, type HttpResponse } from "../harness";
 import { withApp } from "../browser/support";
+import { htmlPage, solidPng, startFakeSite, type FakeSite } from "../harness/fake-site";
 import { WRITE_ROUTES } from "../harness/write-routes";
 import { allMessages, buildWorld, evidence, NO_RATE_LIMITS, routes, type Route, type World } from "./lib";
 
 const MARK = "zebraquokka";
+
+/** The page behind the Link preview in the private Channel. */
+let site: FakeSite;
+test.beforeAll(async () => {
+  site = await startFakeSite();
+  site.pages.set("/picture", { headers: { "content-type": "image/png" }, body: solidPng(4, 4) });
+  site.pages.set("/page", htmlPage(`<title>${MARK} page</title><meta property="og:image" content="/picture">`));
+});
+test.afterAll(async () => {
+  await site.stop();
+});
+const options = () => ({
+  env: { ...NO_RATE_LIMITS, LINK_PREVIEWS: "true", LINK_PREVIEW_EXTRA_HOSTS: site.host },
+  mail: {},
+});
 
 /** Parameters that name no Conversation content, so `secret` has no value for them. Say why when you add one. */
 const NOT_CONTENT: Record<string, string> = {
@@ -50,15 +66,15 @@ const contentRoutes = (world: World): Route[] =>
 
 test("every path parameter is known to this probe", async () => {
   await withApp(async (app) => {
-    const { secret } = await buildWorld(app, MARK);
+    const { secret } = await buildWorld(app, MARK, `${site.origin}/page`);
     const unknown = [...new Set(routes().flatMap(params))].filter((name) => !(name in secret) && !(name in NOT_CONTENT));
     expect(unknown, "Add a real value to buildWorld in lib.ts, or a reason to NOT_CONTENT").toEqual([]);
-  }, { env: NO_RATE_LIMITS });
+  }, options());
 });
 
 test("private content answers someone without access exactly like content that does not exist", async () => {
   await withApp(async (app) => {
-    const world = await buildWorld(app, MARK);
+    const world = await buildWorld(app, MARK, `${site.origin}/page`);
     const { alice, mallory, admin, secret } = world;
     const absent = Object.fromEntries(Object.entries(secret).map(([name, id]) => [name, id.slice(0, -6) + "zzzzzz"]));
     const targets = contentRoutes(world);
@@ -87,12 +103,12 @@ test("private content answers someone without access exactly like content that d
     expect(differences.join("\n"), "answers that tell real content from none").toBe("");
     expect(await contentOf(world), "content after the attempts").toEqual(before);
     console.log(`${targets.length} routes, 2 people without access`);
-  }, { env: NO_RATE_LIMITS });
+  }, options());
 });
 
 test("no list, search, or realtime event shows private content", async () => {
   await withApp(async (app) => {
-    const world = await buildWorld(app, MARK);
+    const world = await buildWorld(app, MARK, `${site.origin}/page`);
     const { alice, mallory, admin, generalId, secret } = world;
     const lists = routes().filter((route) => ["member", "admin"].includes(route.auth) && route.method === "GET" && params(route).length === 0);
     const pages = (route: Route): string => (route.path === "/api/search" ? `${route.path}?q=${MARK}` : route.path);
@@ -131,12 +147,12 @@ test("no list, search, or realtime event shows private content", async () => {
     }
     expect(leaks).toEqual([]);
     console.log(`${lists.length} lists; the mark shows to Alice in ${seenByAlice.join(", ")}`);
-  }, { env: NO_RATE_LIMITS });
+  }, options());
 });
 
 test("no session means 401, a Member is refused Admin routes, and another site is refused every change", async () => {
   await withApp(async (app) => {
-    const world = await buildWorld(app, MARK);
+    const world = await buildWorld(app, MARK, `${site.origin}/page`);
     const wrong: string[] = [];
     const check = async (label: string, wanted: number, response: Promise<HttpResponse>): Promise<void> => {
       const { status } = await response;
@@ -153,7 +169,7 @@ test("no session means 401, a Member is refused Admin routes, and another site i
     }
     expect(wrong).toEqual([]);
     console.log(`${routes().length} routes`);
-  }, { env: NO_RATE_LIMITS });
+  }, options());
 });
 
 /** What Alice sees of the private Channel. */

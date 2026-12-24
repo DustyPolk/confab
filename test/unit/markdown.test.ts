@@ -562,6 +562,10 @@ describe("linear-time worst-case inline parsing on 10,000-code-point adversarial
         input: Array.from({ length: 130 }, (_, index) => "`".repeat(index + 1) + " ").join(""),
       },
       { name: "unclosed single backtick before doubles", input: "` " + "``".repeat(4_999) },
+      { name: "broken addresses in each other", input: "-http://[".repeat(1_111) },
+      { name: "broken addresses in each other, then brackets", input: "-http://[".repeat(555) + ")".repeat(5_000) },
+      { name: "broken addresses with spaces", input: "http://[)))) ".repeat(769) },
+      { name: "an address, then brackets", input: `https://x.test/${")".repeat(9_900)}` },
     ];
 
     for (const { name, input } of cases) {
@@ -678,5 +682,50 @@ describe("Custom emoji", () => {
     parseMarkdown(":ab:".repeat(3_000));
     parseMarkdown(`https://x.test/${":ab:".repeat(3_000)}`);
     expect(performance.now() - started).toBeLessThan(500);
+  });
+});
+
+describe("a web address typed as it is", () => {
+  const links = (source: string): Array<[string, string]> =>
+    paragraphNodes(source).flatMap((node) =>
+      node.type === "link" ? [[inlineText(node.children), node.url]] : [],
+    );
+
+  it.each([
+    ["See https://example.com/a_b_c?q=*x*#top, ok", "https://example.com/a_b_c?q=*x*#top"],
+    ["(https://example.com/a_(b))", "https://example.com/a_(b)"],
+    ["HTTP://example.com/@ada!", "HTTP://example.com/@ada"],
+    ['"https://example.com/"', "https://example.com/"],
+    ["https://example.com/<b>", "https://example.com/"],
+    ["https://example.com/a。次", "https://example.com/a"],
+  ])("becomes a link in %s", (source, text) => {
+    expect(links(source)).toEqual([[text, new URL(text).href]]);
+    expect(inlineText(paragraphNodes(source))).toBe(source);
+  });
+
+  it.each(["xhttps://example.com", "https://", "http://[", "ftp://example.com/", "`https://example.com/`", "example.com"])(
+    "stays text in %s",
+    (source) => {
+      expect(links(source)).toEqual([]);
+    },
+  );
+
+  it("takes what a webhook escaped as part of it", () => {
+    expect(links("Log: https://example.com/my\\_build/\\*.")).toEqual([
+      ["https://example.com/my_build/", "https://example.com/my_build/"],
+    ]);
+  });
+
+  it("works inside emphasis, and leaves a link's own label alone", () => {
+    expect(paragraphNodes("**https://example.com/**")).toEqual([
+      { type: "strong", children: [{ type: "link", url: "https://example.com/", children: [{ type: "text", text: "https://example.com/" }] }] },
+    ]);
+    expect(links("[https://example.com/](https://evil.example/)")).toEqual([["https://example.com/", "https://evil.example/"]]);
+  });
+
+  it("is found after one that isn't valid, but not inside it", () => {
+    expect(links("http://[ https://example.com/")).toEqual([["https://example.com/", "https://example.com/"]]);
+    expect(links("http://[。https://example.com/")).toEqual([["https://example.com/", "https://example.com/"]]);
+    expect(links("http://[https://example.com/")).toEqual([]);
   });
 });

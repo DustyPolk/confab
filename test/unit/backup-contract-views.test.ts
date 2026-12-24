@@ -11,10 +11,10 @@ import { insertAttachment, NOW_ISO, openStorageWorkspace } from "./support/stora
  * backup leave that object out.
  */
 describe("backup_contract", () => {
-  it("reports contract version 2 and the delete grace the Worker uses", () => {
+  it("reports contract version 3 and the delete grace the Worker uses", () => {
     const db = openMigrated();
     expect(db.prepare("SELECT version, r2_delete_grace_seconds FROM backup_contract").all()).toEqual([
-      { version: 2, r2_delete_grace_seconds: R2_DELETE_GRACE_SECONDS },
+      { version: 3, r2_delete_grace_seconds: R2_DELETE_GRACE_SECONDS },
     ]);
   });
 
@@ -55,6 +55,7 @@ describe("r2_object_references", () => {
     ).toEqual([
       "attachments.object_key",
       "custom_emoji.object_key",
+      "link_previews.object_key",
       "pending_avatars.object_key",
       "users.avatar_object_key",
     ]);
@@ -77,11 +78,16 @@ describe("r2_object_references", () => {
       `INSERT INTO custom_emoji (id, name, object_key, content_type, byte_size, added_by, created_at)
        VALUES ('emj_1', 'parrot', 'obj_emoji', 'image/gif', 10, 'usr_alice', ?)`,
     ).run(NOW_ISO);
+    db.prepare(
+      `INSERT INTO link_previews (id, message_id, url, title, object_key, content_type, byte_size, width, height, removed, created_at)
+       VALUES ('lnk_1', 'msg_1', 'https://example.com/', 'Example', 'obj_link_preview', 'image/png', 10, 2, 1, 0, ?)`,
+    ).run(NOW_ISO);
 
     expect(db.prepare("SELECT object_key, kind, required FROM r2_object_references ORDER BY object_key").all()).toEqual([
       { object_key: "obj_attached", kind: "attachment", required: 1 },
       { object_key: "obj_avatar", kind: "avatar", required: 1 },
       { object_key: "obj_emoji", kind: "custom_emoji", required: 1 },
+      { object_key: "obj_link_preview", kind: "link_preview", required: 1 },
       // A pending Attachment whose bytes landed exists, and the grace keeps it after its row goes.
       { object_key: "obj_pending", kind: "attachment", required: 1 },
       { object_key: "obj_pending_avatar", kind: "pending_avatar", required: 0 },

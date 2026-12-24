@@ -1295,7 +1295,7 @@ stored records.
   (`` `code` ``), fenced code blocks (triple backticks or tildes, with an optional safe language
   label), blockquotes (`> `, including nested quotes), bullet lists (`- ` or `* `) and numbered
   lists (`1. `), nested by two or more spaces, and links (`[label](url)` with inline
-  formatting in the label). Inline formatting nests, backslash escapes ASCII punctuation (including
+  formatting in the label, or an `http(s)` address typed as it is, without the punctuation that ends the sentence). Inline formatting nests, backslash escapes ASCII punctuation (including
   `\@`, which suppresses a Mention), and malformed or unclosed markers stay literal; headings,
   tables, and images are not part of the subset and remain readable plain text. A list shows the numbers
   that were typed. A number of more than two digits starts no list ("2026. What a year"), and right
@@ -1309,7 +1309,7 @@ stored records.
   declarations are emitted as inert literal text tokens and never interpreted; Markdown image
   syntax (`![alt](url)`) stays literal text and never becomes an `<img>` or link. All text and code
   is escaped by React, and the browser renders no injected `script`, `img`, `iframe`, `embed`, or
-  `object` elements. There are no link previews, embeds, custom emoji, or rich-text editing; plain
+  `object` elements. There are no embeds or rich-text editing; plain
   text stays readable without any formatting, and malformed markup never throws.
 - **Direct Mention rules:** only direct `@handle` tokens resolve, and only to active Members with
   current access to the Conversation — Channel members for Channels and the two active
@@ -1705,7 +1705,7 @@ replay log and mutations remain HTTP-only.
   and a mark says nothing about activity the Member can't see. A connection without a mark gets no such frame.
 - **Event envelope:** every frame is JSON `{ "type": "<event type>", "payload": { … } }`. The
   envelope is extensible: known types are `message.created`, `message.updated`, `message.deleted`,
-  `reaction.updated`, `conversation.updated`, `channel-members.updated`, `read-state.updated`,
+  `reaction.updated`, `link-preview.updated`, `conversation.updated`, `channel-members.updated`, `read-state.updated`,
   `user.updated`, `presence.snapshot`, `presence.updated`, `presence.changed`, `pin.updated`, `project.updated`,
   `task.updated`, `whiteboard.updated`, `note.updated`, `notification-preference.updated`,
   `admin-reset.updated`, `two-factor.updated`, `later.updated`, `alert-settings.updated`, `custom-emoji.added`, `custom-emoji.removed`, `opening.outdated`, and `session.revoked`; ticket 17
@@ -2428,6 +2428,29 @@ A small picture with a name, such as `:party_parrot:`, for everyone in the Works
   `/emoji`. Still pictures are drawn again in the browser, at most 128 pixels wide and high, which also leaves out where a
   photo was taken. A moving one is sent as it is, or refused when it is over 256 KB or 1024 pixels. Pictures stand still for people who asked for less
   motion, load only when in view, and show the name while they can't load. The app keeps trying, less and less often.
+
+## Link previews
+
+A card under a Message with the title, text, and picture of the first web page that it links to. Off unless
+`LINK_PREVIEWS=true` ([ADR-0018](adr/0018-the-server-fetches-pages-for-link-previews.md)). Migration 47 adds `link_previews`.
+
+| Method and path | Access | Behavior |
+| --- | --- | --- |
+| `GET /api/link-previews/:previewId` | Whoever can open the Conversation | The picture, with the sandbox headers of an Attachment and `Cache-Control: private, no-store`. Anything else is `404 link_preview_not_found`. |
+| `DELETE /api/messages/:messageId/link-preview` | The Message's author | Takes the preview off for everyone. Repeating it changes nothing. Others get `403 not_message_author`. Counts against the Message edit limit. |
+
+- **Every Message** has `linkPreview` (`{ id, url, title, description, picture: { width, height } | null }`, or null) and
+  `linkPreviewVersion`, which orders snapshots as `reactionsVersion` does. It is null when the Message is sent. Open tabs get
+  `link-preview.updated`, with the payload of `reaction.updated`, once the page was fetched and when the preview is removed.
+- **When:** after a Member sends or edits a Message, Reply, or DM. Messages of webhooks and bots get none. A link in code
+  doesn't count.
+- **What the page says:** the title from `og:title`, `twitter:title`, or `<title>` (200 characters), the text from
+  `og:description`, `twitter:description`, or `description` (300), and the picture from `og:image` or `twitter:image`. A page
+  without a title gets no preview. A link to a picture shows the picture. The card names the host of the link.
+- **Limits:** five seconds each for the page and the picture, three redirects, the first 512 KB of a page, and a still picture of at
+  most 2 MB and 4096 pixels a side. Eight run at a time. Pictures count toward the storage quota.
+- **When the Message changes:** an edit that changes the first link drops the preview and fetches the new one. A removed preview
+  doesn't come back while that link stays first. Deleting the Message deletes the preview.
 
 ## Renaming and archiving
 

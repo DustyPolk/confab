@@ -24,7 +24,7 @@ import {
   publishMessageCreated,
   publishMessageDeleted,
   publishMessageEdited,
-  publishReactionUpdated,
+  publishMessageRefreshed,
   publishReadStateUpdated,
   publishReplyCreated,
 } from "../../src/worker/realtime/hub";
@@ -490,7 +490,7 @@ for (let count = 0; count < 8; count += 1) {
     failures += 1;
     throw new Error(`reaction failed: ${reacted.status}`);
   }
-  publish("reaction.fanout", () => publishReactionUpdated(state, root.conversationId, root.id));
+  publish("reaction.fanout", () => publishMessageRefreshed(state, "reaction.updated", root.conversationId, root.id));
 }
 for (let count = 0; count < 6; count += 1) {
   const target = count % 2 === 0 ? { id: sent[count + 10]!.id, authorId: sent[count + 10]!.author.id } : replies[count]!;

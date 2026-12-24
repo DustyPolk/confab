@@ -28,6 +28,8 @@ function rootMessage(overrides: Partial<Message> = {}): Message {
     thread: { replyCount: 2, lastReplyAt: null, lastReplyAuthor: null, version: 2 },
     reactions: [],
     reactionsVersion: 0,
+    linkPreview: null,
+    linkPreviewVersion: 0,
     threadParticipant: true,
     unreadReplyCount: 2,
     createdAt: "2026-12-16T12:00:00.000Z",

@@ -247,6 +247,28 @@ export interface GetAvatarDownloadInput {
 }
 
 /**
+ * Fetches the picture of a Link preview. Like an Attachment, the browser must
+ * not keep it: it belongs to a Message that the Member can lose access to.
+ */
+export async function getLinkPreviewPicture(
+  bucket: Pick<AttachmentR2Bucket, "get">,
+  input: GetAvatarDownloadInput,
+): Promise<AttachmentDownloadStream | null> {
+  const object = await bucket.get(input.objectKey);
+  return object === null
+    ? null
+    : {
+        body: object.body,
+        headers: buildSandboxedDownloadHeaders({
+          contentType: input.contentType,
+          contentLength: object.size,
+          contentDisposition: "inline",
+          cacheControl: "private, no-store",
+        }),
+      };
+}
+
+/**
  * Fetches one Avatar image stream from local R2 with immutable private cache
  * headers and sandboxed inline delivery headers. Returns null when missing.
  */

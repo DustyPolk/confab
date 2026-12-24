@@ -41,11 +41,12 @@ import {
   validationErrorResponse,
   type ApiAuthContext,
 } from "../http";
+import { previewLinkOf } from "../link-preview";
 import { pushNewMessage } from "../push";
 import { generateId } from "../security/tokens";
 import { attachmentClaimErrorResponse } from "./attachments";
 
-function messageNotAuthorResponse(action: "edit" | "delete"): Response {
+export function messageNotAuthorResponse(action: "edit" | "delete"): Response {
   return errorResponse(
     403,
     "not_message_author",
@@ -207,6 +208,7 @@ export async function handleConversationMessageSend({
   switch (result.status) {
     case "created": {
       pushNewMessage({ env, ctx, workspace }, result.message.id);
+      previewLinkOf({ env, ctx, workspace }, result.message);
       const responseBody: SendMessageResponse = { message: result.message };
       return jsonResponse(responseBody, { status: 201 });
     }
@@ -296,6 +298,7 @@ async function sendDirectMessage(
   switch (result.status) {
     case "created": {
       pushNewMessage({ env, ctx, workspace }, result.message.id);
+      previewLinkOf({ env, ctx, workspace }, result.message);
       const responseBody: SendDirectMessageResponse = {
         conversation: result.conversation,
         message: result.message,
@@ -340,6 +343,8 @@ async function sendDirectMessage(
  */
 export async function handleMessageEdit({
   request,
+  env,
+  ctx,
   auth,
   workspace,
   params,
@@ -359,6 +364,7 @@ export async function handleMessageEdit({
   });
   switch (result.status) {
     case "edited": {
+      previewLinkOf({ env, ctx, workspace }, result.message);
       const responseBody: MessageMutationResponse = {
         message: result.message,
         rootThread: result.rootThread,
@@ -511,6 +517,7 @@ export async function handleConversationThreadReplySend({
   switch (result.status) {
     case "created": {
       pushNewMessage({ env, ctx, workspace }, result.message.id);
+      previewLinkOf({ env, ctx, workspace }, result.message);
       const responseBody: SendReplyResponse = {
         message: result.message,
         thread: result.thread,

@@ -166,6 +166,10 @@ _Avoid_: Tag, ping
 A Mention of a whole Channel in one word: `@channel` for every member, `@here` for the members who are online.
 _Avoid_: Broadcast, group mention
 
+**Link preview**:
+A card under a **Message** with the title, text, and picture of the first web page that it links to. The server makes it, and the author can remove it.
+_Avoid_: Embed, unfurl, snippet
+
 **Reaction**:
 An emoji response from a Member to a Message.
 _Avoid_: Like, emoji

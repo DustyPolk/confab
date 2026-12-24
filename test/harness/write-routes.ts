@@ -155,6 +155,7 @@ export const WRITE_ROUTES: Readonly<Record<string, WriteRoute>> = {
   "POST /api/conversations/:conversationId/threads/:rootMessageId/replies": { json: message },
   "PATCH /api/messages/:messageId": { json: { body: "Edited" } },
   "DELETE /api/messages/:messageId": {},
+  "DELETE /api/messages/:messageId/link-preview": {},
   "POST /api/messages/:messageId/reactions": { json: { emoji: "👍" } },
   "DELETE /api/messages/:messageId/reactions/:emoji": {},
 

@@ -65,6 +65,7 @@ A one-minute walkthrough. Select the preview for the full-quality video, or reco
 - **Custom status:** an emoji, a short text, or both beside your name, such as "In a meeting", which can end by
   itself. Set it in your own menu, at the bottom of the sidebar.
 - **Custom emoji:** pictures with a name, such as `:party_parrot:`, that any Member can add, for Reactions and in Messages.
+- **Link previews:** a card with the title, text, and picture of the page that a Message links to. Off by default, because the server fetches the page.
 - **Operations:** Caddy with automatic TLS, hardened production containers, JSON logs, a health
   endpoint, and quiesced backups with verified restores.
 
@@ -430,6 +431,8 @@ the logs name the setting, because sending nothing silently would be worse.
 | `MAX_WEBSOCKETS_PER_USER` | No | `16` | Maximum concurrent `/ws` connections per User (`429 rate_limited` above cap). |
 | `PUSH_NOTIFICATIONS` | No | off | `true` turns on phone and desktop push notifications. Needs the `compose.email.yaml` override for a route out; see [docs/deployment.md](docs/deployment.md#push-notifications-in-production). |
 | `PUSH_EXTRA_HOSTS` | No | none | Extra push service hosts to accept (`host` or `host:port`, comma separated). |
+| `LINK_PREVIEWS` | No | off | `true` lets the server fetch the web pages that Messages link to, for Link previews. Needs the `compose.email.yaml` override for a route out; see [docs/deployment.md](docs/deployment.md#link-previews-in-production). |
+| `LINK_PREVIEW_EXTRA_HOSTS` | No | none | Extra hosts whose pages it may fetch (`host` or `host:port`, comma separated), for a public website on another port. |
 | `SMTP_HOST` | No | none | Outbound email: public DNS name of the SMTP submission server. Email is on only when this and `MAIL_FROM` are both set; one without the other makes every request answer `503 configuration_error`. |
 | `SMTP_PORT` | No | `587` (`465` for `tls`) | Submission port. `465` with `starttls`, or `587` with `tls`, is a startup error. |
 | `SMTP_SECURITY` | No | `starttls` | `starttls` or `tls` (implicit TLS). There is no plaintext mode. |

@@ -258,11 +258,11 @@ const CASES: readonly AudienceCase[] = [
     staleCandidates: STALE,
   },
   {
-    name: "publishReactionUpdated in a private Channel",
+    name: "publishMessageRefreshed in a private Channel",
     publish: ({ harness, secretRoot, id }) => {
       const result = tx(harness, (sql) => addReaction(sql, { actingUserId: id.bob, messageId: secretRoot.id, emoji: "👍" }, BIG_LIMIT, Date.now()));
       if (result.status !== "ok") throw new Error(result.status);
-      hub.publishReactionUpdated(harness.state, SECRET, secretRoot.id);
+      hub.publishMessageRefreshed(harness.state, "reaction.updated", SECRET, secretRoot.id);
     },
     audience: { "reaction.updated": ["alice", "bob"] },
     staleCandidates: STALE,

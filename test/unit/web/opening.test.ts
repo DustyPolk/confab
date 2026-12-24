@@ -31,6 +31,8 @@ const plan: Message = {
   thread: { replyCount: 0, lastReplyAt: null, lastReplyAuthor: null, version: 0 },
   reactions: [],
   reactionsVersion: 0,
+  linkPreview: null,
+  linkPreviewVersion: 0,
   threadParticipant: false,
   unreadReplyCount: 0,
   createdAt: "2026-12-22T12:00:00.000Z",

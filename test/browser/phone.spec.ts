@@ -2,6 +2,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import type { AuthSessionResponse } from "../../src/shared/api";
 import { completeFirstRunSetup, createChannel, joinViaInvite, sendMessage, uniquePassword } from "../harness";
+import { htmlPage, solidPng, startFakeSite } from "../harness/fake-site";
 import { horizontalOverflow, openProfileDialog, signInThroughUi, waitForRealtimeConnected, withApp } from "./support";
 
 /**
@@ -620,4 +621,42 @@ test("keeps clear of the rounded corners in the Home Screen app", async ({ page 
       .poll(() => gapBelow(page.getByRole("navigation", { name: "Main" })))
       .toBeGreaterThanOrEqual(34);
   });
+});
+
+test("shows a link's card within the screen, and takes it off with a tap", async ({ page }) => {
+  const site = await startFakeSite();
+  site.pages.set("/picture", { headers: { "content-type": "image/png" }, body: solidPng(1200, 630) });
+  site.pages.set(
+    "/page",
+    htmlPage(`<title>${"Unbroken".repeat(20)}</title><meta property="og:image" content="/picture">`),
+  );
+  try {
+    await withApp(
+      async (app) => {
+        const password = uniquePassword("phone-links");
+        const email = "phone-links@example.test";
+        const setup = await completeFirstRunSetup(app, { email, password });
+        const general = setup.response.json<AuthSessionResponse>().generalChannel;
+        await sendMessage(setup.client, general.id, { body: `${site.origin}/page` });
+        await signInThroughUi(page, app, email, password);
+        const card = page.getByTestId("link-preview");
+        const picture = card.locator("img");
+        await expect.poll(() => picture.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1200);
+        const box = (await picture.boundingBox())!;
+        expect(box.width / box.height).toBeCloseTo(1200 / 630, 1);
+        await expect(card).toBeInViewport({ ratio: 1 });
+        await expectFullWidth(page);
+        if (process.env.CONFAB_LINK_PREVIEW_SHOTS !== undefined) {
+          await page.screenshot({ path: `${process.env.CONFAB_LINK_PREVIEW_SHOTS}/phone.png` });
+        }
+        const remove = card.getByRole("button", { name: /^Remove preview/ });
+        expect((await remove.boundingBox())!.width).toBeGreaterThanOrEqual(40);
+        await tap(page, remove);
+        await expect(card).toHaveCount(0);
+      },
+      { env: { LINK_PREVIEWS: "true", LINK_PREVIEW_EXTRA_HOSTS: site.host }, mail: {} },
+    );
+  } finally {
+    await site.stop();
+  }
 });

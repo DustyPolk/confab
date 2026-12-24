@@ -2439,6 +2439,60 @@ export const MIGRATIONS: readonly Migration[] = [
           FROM r2_delete_grace`,
     ],
   },
+  {
+    version: 47,
+    name: "link_previews",
+    statements: [
+      `ALTER TABLE messages ADD COLUMN link_preview_version INTEGER NOT NULL DEFAULT 0`,
+      // A preview that the author removed keeps its row without content, so that
+      // an edit that keeps the link doesn't bring it back.
+      `CREATE TABLE link_previews (
+        id TEXT PRIMARY KEY,
+        message_id TEXT NOT NULL UNIQUE REFERENCES messages(id),
+        url TEXT NOT NULL,
+        title TEXT,
+        description TEXT,
+        object_key TEXT UNIQUE,
+        content_type TEXT,
+        byte_size INTEGER CHECK (byte_size BETWEEN 1 AND 2097152),
+        width INTEGER,
+        height INTEGER,
+        removed INTEGER NOT NULL CHECK (removed IN (0, 1)),
+        created_at TEXT NOT NULL,
+        CHECK (removed = (title IS NULL AND object_key IS NULL)),
+        CHECK (
+          (object_key IS NULL) = (content_type IS NULL)
+          AND (object_key IS NULL) = (byte_size IS NULL)
+          AND (object_key IS NULL) = (width IS NULL)
+          AND (object_key IS NULL) = (height IS NULL)
+        )
+      )`,
+      // An upload in progress is a 'pending_avatar', like a Custom emoji's. The
+      // version goes up for the reason that Migration 46 gives.
+      `DROP VIEW r2_object_references`,
+      `CREATE VIEW r2_object_references AS
+        SELECT object_key, 'attachment' AS kind, stored AS required
+          FROM attachments
+        UNION ALL
+        SELECT avatar_object_key, 'avatar', 1
+          FROM users
+         WHERE avatar_object_key IS NOT NULL
+        UNION ALL
+        SELECT object_key, 'custom_emoji', 1
+          FROM custom_emoji
+        UNION ALL
+        SELECT object_key, 'link_preview', 1
+          FROM link_previews
+         WHERE object_key IS NOT NULL
+        UNION ALL
+        SELECT object_key, 'pending_avatar', 0
+          FROM pending_avatars`,
+      `DROP VIEW backup_contract`,
+      `CREATE VIEW backup_contract AS
+        SELECT 3 AS version, seconds AS r2_delete_grace_seconds
+          FROM r2_delete_grace`,
+    ],
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

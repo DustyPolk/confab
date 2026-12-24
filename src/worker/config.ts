@@ -112,6 +112,10 @@ export interface ConfigEnv extends MailEnv {
   PUSH_NOTIFICATIONS?: string;
   /** Extra push service hosts (`host` or `host:port`, comma separated) beyond the browsers' own. */
   PUSH_EXTRA_HOSTS?: string;
+  /** "true" lets the server fetch the pages that Messages link to. Needs outbound network access. */
+  LINK_PREVIEWS?: string;
+  /** Extra hosts (`host` or `host:port`, comma separated) that previews may fetch besides names on the usual ports. */
+  LINK_PREVIEW_EXTRA_HOSTS?: string;
   /** Deployment environment name; "production" enables Secure session cookies. */
   ENVIRONMENT?: string;
   /** Optional explicit override for the session cookie Secure attribute ("true" | "false"). */

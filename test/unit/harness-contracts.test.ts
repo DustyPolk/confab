@@ -108,6 +108,8 @@ function validMessage(overrides: Partial<Message> = {}): Message {
     thread: validThreadSummary(),
     reactions: [validReaction()],
     reactionsVersion: 1,
+    linkPreview: null,
+    linkPreviewVersion: 0,
     threadParticipant: true,
     unreadReplyCount: 0,
     createdAt: "2026-12-17T10:00:00.000Z",

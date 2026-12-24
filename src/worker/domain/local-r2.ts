@@ -42,7 +42,8 @@ export type CleanupQueueRowMap = {
 export interface WorkspaceStorage {
   /**
    * Bytes of objects the database references: live and pending Attachments,
-   * active User Avatars (`users.avatar_byte_size`), Custom emoji, and in-flight
+   * active User Avatars (`users.avatar_byte_size`), Custom emoji, pictures of
+   * Link previews, and in-flight
    * `pending_avatars` reservations.
    */
   readonly referencedBytes: number;
@@ -61,6 +62,7 @@ export function measureWorkspaceStorage(sql: DomainSqlStorage): WorkspaceStorage
          (SELECT COALESCE(SUM(byte_size), 0) FROM attachments)
          + (SELECT COALESCE(SUM(avatar_byte_size), 0) FROM users WHERE avatar_byte_size IS NOT NULL)
          + (SELECT COALESCE(SUM(byte_size), 0) FROM custom_emoji)
+         + (SELECT COALESCE(SUM(byte_size), 0) FROM link_previews)
          + (SELECT COALESCE(SUM(byte_size), 0) FROM pending_avatars) AS referenced_bytes,
          (SELECT COALESCE(SUM(bytes), 0) FROM r2_queued_bytes) AS queued_bytes`,
     )

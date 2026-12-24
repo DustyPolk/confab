@@ -15,6 +15,7 @@ import {
   type ConversationSummary,
   type CustomEmoji,
   type CustomStatus,
+  type LinkPreview,
   type MemberDirectoryEntry,
   type Message,
   type MessageMention,
@@ -156,7 +157,7 @@ export interface MessageDeletedPayload {
  * no-op emits no event. A deleted Message clears its Reactions and emits only
  * `message.deleted`; a `reaction.updated` payload is never a Tombstone.
  */
-export interface ReactionUpdatedPayload {
+export interface MessageRefreshedPayload {
   conversationId: string;
   messageId: string;
   sequence: number;
@@ -291,10 +292,11 @@ export interface AdminResetUpdatedPayload {
 export type MessageCreatedEvent = RealtimeEventEnvelope<"message.created", MessageCreatedPayload>;
 export type MessageUpdatedEvent = RealtimeEventEnvelope<"message.updated", MessageUpdatedPayload>;
 export type MessageDeletedEvent = RealtimeEventEnvelope<"message.deleted", MessageDeletedPayload>;
-export type ReactionUpdatedEvent = RealtimeEventEnvelope<
-  "reaction.updated",
-  ReactionUpdatedPayload
->;
+/** A Message is sent again because something about it changed, not its text. */
+export type MessageRefreshedType = "reaction.updated" | "link-preview.updated";
+export type MessageRefreshedEvent = {
+  [Type in MessageRefreshedType]: RealtimeEventEnvelope<Type, MessageRefreshedPayload>;
+}[MessageRefreshedType];
 export type ConversationUpdatedEvent = RealtimeEventEnvelope<
   "conversation.updated",
   ConversationUpdatedPayload
@@ -395,7 +397,7 @@ export type RealtimeEvent =
   | MessageCreatedEvent
   | MessageUpdatedEvent
   | MessageDeletedEvent
-  | ReactionUpdatedEvent
+  | MessageRefreshedEvent
   | ConversationUpdatedEvent
   | ReadStateUpdatedEvent
   | UserUpdatedEvent
@@ -476,13 +478,16 @@ export function buildMessageDeletedEvent(
 }
 
 /**
- * Builds the `reaction.updated` envelope for one canonical Message whose
- * Reaction summary changed. `message` must already be computed for the
+ * Builds the `reaction.updated` or `link-preview.updated` envelope for one
+ * canonical Message whose Reaction summary or Link preview changed. `message` must already be computed for the
  * receiving Member so `reactedByMe` is correct for that socket.
  */
-export function buildReactionUpdatedEvent(message: Message): ReactionUpdatedEvent {
+export function buildMessageRefreshedEvent(
+  type: MessageRefreshedType,
+  message: Message,
+): MessageRefreshedEvent {
   return {
-    type: "reaction.updated",
+    type,
     payload: {
       conversationId: message.conversationId,
       messageId: message.id,
@@ -915,6 +920,23 @@ function isMentionList(value: unknown): value is MessageMention[] {
   return true;
 }
 
+function isLinkPreview(value: unknown): value is LinkPreview {
+  if (!isRecord(value)) {
+    return false;
+  }
+  const { title, description, picture } = value;
+  return (
+    typeof value.id === "string" &&
+    typeof value.url === "string" &&
+    (title === null || typeof title === "string") &&
+    (description === null || typeof description === "string") &&
+    (picture === null ||
+      (isRecord(picture) &&
+        isNonNegativeInteger(picture.width) &&
+        isNonNegativeInteger(picture.height)))
+  );
+}
+
 function isMessage(value: unknown): value is Message {
   if (!isRecord(value)) {
     return false;
@@ -936,6 +958,12 @@ function isMessage(value: unknown): value is Message {
     typeof value.reactionsVersion !== "number" ||
     !Number.isInteger(value.reactionsVersion) ||
     value.reactionsVersion < 0
+  ) {
+    return false;
+  }
+  if (
+    !isNonNegativeInteger(value.linkPreviewVersion) ||
+    !(value.linkPreview === null || (value.deletedAt === null && isLinkPreview(value.linkPreview)))
   ) {
     return false;
   }
@@ -1140,7 +1168,7 @@ export function parseRealtimeEvent(raw: unknown): RealtimeEvent | null {
     return { type: "message.deleted", payload: payload as unknown as MessageDeletedPayload };
   }
 
-  if (raw.type === "reaction.updated") {
+  if (raw.type === "reaction.updated" || raw.type === "link-preview.updated") {
     if (
       typeof payload.conversationId !== "string" ||
       typeof payload.messageId !== "string" ||
@@ -1150,8 +1178,8 @@ export function parseRealtimeEvent(raw: unknown): RealtimeEvent | null {
     ) {
       return null;
     }
-    // The routing fields must agree with the canonical Message, and a
-    // `reaction.updated` event never carries a Tombstone.
+    // The routing fields must agree with the canonical Message, and neither
+    // event ever carries a Tombstone.
     if (
       payload.message.id !== payload.messageId ||
       payload.message.conversationId !== payload.conversationId ||
@@ -1161,7 +1189,7 @@ export function parseRealtimeEvent(raw: unknown): RealtimeEvent | null {
     ) {
       return null;
     }
-    return { type: "reaction.updated", payload: payload as unknown as ReactionUpdatedPayload };
+    return { type: raw.type, payload: payload as unknown as MessageRefreshedPayload };
   }
 
   if (raw.type === "conversation.updated") {

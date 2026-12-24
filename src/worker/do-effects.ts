@@ -88,7 +88,7 @@ export type RealtimePublishEffect =
       };
     }
   | {
-      readonly kind: "reaction.updated";
+      readonly kind: "reaction.updated" | "link-preview.updated";
       readonly conversationId: string;
       readonly messageId: string;
     }

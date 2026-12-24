@@ -213,8 +213,11 @@ function laterVersion(saved: Message, incoming: Message): Message {
   }
   const savedEdit = saved.editedAt ?? "";
   const incomingEdit = incoming.editedAt ?? "";
+  // Each of the two only ever goes up, so their sum orders two snapshots with the same text.
+  const changes = (message: Message): number =>
+    message.reactionsVersion + message.linkPreviewVersion;
   return savedEdit > incomingEdit ||
-    (savedEdit === incomingEdit && saved.reactionsVersion > incoming.reactionsVersion)
+    (savedEdit === incomingEdit && changes(saved) > changes(incoming))
     ? saved
     : incoming;
 }

@@ -56,6 +56,8 @@ const MESSAGE_KEYS = [
   "deletedAt",
   "editedAt",
   "id",
+  "linkPreview",
+  "linkPreviewVersion",
   "mentions",
   "reactions",
   "reactionsVersion",

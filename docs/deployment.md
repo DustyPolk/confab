@@ -209,6 +209,8 @@ print the text to the terminal, so fix the value rather than ignore the warning.
 | `ATTACHMENT_R2_DELETE_GRACE_SECONDS` | no | `21600` | Optional time in seconds that an R2 object stays on disk after its last reference is removed (6 hours by default), so that a backup that is still copying files finds them. A whole number from 1 to 604800 (7 days); any other value logs a `warn` line at startup and the default is used. Files waiting out the grace count toward the storage quota. Keep the default in production; the tests shorten it. The value in force is recorded in the `backup_contract` view. |
 | `PUSH_NOTIFICATIONS` | no | workerd app | `true` turns on phone and desktop [push notifications](#push-notifications-in-production). Default off. Needs `compose.email.yaml` for a route out. |
 | `PUSH_EXTRA_HOSTS` | no | workerd app | Extra push service hosts to accept, comma separated, as exact `host` or `host:port` values. Only for browsers that use a self-hosted push service. |
+| `LINK_PREVIEWS` | no | workerd app | `true` turns on [Link previews](#link-previews-in-production). Default off. Needs `compose.email.yaml` for a route out. |
+| `LINK_PREVIEW_EXTRA_HOSTS` | no | workerd app | Extra hosts whose pages Link previews may fetch, comma separated, as exact `host` or `host:port` values. For a public website on another port. Private addresses stay refused. |
 | `SMTP_HOST` | no | workerd app | Optional outbound email: DNS name of a public SMTP submission server with a publicly trusted certificate. Email is on only when `SMTP_HOST` and `MAIL_FROM` are both set; one without the other, or any other `SMTP_*` value without both, makes every request, the health check included, answer `503` with code `configuration_error` and no details. The logs name the setting once. With email on, invites are emailed, an Admin can resend one, and the Workspace page can send a test email to the Admin's own address. |
 | `SMTP_PORT` | no | workerd app | Submission port. Defaults to `587` for `starttls` and `465` for `tls`. Port `465` with `starttls`, or `587` with `tls`, is a startup error. |
 | `SMTP_SECURITY` | no | workerd app | `starttls` (default) or `tls` (implicit TLS). There is no plaintext mode. |
@@ -1179,12 +1181,12 @@ from a database copy made earlier, find every file that copy refers to. What thi
   The queue row stays; when its wait ends the sweep finds the object already gone, which counts as
   deleted, and drops the row.
 - The `backup_contract` and `r2_object_references` views are what a backup reads from a copy of the
-  database (`VACUUM INTO`). `backup_contract` has one row with `version` (2) and
+  database (`VACUUM INTO`). `backup_contract` has one row with `version` (3) and
   `r2_delete_grace_seconds`; `r2_object_references` has one row per referenced object key, with its
-  `kind` (`attachment`, `avatar`, `custom_emoji`, or `pending_avatar`) and `required`. `required` is 1 when the
+  `kind` (`attachment`, `avatar`, `custom_emoji`, `link_preview`, or `pending_avatar`) and `required`. `required` is 1 when the
   file exists, so a snapshot must hold it: an Attachment whose upload finished (answered `201`) and
-  a set Avatar or a Custom emoji. It is 0 for an upload that may not have written anything yet: an
-  Attachment upload still streaming, and an upload of an Avatar or a Custom emoji in flight (both are
+  a set Avatar, a Custom emoji, or the picture of a Link preview. It is 0 for an upload that may not have written anything yet: an
+  Attachment upload still streaming, and one of the other three in flight (all are
   `pending_avatar`). ADR 0005 has the details.
 
 ### Realtime WebSocket delivery in production
@@ -1605,6 +1607,33 @@ Sends are logged as `"event":"push"` with counts and, on failure, the HTTP statu
 `"status":0` means the push service was not reached: check step 2. Nothing is retried. Notifications
 stop when the device's session ends, which happens after 30 days without opening Confab, and
 90 days after signing in at the latest. The device gets them again after the next sign-in.
+
+### Link previews in production
+
+A Link preview shows the title, text, and picture of the web page that a Message links to. The server
+fetches the page, so Link previews are off by default and need a route out of the internal network. To turn them on:
+
+1. Add these lines to `env/production.env`. `compose.email.yaml` is the same override that email and
+   push notifications use.
+
+   ```sh
+   LINK_PREVIEWS=true
+   COMPOSE_FILE=compose.yaml:compose.email.yaml
+   ```
+
+2. Recreate the stack from the repository directory: `docker compose up -d`.
+
+Know this before you turn it on ([ADR-0018](adr/0018-the-server-fetches-pages-for-link-previews.md)):
+
+- workerd connects to ports 80 and 443 of any public website that a Member links to. The website sees
+  the address of your server, but not who sent the link. Confab refuses IP addresses, other ports, and its own
+  address, and workerd refuses private addresses.
+- If a host with a public address trusts your server's address, block it with a firewall rule on `confab-egress`.
+- Pictures are at most 2 MB each and count toward the storage quota.
+
+Each try is logged as `"event":"link_preview"` with an outcome, and never with the link. `unreachable` for every
+link means that workerd has no route out: check step 1. `no_preview` means that the page had nothing to show, or that
+Confab may not fetch it. Nothing is retried.
 
 ## TLS requirements
 
