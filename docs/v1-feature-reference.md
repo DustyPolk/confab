@@ -1725,7 +1725,7 @@ replay log and mutations remain HTTP-only.
   and a mark says nothing about activity the Member can't see. A connection without a mark gets no such frame.
 - **Event envelope:** every frame is JSON `{ "type": "<event type>", "payload": { … } }`. The
   envelope is extensible: known types are `message.created`, `message.updated`, `message.deleted`,
-  `reaction.updated`, `link-preview.updated`, `conversation.updated`, `channel-members.updated`, `read-state.updated`,
+  `reaction.updated`, `link-preview.updated`, `poll.updated`, `conversation.updated`, `channel-members.updated`, `read-state.updated`,
   `user.updated`, `presence.snapshot`, `presence.updated`, `presence.changed`, `pin.updated`, `project.updated`,
   `task.updated`, `whiteboard.updated`, `note.updated`, `notification-preference.updated`, `favorite.updated`,
   `admin-reset.updated`, `two-factor.updated`, `later.updated`, `scheduled-messages.updated`, `alert-settings.updated`, `custom-emoji.added`, `custom-emoji.removed`, `opening.outdated`, and `session.revoked`; ticket 17
@@ -2465,6 +2465,26 @@ A small picture with a name, such as `:party_parrot:`, for everyone in the Works
   `/emoji`. Still pictures are drawn again in the browser, at most 128 pixels wide and high, which also leaves out where a
   photo was taken. A moving one is sent as it is, or refused when it is over 256 KB or 1024 pixels. Pictures stand still for people who asked for less
   motion, load only when in view, and show the name while they can't load. The app keeps trying, less and less often.
+
+## Polls
+
+A Poll is a root Message whose text is the question. Migration 51 adds `polls` and `poll_votes`.
+
+| Method and path | Access | Behavior |
+| --- | --- | --- |
+| `POST /api/conversations/:conversationId/messages` | As for any Message | Makes one with `poll`: `{ options, multiple }`. 2 to 10 different choices, each one line of at most 100 characters, and a `body` of 1 to 300. No Attachments. Sending it again with the same `clientMessageId` and another Poll is `409 client_message_id_conflict`. |
+| `PUT /api/messages/:messageId/poll/vote` | Whoever may post in the Conversation | `{ options: [0, 2] }`: all choices of the Member, by their place. It replaces their earlier vote, and `[]` takes it back. More than one without `multiple`, or one that isn't there, is `422`. After closing it is `409 poll_closed`. |
+| `POST /api/messages/:messageId/poll/close` | The Message's author | Ends the voting for good. Repeating it changes nothing. Others get `403 not_message_author`. |
+
+- **The Message** of a Poll has `poll`: `{ options: [{ text, voters }], multiple, closedAt, version }`, with the voters in the
+  order of their votes. Other Messages, and a Tombstone, don't have the field. `version` orders snapshots as `reactionsVersion` does.
+- Votes and closing send `poll.updated`, with the payload of `reaction.updated`, to those who can open the Conversation. They
+  count against the Reaction limit, and nobody is alerted. A Message without a Poll answers `404 poll_not_found`.
+- **Not possible:** editing one (`409 poll_not_editable`), one in a Thread or as the first direct message, and one by a bot
+  or webhook. Search finds the question but not the choices.
+- **Deleting the Message** deletes the choices and votes. A vote stays when the Member leaves the Conversation, as their Messages do.
+- **Web app:** the chart button in the composer opens the dialog, which starts with the text of the message box. On a phone it is
+  behind the formatting button. `@channel` in the question asks first, as for any Message. Voting needs a connection.
 
 ## Link previews
 

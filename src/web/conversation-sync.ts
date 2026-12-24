@@ -31,6 +31,7 @@ import type {
   RealtimeEvent,
   ReadStateUpdatedPayload,
 } from "../shared/realtime";
+import type { NewPoll } from "../shared/polls";
 import { UNREAD_COUNT_CAP } from "../shared/read-state";
 import { mergeThreadSummaries } from "../shared/threads";
 import {
@@ -181,6 +182,7 @@ export interface CreateConversationSyncOptions {
 export interface SendMessageCommand {
   body: string;
   attachments?: Attachment[];
+  poll?: NewPoll;
 }
 
 export interface ConversationSyncEngine {
@@ -243,6 +245,9 @@ export interface ConversationSyncEngine {
   deleteMessage(messageId: string): Promise<void>;
   addReaction(messageId: string, emoji: string): Promise<void>;
   removeReaction(messageId: string, emoji: string): Promise<void>;
+  /** Replaces the Member's vote with these choices. */
+  voteInPoll(messageId: string, options: readonly number[]): Promise<void>;
+  closePoll(messageId: string): Promise<void>;
 }
 
 interface LoadNewestOptions {
@@ -1171,6 +1176,7 @@ export function createConversationSyncEngine(
           body: entry.body,
           clientMessageId: entry.clientMessageId,
           attachmentIds,
+          poll: entry.poll,
         });
         if (generation !== timelineGeneration) {
           return;
@@ -1236,6 +1242,7 @@ export function createConversationSyncEngine(
       clientMessageId: createClientMessageId(),
       body: input.body,
       attachments: input.attachments ?? [],
+      poll: input.poll,
       author: {
         id: currentUser.id,
         handle: currentUser.handle,
@@ -1593,6 +1600,14 @@ export function createConversationSyncEngine(
     }
   }
 
+  async function changePoll(change: Promise<{ message: Message }>): Promise<void> {
+    try {
+      applyMutationToStreams((await change).message, null);
+    } catch (caught) {
+      await handleMutationError(caught);
+    }
+  }
+
   // --- Realtime event handling ---
 
   function handleReadStateEvent(payload: ReadStateUpdatedPayload): void {
@@ -1654,7 +1669,7 @@ export function createConversationSyncEngine(
       }
       return;
     }
-    // reaction.updated and link-preview.updated
+    // reaction.updated, link-preview.updated, and poll.updated
     if (eventRootId === null) {
       if (known) {
         seedViewerStates([message]);
@@ -1703,7 +1718,7 @@ export function createConversationSyncEngine(
       }
       return;
     }
-    // reaction.updated and link-preview.updated
+    // reaction.updated, link-preview.updated, and poll.updated
     if (eventRootId === null) {
       if (message.id === threadState.rootMessageId) {
         applyThreadRootSnapshot(threadState, message);
@@ -1734,7 +1749,8 @@ export function createConversationSyncEngine(
       event.type !== "message.updated" &&
       event.type !== "message.deleted" &&
       event.type !== "reaction.updated" &&
-      event.type !== "link-preview.updated"
+      event.type !== "link-preview.updated" &&
+      event.type !== "poll.updated"
     ) {
       return;
     }
@@ -2166,5 +2182,7 @@ export function createConversationSyncEngine(
     removeReaction(messageId, emoji) {
       return mutateReaction(messageId, emoji, "remove");
     },
+    voteInPoll: (messageId, options) => changePoll(transport.voteInPoll(messageId, options)),
+    closePoll: (messageId) => changePoll(transport.closePoll(messageId)),
   };
 }

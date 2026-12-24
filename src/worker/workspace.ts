@@ -244,6 +244,11 @@ import {
   type SendMessageResult,
 } from "./domain/messages";
 import {
+  closePoll as closePollInTransaction,
+  voteInPoll as voteInPollInTransaction,
+  type PollChangeResult,
+} from "./domain/poll-votes";
+import {
   addReaction as addReactionInTransaction,
   removeReaction as removeReactionInTransaction,
   type AddReactionInput,
@@ -828,6 +833,23 @@ function botMemberListEffects(
   };
 }
 
+function pollEffects(result: PollChangeResult | RateLimited): WorkspacePostCommitEffects {
+  return {
+    ...(result.status === "ok" && result.changed
+      ? {
+          publishRealtime: [
+            {
+              kind: "poll.updated" as const,
+              conversationId: result.message.conversationId,
+              messageId: result.message.id,
+            },
+          ],
+        }
+      : {}),
+    ...PRUNE_RATE_LIMIT_BUCKETS,
+  };
+}
+
 function reactionEffects(
   result: AddReactionResult | RemoveReactionResult | { status: "unknown_key" },
 ): WorkspacePostCommitEffects | undefined {
@@ -1023,6 +1045,7 @@ export class Workspace extends DurableObject<Env> {
         return;
       case "reaction.updated":
       case "link-preview.updated":
+      case "poll.updated":
         publishMessageRefreshed(this.ctx, effect.kind, effect.conversationId, effect.messageId);
         return;
       case "conversation.updated":
@@ -3426,6 +3449,33 @@ export class Workspace extends DurableObject<Env> {
               maintenance: "run_maintenance",
             }
           : PRUNE_RATE_LIMIT_BUCKETS,
+    );
+  }
+
+  async voteInPoll(input: {
+    actingUserId: string;
+    messageId: string;
+    options: readonly number[];
+  }): Promise<PollChangeResult | RateLimited> {
+    return this.runner.run(
+      (sql, nowMs) =>
+        this.limited(sql, "reactionToggle", input.actingUserId, nowMs, () =>
+          voteInPollInTransaction(sql, input, nowMs),
+        ),
+      pollEffects,
+    );
+  }
+
+  async closePoll(input: {
+    actingUserId: string;
+    messageId: string;
+  }): Promise<PollChangeResult | RateLimited> {
+    return this.runner.run(
+      (sql, nowMs) =>
+        this.limited(sql, "reactionToggle", input.actingUserId, nowMs, () =>
+          closePollInTransaction(sql, input, nowMs),
+        ),
+      pollEffects,
     );
   }
 

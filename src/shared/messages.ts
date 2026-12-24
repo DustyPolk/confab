@@ -4,6 +4,7 @@
  * stable per-Conversation sequence cursor; older pages are requested with
  * `before=<cursor>`.
  */
+import type { NewPoll } from "./polls";
 
 export const MESSAGE_PAGE_DEFAULT_LIMIT = 50;
 export const MESSAGE_PAGE_MAX_LIMIT = 100;
@@ -279,12 +280,20 @@ export interface MessageReplayPayload {
    * ordered list to count as a compatible replay.
    */
   attachmentIds: readonly string[];
+  poll?: NewPoll | null;
 }
+
+const isSamePoll = (left: NewPoll | null, right: NewPoll | null): boolean =>
+  left === null || right === null
+    ? left === right
+    : left.multiple === right.multiple &&
+      left.options.length === right.options.length &&
+      left.options.every((option, index) => option === right.options[index]);
 
 /**
  * Whether a retried send with the same author and client key is compatible
  * with the Message already stored for that key. A different Conversation,
- * body, thread root, or Attachment list is a conflicting reuse rather than a
+ * body, thread root, Attachment list, or Poll is a conflicting reuse rather than a
  * replay.
  */
 export function isCompatibleMessageReplay(
@@ -295,7 +304,8 @@ export function isCompatibleMessageReplay(
     existing.conversationId !== request.conversationId ||
     existing.body !== request.body ||
     existing.rootMessageId !== request.rootMessageId ||
-    existing.attachmentIds.length !== request.attachmentIds.length
+    existing.attachmentIds.length !== request.attachmentIds.length ||
+    !isSamePoll(existing.poll ?? null, request.poll ?? null)
   ) {
     return false;
   }

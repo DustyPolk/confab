@@ -135,6 +135,7 @@ function menuForMessage(
   const capabilities = resolveMessageCapabilities({
     authorId: message.author.id,
     deleted: message.deletedAt !== null,
+    isPoll: message.poll !== undefined,
     isRoot: message.rootMessageId === null,
     takesPartInThread: deps.takesPartInThread ?? false,
     viewerId: deps.viewerId,

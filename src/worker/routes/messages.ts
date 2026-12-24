@@ -192,7 +192,7 @@ export async function handleConversationMessageSend({
     return body.response;
   }
 
-  const validation = validateSendMessageInput(body.value);
+  const validation = validateSendMessageInput(body.value, { takesPoll: true });
   if (!validation.ok) {
     return validationErrorResponse(validation.fields);
   }
@@ -204,6 +204,7 @@ export async function handleConversationMessageSend({
     body: validation.values.body,
     attachmentIds: validation.values.attachmentIds,
     clientMessageId: validation.values.clientMessageId,
+    poll: validation.values.poll,
   });
   switch (result.status) {
     case "created": {
@@ -381,6 +382,8 @@ export async function handleMessageEdit({
       return messageNotAuthorResponse("edit");
     case "message_deleted":
       return messageDeletedResponse("edit");
+    case "is_poll":
+      return errorResponse(409, "poll_not_editable", "A Poll can’t be edited.");
     case "body_required":
       return validationErrorResponse({ body: "Enter a message." });
     case "rate_limited":

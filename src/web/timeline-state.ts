@@ -17,6 +17,7 @@
  * resync fetch.
  */
 import type { Attachment, Message, MessageAuthor, ThreadSummary } from "../shared/api";
+import { laterPoll, type NewPoll } from "../shared/polls";
 import { mergeThreadSummaries } from "../shared/threads";
 
 export type SentEntry = { kind: "sent"; message: Message };
@@ -27,6 +28,7 @@ export type LocalEntry = {
   body: string;
   /** Attachments claimed by this optimistic send (empty for text-only Messages). */
   attachments: Attachment[];
+  poll?: NewPoll;
   author: MessageAuthor;
   createdAt: string;
   state: "pending" | "failed";
@@ -192,14 +194,22 @@ function chooseMessageSnapshot(existing: Message, incoming: Message): Message {
       mentions: mentionsOk ? base.mentions : [],
     };
   }
-  // Both snapshots are live: the higher revision of the Reactions and of the
-  // Link preview is authoritative (incoming wins ties, keeping replayed events
+  // Both snapshots are live: the higher revision of the Reactions, of the
+  // Link preview, and of the Poll is authoritative (incoming wins ties, keeping replayed events
   // idempotent).
   const { reactions, reactionsVersion } =
     existing.reactionsVersion > incoming.reactionsVersion ? existing : incoming;
   const { linkPreview, linkPreviewVersion } =
     existing.linkPreviewVersion > incoming.linkPreviewVersion ? existing : incoming;
-  return { ...base, reactions, reactionsVersion, linkPreview, linkPreviewVersion };
+  const poll = laterPoll(existing.poll, incoming.poll);
+  return {
+    ...base,
+    reactions,
+    reactionsVersion,
+    linkPreview,
+    linkPreviewVersion,
+    ...(poll === undefined ? {} : { poll }),
+  };
 }
 
 function chooseContentSnapshot(existing: Message, incoming: Message): Message {

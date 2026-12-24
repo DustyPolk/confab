@@ -911,6 +911,20 @@
   }
 }
 
+/* Polls */
+
+@media (max-width: 760px), (pointer: coarse) {
+  .poll-option,
+  .poll .message-action {
+    min-height: 44px;
+  }
+
+  .poll-dialog-choice .icon-button {
+    width: 44px;
+    height: 44px;
+  }
+}
+
 /* The composer is one row, used or not, so opening the keyboard does not also make it grow */
 
 @media (max-width: 760px), (pointer: coarse) {
@@ -929,6 +943,7 @@
 
   .slack-composer-box:not(.slack-composer-box--formatting) .composer-toolbar,
   .slack-composer-box:not(.slack-composer-box--formatting) .composer-schedule-btn,
+  .slack-composer-box:not(.slack-composer-box--formatting) .composer-poll-btn,
   .composer-mention-btn {
     display: none;
   }

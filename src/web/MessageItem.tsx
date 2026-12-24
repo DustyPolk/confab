@@ -10,6 +10,7 @@ import { useConnection } from "./connection";
 import { dateText } from "./date-text";
 import { onMessageCommand, type MessageCommand } from "./context-menu/message-commands";
 import { useIsArchived } from "./archived";
+import { PollCard } from "./PollCard";
 import { resolveMessageCapabilities } from "./message-capabilities";
 import {
   MoreIcon,
@@ -94,6 +95,10 @@ export interface MessageItemProps {
   onAddReaction?: (messageId: string, emoji: string) => Promise<void>;
   /** Removes the acting Member's own Reaction; rejects with an API error on failure. */
   onRemoveReaction?: (messageId: string, emoji: string) => Promise<void>;
+  /** Replaces the acting Member's vote; rejects with an API error on failure. */
+  onVoteInPoll?: (messageId: string, options: readonly number[]) => Promise<void>;
+  /** Ends the voting; rejects with an API error on failure. */
+  onClosePoll?: (messageId: string) => Promise<void>;
   /** Leaves the action buttons out, for a first frame in which nobody can press them yet. */
   actionsFollow?: boolean;
   /** Whether this Message is currently pinned in the Conversation. */
@@ -128,6 +133,8 @@ export const MessageItem = memo(function MessageItem({
   onDeleteMessage,
   onAddReaction,
   onRemoveReaction,
+  onVoteInPoll,
+  onClosePoll,
   actionsFollow = false,
   isPinned = false,
   onPinMessage,
@@ -164,6 +171,7 @@ export const MessageItem = memo(function MessageItem({
   const capabilities = resolveMessageCapabilities({
     authorId: sentMessage !== null ? sentMessage.author.id : null,
     deleted: isTombstone,
+    isPoll: sentMessage?.poll !== undefined,
     isRoot: sentMessage !== null && sentMessage.rootMessageId === null,
     takesPartInThread: false,
     viewerId: currentUserId,
@@ -746,6 +754,28 @@ export const MessageItem = memo(function MessageItem({
             messageId={sentMessage.id}
             preview={sentMessage.linkPreview}
             removable={sentMessage.author.id === currentUserId && !archived}
+          />
+        ) : null}
+        {sentMessage?.poll !== undefined ? (
+          <PollCard
+            onVote={onVoteInPoll && !archived ? (options) => onVoteInPoll(sentMessage.id, options) : null}
+            onClose={
+              onClosePoll && capabilities.isAuthor && !archived ? () => onClosePoll(sentMessage.id) : null
+            }
+            poll={sentMessage.poll}
+            viewerId={currentUserId}
+          />
+        ) : entry.kind === "local" && entry.poll !== undefined ? (
+          <PollCard
+            onVote={null}
+            onClose={null}
+            poll={{
+              ...entry.poll,
+              options: entry.poll.options.map((text) => ({ text, voters: [] })),
+              closedAt: null,
+              version: 0,
+            }}
+            viewerId={currentUserId}
           />
         ) : null}
         {isCompactRow && view.body.length === 0 ? laterMark : null}

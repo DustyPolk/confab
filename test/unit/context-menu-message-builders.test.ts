@@ -19,6 +19,7 @@ function capabilityInput(overrides: Partial<MessageCapabilityInput> = {}): Messa
   return {
     authorId: "usr_author",
     deleted: false,
+    isPoll: false,
     isRoot: true,
     takesPartInThread: false,
     viewerId: "usr_author",

@@ -393,6 +393,15 @@ export function BellIcon({ size = 15, ...props }: IconProps): React.JSX.Element 
   );
 }
 
+export function PollIcon({ size = 15, ...props }: IconProps): React.JSX.Element {
+  return (
+    <svg {...iconAttrs(size, props)}>
+      <rect x="3" y="3" width="14" height="14" rx="2.5" />
+      <path d="M7 13.5v-3M10 13.5v-7M13 13.5v-5" />
+    </svg>
+  );
+}
+
 export function MicrophoneIcon({ size = 15, ...props }: IconProps): React.JSX.Element {
   return (
     <svg {...iconAttrs(size, props)}>

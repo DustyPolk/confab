@@ -291,5 +291,7 @@ export function createInMemoryWebTransport(
         ? handlers.removeReaction(messageId, emoji)
         : unconfigured("removeReaction");
     },
+    voteInPoll: () => unconfigured("voteInPoll"),
+    closePoll: () => unconfigured("closePoll"),
   };
 }

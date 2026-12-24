@@ -90,7 +90,7 @@ export type RealtimePublishEffect =
       };
     }
   | {
-      readonly kind: "reaction.updated" | "link-preview.updated";
+      readonly kind: "reaction.updated" | "link-preview.updated" | "poll.updated";
       readonly conversationId: string;
       readonly messageId: string;
     }

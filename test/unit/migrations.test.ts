@@ -531,6 +531,7 @@ describe("application migrations", () => {
       db.exec("ALTER TABLE messages ADD COLUMN channel_mention TEXT");
       db.exec("ALTER TABLE attachments ADD COLUMN voice_duration_ms INTEGER");
       db.exec("ALTER TABLE messages ADD COLUMN link_preview_version INTEGER NOT NULL DEFAULT 0");
+      db.exec("CREATE TABLE polls (message_id, options, multiple, closed_at, version)");
       db.exec("CREATE TABLE link_previews (id, message_id, url, title, description, object_key, byte_size, width, height, removed)");
       db.exec("ALTER TABLE message_mentions ADD COLUMN by_handle INTEGER NOT NULL DEFAULT 1");
       db.exec(`

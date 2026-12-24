@@ -13,6 +13,8 @@ export interface MessageCapabilityInput {
   /** Author's User ID, or null for an optimistic local entry that is not sent yet. */
   authorId: string | null;
   deleted: boolean;
+  /** A Poll can't be edited, because its votes would then mean something else. */
+  isPoll: boolean;
   /** True for a root Message, which can host a Thread. */
   isRoot: boolean;
   /** The viewer takes part in the Thread of this Reply. */
@@ -56,7 +58,7 @@ export function resolveMessageCapabilities(input: MessageCapabilityInput): Messa
     canCreateTask: live && input.wired.createTask,
     canMarkUnread:
       live && !isAuthor && (input.isRoot || input.takesPartInThread) && input.wired.markUnread,
-    canEdit: live && isAuthor && input.wired.edit,
+    canEdit: live && isAuthor && !input.isPoll && input.wired.edit,
     canDelete:
       live &&
       (isAuthor || input.canModeratePublicChannel || fromProgram) &&

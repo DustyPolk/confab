@@ -12,8 +12,8 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 ### Upgrade notes
 
 - **Take and check a backup first. You can't go back by starting the older version.** The database
-  migrates from schema 46 to 50 (Migration 47: Link previews; Migration 48: Scheduled messages;
-  Migration 49: Favorites; Migration 50: Voice messages).
+  migrates from schema 46 to 51 (Migration 47: Link previews; Migration 48: Scheduled messages;
+  Migration 49: Favorites; Migration 50: Voice messages; Migration 51: Polls).
 - **Check out the new release before you upgrade, as the upgrade steps say.** Older backup scripts don't know the
   pictures of Link previews. They refuse to back up the migrated database and say "Upgrade the backup scripts".
 - With a proxy of your own instead of the shipped Caddy, let its `Permissions-Policy` header allow `microphone=(self)`, or
@@ -33,6 +33,8 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   in a "Favorites" section at the top of your sidebar, on all your devices. Nobody else can see it.
 - **Voice messages.** The microphone button beside the message box records up to five minutes. You can listen before you send
   it. Recording needs HTTPS and your browser's permission.
+- **Polls.** The chart button beside the message box asks a question with 2 to 10 choices, in a Channel or direct message.
+  Everyone there sees who voted for what, and can change their vote until the author closes the Poll. A Poll can't be edited.
 - Audio files have a player, with position and speed. Downloads can be read in parts (`Range`), which Safari needs to play them.
 
 ### Changed

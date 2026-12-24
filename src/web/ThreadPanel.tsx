@@ -280,6 +280,8 @@ export function ThreadPanel({
                 onDeleteMessage={engine.deleteMessage}
                 onAddReaction={engine.addReaction}
                 onRemoveReaction={engine.removeReaction}
+                onVoteInPoll={engine.voteInPoll}
+                onClosePoll={engine.closePoll}
                 isPinned={
                   rootEntry.kind === "sent" &&
                   pinnedMessageIds !== undefined &&

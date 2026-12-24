@@ -400,6 +400,18 @@ describe("Reaction summary reconciliation", () => {
     ]);
   });
 
+  it("keeps the later votes of a Poll, whatever order the snapshots come in", () => {
+    const poll = (version: number, voters: MessageAuthor[] = []) =>
+      message("msg_1", 1, {
+        poll: { options: [{ text: "Yes", voters }, { text: "No", voters: [] }], multiple: false, closedAt: null, version },
+      });
+    const [before, after] = [poll(1), poll(2, [OTHER])];
+    expect(reconcileMessage([sentEntry(before)], after, CURRENT_USER_ID)).toEqual([sentEntry(after)]);
+    expect(reconcileMessage([sentEntry(after)], before, CURRENT_USER_ID)).toEqual([sentEntry(after)]);
+    const deleted = message("msg_1", 1, { body: "", deletedAt: "2026-12-16T12:05:00.000Z" });
+    expect(reconcileMessage([sentEntry(after)], deleted, CURRENT_USER_ID)).toEqual([sentEntry(deleted)]);
+  });
+
   it("clears Reactions when the last one is removed without letting a stale snapshot resurrect them", () => {
     const v2 = message("msg_1", 1, {
       reactions: [reactionSummary("😀", [OTHER])],

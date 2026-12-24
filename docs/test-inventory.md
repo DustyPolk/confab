@@ -980,6 +980,8 @@ Presence, jump-to-message). Run them with `pnpm test` (Vitest) or `pnpm test:e2e
 | `favorites.spec.ts` | Adding and removing from a row's menu and the header, live on a second screen, unread badge, leaving a favorite Channel, one that fails |
 | `favorites-phone.spec.ts` | Favorites from a DM and a Channel's details, and their place on Home, in WebKit |
 | `voice-messages.spec.ts` | Recording, cancelling, listening, sending, playing from another point and faster, no permission for the microphone, leaving while it records |
+| `polls.spec.ts` | Making a Poll by keyboard, an answer that gets lost, voting in two browsers, a refused vote, closing, quick clicks |
+| `polls-phone.spec.ts` | Making a Poll and voting, sizes, and long choices, in WebKit |
 | `voice-messages-phone.spec.ts` | Playing a Voice message and the layout of the recorder, in WebKit |
 | `slack-ui.spec.ts` | Quick Switcher, theme switcher, formatting toolbar, grouping, quick-reacts |
 | `context-menus.spec.ts` | Right-click menus: Message actions, sidebar menus, link, Attachment, and Member menus, Pins and Search rows, Admin member actions, keyboard flow, native menu kept, 390 px viewport, long press |

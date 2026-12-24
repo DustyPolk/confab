@@ -14,6 +14,7 @@ import type {
   ConversationReadResponse,
   MessageListResponse,
   MessageMutationResponse,
+  PollChangeResponse,
   ReactionMutationResponse,
   RemoveChannelMemberResponse,
   SendDirectMessageResponse,
@@ -22,6 +23,7 @@ import type {
   ThreadReadResponse,
   ThreadResponse,
 } from "../shared/api";
+import type { NewPoll } from "../shared/polls";
 import type { RealtimeEvent } from "../shared/realtime";
 
 export type RealtimeConnectionStatus = "connecting" | "open" | "reconnecting";
@@ -61,6 +63,7 @@ export interface SendMessageTransportInput {
   body: string;
   clientMessageId: string;
   attachmentIds?: string[];
+  poll?: NewPoll;
 }
 
 export interface FetchPageTransportOptions {
@@ -135,4 +138,6 @@ export interface WebTransportPort {
   deleteMessage(messageId: string): Promise<MessageMutationResponse>;
   addReaction(messageId: string, emoji: string): Promise<ReactionMutationResponse>;
   removeReaction(messageId: string, emoji: string): Promise<ReactionMutationResponse>;
+  voteInPoll(messageId: string, options: readonly number[]): Promise<PollChangeResponse>;
+  closePoll(messageId: string): Promise<PollChangeResponse>;
 }

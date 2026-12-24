@@ -33,6 +33,8 @@ A one-minute walkthrough. Select the preview for the full-quality video, or reco
   drag-and-drop, inline image previews, and a Lightbox.
 - **Voice messages:** record up to five minutes with the microphone button beside the message box, and listen before you
   send it. Audio files get the same player. Recording needs HTTPS.
+- **Polls:** ask a question with 2 to 10 choices, with the chart button beside the message box. Everyone in the Conversation
+  sees who voted for what, until and after its author closes it.
 - **Search and navigation:** full-text Message search with `in:`, `from:`, and `has:attachment`
   filters, plus jump-to-message from results, Pins, and Mentions.
 - **Later list:** "Save for later" in the menu of any Message or Reply puts it on a private list at `/later`,

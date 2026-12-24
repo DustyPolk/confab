@@ -21,6 +21,7 @@ import type {
 } from "../shared/api";
 import { MAX_ATTACHMENTS_PER_MESSAGE } from "../shared/attachments";
 import { extractMentions, requestedChannelMention } from "../shared/mentions";
+import type { NewPoll } from "../shared/polls";
 import type { ScheduleMessageValues } from "../shared/scheduled-messages";
 import { validateMessageComposition } from "../shared/validation";
 import { ApiRequestError, actionErrorMessage, scheduleMessage } from "./api";
@@ -60,11 +61,13 @@ import {
   NumberListIcon,
   PaperclipIcon,
   QuoteIcon,
+  PollIcon,
   SendIcon,
   StrikethroughIcon,
   TitleIcon,
 } from "./Icons";
 import { useLaterList } from "./later-list";
+import { PollDialog } from "./PollDialog";
 import { ReminderDialog } from "./ReminderDialog";
 import { reminderText } from "./reminder-times";
 import { SCHEDULED_PATH } from "./router";
@@ -260,6 +263,13 @@ export interface MessageStreamComposerController {
   /** Whether the dialog that asks for a time to schedule at is open. */
   pickingTime: boolean;
   setPickingTime: (picking: boolean) => void;
+  /** Null where there can be no Poll: in a Thread, and before the first direct message. */
+  poll: {
+    open: boolean;
+    setOpen: (open: boolean) => void;
+    audience: ChannelAudience | null;
+    send: (question: string, poll: NewPoll) => void;
+  } | null;
   /** The Channel-wide Mention that waits for a yes before the Message is sent. */
   channelAlert: { mention: ChannelMention; audience: ChannelAudience; scheduled: boolean } | null;
   confirmChannelAlert: () => void;
@@ -308,6 +318,7 @@ export function useMessageComposer({
   const [asked, setAsked] = useState<{ mention: ChannelMention; at: Date | null } | null>(null);
   const [scheduling, setScheduling] = useState(false);
   const [pickingTime, setPickingTime] = useState(false);
+  const [pollOpen, setPollOpen] = useState(false);
   const later = useLaterList();
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   /** Whether a send from this composer still has to give the focus back. */
@@ -327,6 +338,7 @@ export function useMessageComposer({
     setBodyError(null);
     setAsked(null);
     setPickingTime(false);
+    setPollOpen(false);
     returnFocusRef.current = false;
     // Leaving the composer is a pause in typing too.
     return () => drafts.save();
@@ -606,6 +618,15 @@ export function useMessageComposer({
     void handleSend(at);
   }, [handleSend]);
 
+  const sendPoll = useCallback((question: string, poll: NewPoll): void => {
+    // Other text stays: the Member replaced it in the dialog, or wrote it in another tab since.
+    if (question.includes(draft.trim())) {
+      setDraft("");
+    }
+    returnFocusRef.current = true;
+    void onSend({ body: question, poll });
+  }, [draft, setDraft, onSend]);
+
   const confirmChannelAlert = useCallback((): void => {
     void handleSend(asked?.at ?? null, true);
   }, [handleSend, asked]);
@@ -626,6 +647,10 @@ export function useMessageComposer({
     schedule: draftPlace === null ? null : schedule,
     pickingTime,
     setPickingTime,
+    poll:
+      draftPlace === null || draftPlace.threadRootId !== null
+        ? null
+        : { open: pollOpen, setOpen: setPollOpen, audience: channelAudience, send: sendPoll },
     channelAlert:
       asked === null || channelAudience === null
         ? null
@@ -776,6 +801,7 @@ export function MessageStreamComposer({
     schedule,
     pickingTime,
     setPickingTime,
+    poll,
     channelAlert,
     confirmChannelAlert,
     cancelChannelAlert,
@@ -887,6 +913,15 @@ export function MessageStreamComposer({
           submitLabel="Schedule"
           onChoose={schedule}
           onClose={() => setPickingTime(false)}
+        />
+      ) : null}
+      {poll?.open ? (
+        <PollDialog
+          question={draft.trim()}
+          audience={poll.audience}
+          disabled={composerDisabled || !serverReached}
+          onSend={poll.send}
+          onClose={() => poll.setOpen(false)}
         />
       ) : null}
       <form
@@ -1101,6 +1136,18 @@ export function MessageStreamComposer({
               >
                 <AtSignIcon size={16} />
               </button>
+              {poll !== null ? (
+                <button
+                  type="button"
+                  className="composer-tool-btn composer-poll-btn"
+                  aria-label="Create poll"
+                  title="Create poll"
+                  disabled={composerDisabled || !serverReached}
+                  onClick={() => poll.setOpen(true)}
+                >
+                  <PollIcon size={16} />
+                </button>
+              ) : null}
               {schedule !== null ? (
                 <ScheduleButton
                   disabled={
