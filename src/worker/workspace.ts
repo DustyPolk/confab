@@ -17,12 +17,18 @@ import {
   type RateLimitConfig,
 } from "./config";
 import {
+  addAttachmentPreview as addAttachmentPreviewInTransaction,
+  beginAttachmentPreview as beginAttachmentPreviewInTransaction,
   createPendingAttachment as createPendingAttachmentInTransaction,
   discardPendingAttachment as discardPendingAttachmentInTransaction,
   expirePendingAttachments as expirePendingAttachmentsInTransaction,
   hasPendingAttachments as hasPendingAttachmentsInTransaction,
   markAttachmentStored as markAttachmentStoredInTransaction,
   resolveAttachmentDownload as resolveAttachmentDownloadInTransaction,
+  type AddAttachmentPreviewInput,
+  type AddAttachmentPreviewResult,
+  type AttachmentPreviewUpload,
+  type BeginAttachmentPreviewResult,
   type CreatePendingAttachmentInput,
   type CreatePendingAttachmentResult,
   type DiscardPendingAttachmentInput,
@@ -4022,6 +4028,31 @@ export class Workspace extends DurableObject<Env> {
   /** Records that a pending Attachment's bytes are in R2, so a Message may claim it. */
   async markAttachmentStored(input: MarkAttachmentStoredInput): Promise<MarkAttachmentStoredResult> {
     return this.runner.run((sql) => markAttachmentStoredInTransaction(sql, input));
+  }
+
+  /** Counts the attempt and reserves the preview of a photo, before the body is read. */
+  async beginAttachmentPreview(
+    input: AttachmentPreviewUpload & { byteSize: number },
+  ): Promise<BeginAttachmentPreviewResult | RateLimited> {
+    const result = await this.runner.run(
+      (sql, nowMs) =>
+        this.limited(sql, "attachmentPreviewUpload", input.userId, nowMs, () =>
+          beginAttachmentPreviewInTransaction(sql, input, this.pictureLimits(), nowMs),
+        ),
+      () => ({ maintenance: "ensure_alarm" }),
+    );
+    if (result.status === "workspace_storage_quota_exceeded") {
+      this.logStorageQuotaReached("attachment_preview");
+    }
+    return result;
+  }
+
+  /** Completes a reserved preview. Nobody hears of it, because its photo is not sent yet. */
+  async addAttachmentPreview(input: AddAttachmentPreviewInput): Promise<AddAttachmentPreviewResult> {
+    return this.runner.run(
+      (sql, nowMs) => addAttachmentPreviewInTransaction(sql, input, nowMs),
+      (result) => (result.status === "added" ? undefined : { maintenance: "run_maintenance" }),
+    );
   }
 
   /**

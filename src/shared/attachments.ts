@@ -35,6 +35,8 @@ export const ATTACHMENT_ID_MAX_LENGTH = 128;
 /** Opaque Attachment IDs are URL-safe and bounded; the server never derives them from filenames. */
 export const ATTACHMENT_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
 export const DEFAULT_ATTACHMENT_CONTENT_TYPE = "application/octet-stream";
+/** A photo's preview is about 60 KB. One that comes out larger is not worth having. */
+export const ATTACHMENT_PREVIEW_MAX_BYTES = 256 * 1024;
 export const ATTACHMENT_UPLOAD_PATH = "/api/attachments";
 
 export const ATTACHMENT_COUNT_ERROR = `You can attach up to ${MAX_ATTACHMENTS_PER_MESSAGE} files per message.`;
@@ -96,6 +98,11 @@ export function mediaTypeOf(contentType: string): string {
 /** Whether a media type may preview inline: only PNG, JPEG, GIF, and WebP raster images. */
 export function isInlinePreviewContentType(contentType: string): boolean {
   return INLINE_PREVIEW_CONTENT_TYPES.has(mediaTypeOf(contentType));
+}
+
+/** Builds the path of the small picture that stands for a large photo in a Conversation. */
+export function attachmentPreviewPath(attachmentId: string): string {
+  return `${attachmentDownloadPath(attachmentId)}/preview`;
 }
 
 export function isPlayableAudioContentType(contentType: string): boolean {

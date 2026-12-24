@@ -12,13 +12,16 @@
  * images (PNG/JPEG/GIF/WebP) are inline; all other types, including SVG and
  * HTML, are served with `Content-Disposition: attachment`,
  * `X-Content-Type-Options: nosniff`, a sandboxing CSP, and no-store caching.
+ * `PUT` and `GET /api/attachments/:attachmentId/preview` store and serve the
+ * small picture that stands for a large photo, under the same rules.
  * One `Range` is answered with `206`, which audio and video players need.
  */
-import type { UploadAttachmentResponse } from "../../shared/api";
+import type { AttachmentPreviewResponse, UploadAttachmentResponse } from "../../shared/api";
 import {
   ATTACHMENT_COUNT_ERROR,
   ATTACHMENT_FILENAME_HEADER,
   ATTACHMENT_MAX_BYTES,
+  ATTACHMENT_PREVIEW_MAX_BYTES,
   ATTACHMENT_SIZE_ERROR,
   decodeAttachmentFilenameHeader,
   resolveByteRange,
@@ -26,6 +29,7 @@ import {
   resolveVoiceDuration,
   VOICE_DURATION_HEADER,
 } from "../../shared/attachments";
+import { detectAvatarImageContentType, type AvatarContentType } from "../../shared/avatar";
 import { resolveR2DeleteGraceSeconds } from "../config";
 import type { AttachmentClaimError, MarkAttachmentStoredResult } from "../domain/attachments";
 import type { Env } from "../env";
@@ -45,6 +49,7 @@ import {
   putAttachmentStream,
 } from "../storage/attachments";
 import type { Workspace } from "../workspace";
+import { declaredPictureSize, storeReservedPicture, type PictureKind } from "./picture-upload";
 
 /**
  * Maps a pending-Attachment claim failure from a Message send to one 422
@@ -232,20 +237,93 @@ export async function handleAttachmentUpload({
   return jsonResponse(responseBody, { status: 201 });
 }
 
-/** GET /api/attachments/:attachmentId — streams one attached Attachment. */
-export async function handleAttachmentDownload({
+const PREVIEW: PictureKind<AvatarContentType> = {
+  label: "Preview",
+  code: "attachment_preview",
+  maxBytes: ATTACHMENT_PREVIEW_MAX_BYTES,
+  tooLarge: "A preview can be at most 256 KB.",
+  wrongKind: "Use a PNG, JPEG, or WebP picture.",
+  detect: detectAvatarImageContentType,
+};
+
+/**
+ * PUT /api/attachments/:attachmentId/preview, with the small picture's bytes as the body. Only whoever
+ * uploaded the photo can add it, once, and before the Message is sent.
+ */
+export async function handleAttachmentPreviewUpload({
   request,
   env,
   auth,
   workspace,
   params,
 }: ApiAuthContext<{ readonly attachmentId: string }>): Promise<Response> {
+  const size = declaredPictureSize(request, PREVIEW);
+  if (!size.ok) {
+    return size.response;
+  }
+  const preview = {
+    id: generateId("atp"),
+    objectKey: generateId("atpobj"),
+    attachmentId: params.attachmentId,
+    userId: auth.identity.user.id,
+  };
+  const reservation = await workspace.beginAttachmentPreview({ ...preview, byteSize: size.byteSize });
+  switch (reservation.status) {
+    case "reserved":
+      break;
+    case "forbidden":
+      return activeMembershipRequiredResponse();
+    case "not_found":
+      return attachmentNotFoundResponse();
+    case "rate_limited":
+      return rateLimitedResponse(
+        reservation.retryAfterSeconds,
+        "Too many Attachment uploads. Please wait and try again.",
+      );
+    case "too_many_pending":
+      return errorResponse(
+        429,
+        "too_many_pending_uploads",
+        "You already have too many pictures uploading. Wait a moment and try again.",
+      );
+    case "workspace_storage_quota_exceeded":
+      return errorResponse(507, "attachment_quota_exceeded", workspaceStorageFullMessage(env));
+  }
+  return storeReservedPicture({ request, files: env.FILES, workspace }, PREVIEW, preview, async (stored) => {
+    const result = await workspace.addAttachmentPreview({ ...preview, ...stored });
+    if (result.status !== "added") {
+      return attachmentNotFoundResponse();
+    }
+    const body: AttachmentPreviewResponse = { attachment: result.attachment };
+    return jsonResponse(body, { status: 201 });
+  });
+}
+
+/** GET /api/attachments/:attachmentId/preview — the small picture, for whoever may download the file. */
+export async function handleAttachmentPreviewDownload(
+  context: ApiAuthContext<{ readonly attachmentId: string }>,
+): Promise<Response> {
+  return downloadAttachment(context, true);
+}
+
+/** GET /api/attachments/:attachmentId — streams one attached Attachment. */
+export async function handleAttachmentDownload(
+  context: ApiAuthContext<{ readonly attachmentId: string }>,
+): Promise<Response> {
+  return downloadAttachment(context, false);
+}
+
+async function downloadAttachment(
+  { request, env, auth, workspace, params }: ApiAuthContext<{ readonly attachmentId: string }>,
+  preview: boolean,
+): Promise<Response> {
   if (wantsUploadAsCode(request)) {
     return attachmentNotFoundResponse();
   }
   const resolved = await workspace.resolveAttachmentDownload({
     actingUserId: auth.identity.user.id,
     attachmentId: params.attachmentId,
+    preview,
   });
   if (resolved.status !== "ok") {
     return attachmentNotFoundResponse();

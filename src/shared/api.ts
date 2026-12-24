@@ -5,6 +5,7 @@
 import type { Avatar } from "./avatar";
 import type { BackupStatus } from "./backup-status";
 import type { BotReads } from "./bots";
+import type { PictureSize } from "./picture-bytes";
 import type { TwoFactorState } from "./two-factor";
 
 export type { Avatar };
@@ -347,6 +348,13 @@ export interface Attachment {
   byteSize: number;
   /** The length of a Voice message that was recorded in the app. Other files don't have it. */
   voiceDurationMs?: number;
+  /** The size in pixels of the small picture that stands for a large photo. Without it, the file itself is shown. */
+  preview?: PictureSize;
+}
+
+/** Response of PUT /api/attachments/:attachmentId/preview: the pending Attachment, now with `preview`. */
+export interface AttachmentPreviewResponse {
+  attachment: Attachment;
 }
 
 /**

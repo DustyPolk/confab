@@ -9,6 +9,8 @@
  *   pending rows are invisible to other Members and cannot be downloaded.
  * - `markAttachmentStored` records that the Worker's put succeeded. Only then
  *   does the upload answer 201, and only then may a Message claim the row.
+ * - `beginAttachmentPreview` / `addAttachmentPreview` give a pending photo the
+ *   small picture that Conversations show. It lives and goes with its row.
  * - `checkPendingAttachmentsForClaim` / `claimPendingAttachments` validate all
  *   referenced IDs (count, ownership, pending state, expiry, stored) before writing, then
  *   link them to the new Message with their 0-9 display positions inside the
@@ -30,9 +32,12 @@ import type { Attachment } from "../../shared/api";
 import {
   ATTACHMENT_MAX_BYTES,
   MAX_ATTACHMENTS_PER_MESSAGE,
+  ATTACHMENT_PREVIEW_MAX_BYTES,
   attachmentExpiresAt,
   isAttachmentExpired,
+  isInlinePreviewContentType,
 } from "../../shared/attachments";
+import type { PictureSize } from "../../shared/picture-bytes";
 import type { AttachmentQuotas, RateLimitConfig } from "../config";
 import { isActiveMember } from "./auth";
 import { checkConversationAccess } from "./conversation-access";
@@ -43,6 +48,13 @@ import {
   removeCleanupQueueRows,
   type CleanupQueueRowMap,
 } from "./local-r2";
+import {
+  queuePictureCleanup,
+  reservePicture,
+  takePictureReservation,
+  type PictureReservationLimits,
+  type ReservePictureResult,
+} from "./pictures";
 import { attachmentUploadRateLimitBucket, consumeRateLimit } from "./rate-limit";
 import { queryInBatches } from "./sql-batch";
 import type { DomainSqlStorage } from "./sql-storage";
@@ -55,6 +67,12 @@ export type AttachmentRow = {
   content_type: string;
   byte_size: number;
   voice_duration_ms: number | null;
+  /** The preview's columns are all set or all null. */
+  preview_object_key: string | null;
+  preview_content_type: string | null;
+  preview_byte_size: number | null;
+  preview_width: number | null;
+  preview_height: number | null;
   status: "pending" | "attached";
   /** 1 once the upload's bytes are in R2 (`markAttachmentStored`); always 1 on an attached row. */
   stored: number;
@@ -68,7 +86,7 @@ export type AttachmentRow = {
 
 type AttachmentMetadataRow = Pick<
   AttachmentRow,
-  "id" | "filename" | "content_type" | "byte_size" | "voice_duration_ms"
+  "id" | "filename" | "content_type" | "byte_size" | "voice_duration_ms" | "preview_width" | "preview_height"
 >;
 
 export const ATTACHMENT_SELECT = `SELECT
@@ -79,6 +97,11 @@ export const ATTACHMENT_SELECT = `SELECT
     content_type,
     byte_size,
     voice_duration_ms,
+    preview_object_key,
+    preview_content_type,
+    preview_byte_size,
+    preview_width,
+    preview_height,
     status,
     stored,
     conversation_id,
@@ -97,6 +120,9 @@ export function toAttachment(row: AttachmentMetadataRow): Attachment {
     contentType: row.content_type,
     byteSize: Number(row.byte_size),
     ...(row.voice_duration_ms === null ? {} : { voiceDurationMs: Number(row.voice_duration_ms) }),
+    ...(row.preview_width === null || row.preview_height === null
+      ? {}
+      : { preview: { width: Number(row.preview_width), height: Number(row.preview_height) } }),
   };
 }
 
@@ -114,7 +140,7 @@ export function listAttachmentsByMessage(
     sql,
     messageIds,
     (placeholders, batch) => ({
-      query: `SELECT id, message_id, filename, content_type, byte_size, voice_duration_ms
+      query: `SELECT id, message_id, filename, content_type, byte_size, voice_duration_ms, preview_width, preview_height
                 FROM attachments
                WHERE message_id IN (${placeholders})
                ORDER BY position ASC`,
@@ -289,6 +315,113 @@ export function markAttachmentStored(
   return { status: "stored" };
 }
 
+export interface AttachmentPreviewUpload {
+  id: string;
+  objectKey: string;
+  attachmentId: string;
+  userId: string;
+}
+
+/** Whether the Member uploaded the photo, nobody sent it yet, and it has no preview. */
+function awaitsPreview(sql: DomainSqlStorage, input: AttachmentPreviewUpload): boolean {
+  const row = sql
+    .exec<{ content_type: string }>(
+      `SELECT content_type FROM attachments
+        WHERE id = ? AND uploader_id = ? AND status = 'pending' AND stored = 1 AND preview_object_key IS NULL`,
+      input.attachmentId,
+      input.userId,
+    )
+    .toArray()[0];
+  return row !== undefined && isInlinePreviewContentType(row.content_type);
+}
+
+export type BeginAttachmentPreviewResult = ReservePictureResult | { status: "forbidden" } | { status: "not_found" };
+
+/** Reserves the preview of a photo before its bytes are written. */
+export function beginAttachmentPreview(
+  sql: DomainSqlStorage,
+  input: AttachmentPreviewUpload & { byteSize: number },
+  limits: PictureReservationLimits,
+  nowMs: number,
+): BeginAttachmentPreviewResult {
+  if (!isActiveMember(sql, input.userId)) {
+    return { status: "forbidden" };
+  }
+  if (!awaitsPreview(sql, input)) {
+    return { status: "not_found" };
+  }
+  const { id: pictureId, objectKey, userId, byteSize } = input;
+  return reservePicture(
+    sql,
+    { pictureId, objectKey, userId, byteSize, maxBytes: ATTACHMENT_PREVIEW_MAX_BYTES },
+    { ...limits, maxPendingCount: MAX_ATTACHMENTS_PER_MESSAGE },
+    nowMs,
+  );
+}
+
+export type AddAttachmentPreviewInput = AttachmentPreviewUpload &
+  PictureSize & { contentType: string; byteSize: number };
+
+export type AddAttachmentPreviewResult = { status: "added"; attachment: Attachment } | { status: "not_found" };
+
+/** Gives a photo its stored preview, or queues the object when the photo was sent, removed, or given one meanwhile. */
+export function addAttachmentPreview(
+  sql: DomainSqlStorage,
+  input: AddAttachmentPreviewInput,
+  nowMs: number,
+): AddAttachmentPreviewResult {
+  const { id: pictureId, objectKey, userId, byteSize } = input;
+  // An expired reservation queued the object already.
+  if (!takePictureReservation(sql, { pictureId, objectKey, userId })) {
+    return { status: "not_found" };
+  }
+  if (!isActiveMember(sql, userId) || !awaitsPreview(sql, input)) {
+    queuePictureCleanup(sql, { pictureId, objectKey, byteSize }, "abandoned", new Date(nowMs).toISOString());
+    return { status: "not_found" };
+  }
+  sql.exec(
+    `UPDATE attachments
+        SET preview_object_key = ?, preview_content_type = ?, preview_byte_size = ?, preview_width = ?, preview_height = ?
+      WHERE id = ?`,
+    objectKey,
+    input.contentType,
+    byteSize,
+    input.width,
+    input.height,
+    input.attachmentId,
+  );
+  const row = sql.exec<AttachmentRow>(`${ATTACHMENT_SELECT} WHERE id = ?`, input.attachmentId).one();
+  return { status: "added", attachment: toAttachment(row) };
+}
+
+type StoredObjectsRow = Pick<AttachmentRow, "id" | "object_key" | "byte_size" | "preview_object_key" | "preview_byte_size">;
+
+const STORED_OBJECTS = "id, object_key, byte_size, preview_object_key, preview_byte_size";
+
+/** Queues the file and its preview for the grace-delayed delete, in the transaction that removes the row. */
+function queueAttachmentCleanup(
+  sql: DomainSqlStorage,
+  row: StoredObjectsRow,
+  reason: "abandoned" | "message_deleted" | "expired",
+  queuedAtIso: string,
+): void {
+  const queue = (objectKey: string, byteSize: number): void => {
+    sql.exec(
+      `INSERT OR IGNORE INTO attachment_cleanup (object_key, attachment_id, reason, queued_at, byte_size)
+       VALUES (?, ?, ?, ?, ?)`,
+      objectKey,
+      row.id,
+      reason,
+      queuedAtIso,
+      byteSize,
+    );
+  };
+  queue(row.object_key, row.byte_size);
+  if (row.preview_object_key !== null && row.preview_byte_size !== null) {
+    queue(row.preview_object_key, row.preview_byte_size);
+  }
+}
+
 export interface DiscardPendingAttachmentInput {
   attachmentId: string;
   actingUserId: string;
@@ -309,8 +442,8 @@ export function discardPendingAttachment(
   nowMs: number,
 ): DiscardPendingAttachmentResult {
   const row = sql
-    .exec<{ object_key: string; byte_size: number }>(
-      `SELECT object_key, byte_size
+    .exec<StoredObjectsRow>(
+      `SELECT ${STORED_OBJECTS}
          FROM attachments
         WHERE id = ? AND uploader_id = ? AND status = 'pending'`,
       input.attachmentId,
@@ -320,15 +453,7 @@ export function discardPendingAttachment(
   if (row === undefined) {
     return { status: "not_found" };
   }
-  const nowIso = new Date(nowMs).toISOString();
-  sql.exec(
-    `INSERT OR IGNORE INTO attachment_cleanup (object_key, attachment_id, reason, queued_at, byte_size)
-     VALUES (?, ?, 'abandoned', ?, ?)`,
-    row.object_key,
-    input.attachmentId,
-    nowIso,
-    row.byte_size,
-  );
+  queueAttachmentCleanup(sql, row, "abandoned", new Date(nowMs).toISOString());
   sql.exec("DELETE FROM attachments WHERE id = ?", input.attachmentId);
   return { status: "discarded" };
 }
@@ -450,6 +575,8 @@ export function claimPendingAttachments(
 export interface ResolveAttachmentDownloadInput {
   actingUserId: string;
   attachmentId: string;
+  /** The small picture instead of the file; `not_found` when there is none. */
+  preview?: boolean;
 }
 
 export type ResolveAttachmentDownloadResult =
@@ -479,6 +606,9 @@ export function resolveAttachmentDownload(
       filename: string;
       content_type: string;
       byte_size: number;
+      preview_object_key: string | null;
+      preview_content_type: string | null;
+      preview_byte_size: number | null;
       status: string;
       conversation_id: string | null;
       message_id: string | null;
@@ -489,6 +619,9 @@ export function resolveAttachmentDownload(
          a.filename,
          a.content_type,
          a.byte_size,
+         a.preview_object_key,
+         a.preview_content_type,
+         a.preview_byte_size,
          a.status,
          a.conversation_id,
          a.message_id,
@@ -512,6 +645,17 @@ export function resolveAttachmentDownload(
   if (access.status !== "allowed") {
     return { status: "not_found" };
   }
+  if (input.preview === true) {
+    return row.preview_object_key === null || row.preview_content_type === null
+      ? { status: "not_found" }
+      : {
+          status: "ok",
+          objectKey: row.preview_object_key,
+          filename: row.filename,
+          contentType: row.preview_content_type,
+          byteSize: Number(row.preview_byte_size),
+        };
+  }
   return {
     status: "ok",
     objectKey: row.object_key,
@@ -532,20 +676,13 @@ export function removeMessageAttachments(
   context: { messageId: string; at: string },
 ): void {
   const rows = sql
-    .exec<{ id: string; object_key: string; byte_size: number }>(
-      "SELECT id, object_key, byte_size FROM attachments WHERE message_id = ?",
+    .exec<StoredObjectsRow>(
+      `SELECT ${STORED_OBJECTS} FROM attachments WHERE message_id = ?`,
       context.messageId,
     )
     .toArray();
   for (const row of rows) {
-    sql.exec(
-      `INSERT OR IGNORE INTO attachment_cleanup (object_key, attachment_id, reason, queued_at, byte_size)
-       VALUES (?, ?, 'message_deleted', ?, ?)`,
-      row.object_key,
-      row.id,
-      context.at,
-      row.byte_size,
-    );
+    queueAttachmentCleanup(sql, row, "message_deleted", context.at);
   }
   sql.exec("DELETE FROM attachments WHERE message_id = ?", context.messageId);
 }
@@ -558,22 +695,15 @@ export function removeMessageAttachments(
 export function expirePendingAttachments(sql: DomainSqlStorage, nowMs: number): number {
   const nowIso = new Date(nowMs).toISOString();
   const expired = sql
-    .exec<{ id: string; object_key: string; byte_size: number }>(
-      `SELECT id, object_key, byte_size
+    .exec<StoredObjectsRow>(
+      `SELECT ${STORED_OBJECTS}
          FROM attachments
         WHERE status = 'pending' AND expires_at <= ?`,
       nowIso,
     )
     .toArray();
   for (const row of expired) {
-    sql.exec(
-      `INSERT OR IGNORE INTO attachment_cleanup (object_key, attachment_id, reason, queued_at, byte_size)
-       VALUES (?, ?, 'expired', ?, ?)`,
-      row.object_key,
-      row.id,
-      nowIso,
-      row.byte_size,
-    );
+    queueAttachmentCleanup(sql, row, "expired", nowIso);
     sql.exec("DELETE FROM attachments WHERE id = ?", row.id);
   }
   return expired.length;

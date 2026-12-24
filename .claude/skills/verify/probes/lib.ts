@@ -87,6 +87,11 @@ export async function buildWorld(app: RunningApp, mark: string, link?: string): 
 
   const channelId = (await createChannel(client, { slug: `${mark}-room`, visibility: "private" })).channel.id;
   const file = await uploadPendingAttachment(client, { filename: `${mark}.png`, contentType: "image/png", bytes: tinyPngBytes() });
+  // Releases up to 0.8.2-beta.1, which the upgrade starts from, don't have the route.
+  const added = await client.put(`/api/attachments/${file.attachment.id}/preview`, { body: tinyPngBytes() });
+  if (added.status !== 404) {
+    ok(added, 201);
+  }
   // Not `sendMessage`, which knows only the answers of this source: the upgrade probe fills the release.
   const create = async (url: string, json: unknown): Promise<any> => ok(await client.post(url, { json }), 201).json();
   const { message: root } = await create(`/api/conversations/${channelId}/messages`, {

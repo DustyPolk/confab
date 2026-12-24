@@ -211,6 +211,10 @@ export interface ConfigEnv extends MailEnv {
   ATTACHMENT_UPLOAD_RATE_LIMIT_MAX?: string;
   /** Attachment upload throttling: window length in seconds (positive integer). */
   ATTACHMENT_UPLOAD_RATE_LIMIT_WINDOW_SECONDS?: string;
+  /** Throttling of the previews that browsers add to photos: maximum attempts per window, per Member (positive integer). */
+  ATTACHMENT_PREVIEW_UPLOAD_RATE_LIMIT_MAX?: string;
+  /** Throttling of the previews that browsers add to photos: window length in seconds (positive integer). */
+  ATTACHMENT_PREVIEW_UPLOAD_RATE_LIMIT_WINDOW_SECONDS?: string;
   /** Avatar upload throttling: maximum attempts per window, per Member (positive integer). */
   AVATAR_UPLOAD_RATE_LIMIT_MAX?: string;
   /** Avatar upload throttling: window length in seconds (positive integer). */
@@ -571,6 +575,14 @@ export const RATE_LIMIT_POLICIES = {
   attachmentUpload: {
     maxEnvVar: "ATTACHMENT_UPLOAD_RATE_LIMIT_MAX",
     windowEnvVar: "ATTACHMENT_UPLOAD_RATE_LIMIT_WINDOW_SECONDS",
+    defaultMaxAttempts: 60,
+    defaultWindowSeconds: 900,
+    partition: "user",
+    resetOnSuccess: false,
+  },
+  attachmentPreviewUpload: {
+    maxEnvVar: "ATTACHMENT_PREVIEW_UPLOAD_RATE_LIMIT_MAX",
+    windowEnvVar: "ATTACHMENT_PREVIEW_UPLOAD_RATE_LIMIT_WINDOW_SECONDS",
     defaultMaxAttempts: 60,
     defaultWindowSeconds: 900,
     partition: "user",

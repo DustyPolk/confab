@@ -15,6 +15,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { Attachment } from "../shared/api";
 import {
   attachmentDownloadPath,
+  attachmentPreviewPath,
   formatAttachmentSize,
   isInlinePreviewContentType,
   isPlayableAudioContentType,
@@ -27,6 +28,7 @@ import { useConnection } from "./connection";
 import { ExpandIcon } from "./Icons";
 import { onMessageCommand } from "./context-menu/message-commands";
 import { ImageLightbox } from "./ImageLightbox";
+import { shownSize } from "./photo-preview-size";
 
 function contentTypeLabel(contentType: string): string {
   return mediaTypeOf(contentType) || contentType || "file";
@@ -117,7 +119,9 @@ function AttachmentImage({
   const triggerRef = useRef<HTMLButtonElement>(null);
   // The browser asks for an image at once, so it waits here until the server said who is signed in.
   const { opened, serverReached } = useConnection();
-  const href = attachmentDownloadPath(attachment.id);
+  const { id, preview } = attachment;
+  const place = preview === undefined ? undefined : shownSize(preview);
+  const src = preview === undefined ? attachmentDownloadPath(id) : attachmentPreviewPath(id);
   const isInteractive = previewState === "loaded" && onOpenLightbox !== undefined;
   if (previewState === "error") {
     return (
@@ -136,7 +140,7 @@ function AttachmentImage({
       data-testid="attachment-image"
       data-preview-state={previewState}
     >
-      {previewState === "loading" ? (
+      {previewState === "loading" && (place === undefined || !serverReached) ? (
         <p className="muted attachment-preview-loading" role="status">
           {serverReached ? "Loading preview…" : "The preview needs a connection."}
         </p>
@@ -144,7 +148,9 @@ function AttachmentImage({
       <div className="attachment-image-media">
         <img
           className={`attachment-image-element${isInteractive ? " attachment-image-element--interactive" : ""}`}
-          src={opened ? href : undefined}
+          src={opened ? src : undefined}
+          // Keeps the place of the picture, so that nothing moves when it arrives.
+          style={place && preview && { width: place.width, aspectRatio: `${preview.width} / ${preview.height}` }}
           alt={`Preview of ${attachment.filename}`}
           loading="lazy"
           onClick={

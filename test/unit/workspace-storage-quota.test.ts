@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 
 import { R2_DELETE_GRACE_SECONDS } from "../../src/worker/config";
 import {
+  addAttachmentPreview,
+  beginAttachmentPreview,
   checkPendingAttachmentsForClaim,
   claimPendingAttachments,
   createPendingAttachment,
@@ -22,6 +24,7 @@ import {
   hasWorkspaceStorageCapacity,
   measureWorkspaceStorage,
 } from "../../src/worker/domain/local-r2";
+import type { DomainSqlStorage } from "../../src/worker/domain/sql-storage";
 import { domainSql } from "./support/migrated-sqlite";
 import { NOW, NOW_ISO, openStorageWorkspace } from "./support/storage-workspace";
 
@@ -49,11 +52,11 @@ function setup() {
   const db = openStorageWorkspace();
   const sql = domainSql(db);
   const measure = () => measureWorkspaceStorage(sql);
-  const upload = (id: string, byteSize: number, options: { stored?: boolean } = {}) => {
+  const upload = (id: string, byteSize: number, options: { stored?: boolean; contentType?: string } = {}) => {
     expect(
       createPendingAttachment(
         sql,
-        { id, uploaderId: "usr_alice", objectKey: `obj_${id}`, filename: `${id}.bin`, contentType: "application/octet-stream", byteSize, voiceDurationMs: null },
+        { id, uploaderId: "usr_alice", objectKey: `obj_${id}`, filename: `${id}.bin`, contentType: options.contentType ?? "application/octet-stream", byteSize, voiceDurationMs: null },
         ATTACHMENT_LIMITS,
         NOW,
       ).status,
@@ -75,7 +78,7 @@ function setup() {
       table,
       transactionSync: (work) => work(sql),
       deleteObjectKeys: async (keys) => ({ deletedKeys: [...keys], failedKeys: [] }),
-      nowMs: NOW + R2_DELETE_GRACE_SECONDS * 1000,
+      nowMs: NOW + 61_000 + R2_DELETE_GRACE_SECONDS * 1000,
       graceSeconds: R2_DELETE_GRACE_SECONDS,
       retryBaseMs: 60_000,
     });
@@ -145,6 +148,41 @@ describe("measureWorkspaceStorage", () => {
       setUserAvatar(sql, { userId: "usr_bob", avatarId: "avt_late", objectKey: "avtobj_late", contentType: "image/png", byteSize: 150 }, NOW).status,
     ).toBe("expired");
     expect(measure()).toEqual({ referencedBytes: 0, queuedBytes: 950 });
+  });
+});
+
+describe("the preview of a photo", () => {
+  const preview = { id: "atp_1", objectKey: "obj_preview", attachmentId: "att_photo", userId: "usr_alice", byteSize: 60 };
+  const limits = { pendingTtlSeconds: 60, maxPendingCount: 1, maxWorkspaceBytes: 1_000_000 };
+  const picture = { contentType: "image/webp", width: 20, height: 10 };
+
+  it.each([
+    ["sent and deleted", (sql: DomainSqlStorage) => {
+      claimPendingAttachments(sql, { uploaderId: "usr_alice", conversationId: "cnv_general", messageId: "msg_1", attachmentIds: ["att_photo"], nowMs: NOW });
+      removeMessageAttachments(sql, { messageId: "msg_1", at: NOW_ISO });
+    }],
+    ["removed before it is sent", (sql: DomainSqlStorage) =>
+      void discardPendingAttachment(sql, { attachmentId: "att_photo", actingUserId: "usr_alice" }, NOW)],
+    ["never sent", (sql: DomainSqlStorage) => void expirePendingAttachments(sql, NOW + 61_000)],
+  ])("counts, and goes with a photo that is %s", async (_, end) => {
+    const { sql, measure, upload, drainAll } = setup();
+    upload("att_photo", 900, { contentType: "image/jpeg" });
+    expect(beginAttachmentPreview(sql, preview, limits, NOW).status).toBe("reserved");
+    expect(measure()).toEqual({ referencedBytes: 960, queuedBytes: 0 });
+    expect(addAttachmentPreview(sql, { ...preview, ...picture }, NOW).status).toBe("added");
+    expect(measure()).toEqual({ referencedBytes: 960, queuedBytes: 0 });
+    end(sql);
+    expect(measure()).toEqual({ referencedBytes: 0, queuedBytes: 960 });
+    expect((await drainAll("attachment_cleanup")).deletedKeys.sort()).toEqual(["obj_att_photo", "obj_preview"]);
+  });
+
+  it("is deleted when its photo is gone by the time it is stored", () => {
+    const { sql, measure, upload } = setup();
+    upload("att_photo", 900, { contentType: "image/jpeg" });
+    beginAttachmentPreview(sql, preview, limits, NOW);
+    discardPendingAttachment(sql, { attachmentId: "att_photo", actingUserId: "usr_alice" }, NOW);
+    expect(addAttachmentPreview(sql, { ...preview, ...picture }, NOW)).toEqual({ status: "not_found" });
+    expect(measure()).toEqual({ referencedBytes: 0, queuedBytes: 960 });
   });
 });
 

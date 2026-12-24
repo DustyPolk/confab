@@ -2652,6 +2652,62 @@ export const MIGRATIONS: readonly Migration[] = [
       END`,
     ],
   },
+  {
+    version: 53,
+    name: "attachment_previews",
+    statements: [
+      // The small picture that stands for a large photo in a Conversation, made by the browser that uploads it.
+      `ALTER TABLE attachments ADD COLUMN preview_object_key TEXT`,
+      `ALTER TABLE attachments ADD COLUMN preview_content_type TEXT`,
+      `ALTER TABLE attachments ADD COLUMN preview_byte_size INTEGER
+        CHECK (preview_byte_size IS NULL OR preview_byte_size BETWEEN 1 AND 262144)`,
+      `ALTER TABLE attachments ADD COLUMN preview_width INTEGER
+        CHECK (preview_width IS NULL OR preview_width BETWEEN 1 AND 1024)`,
+      // On the last column, so that it can name all of them.
+      `ALTER TABLE attachments ADD COLUMN preview_height INTEGER
+        CHECK (preview_height IS NULL OR preview_height BETWEEN 1 AND 1024)
+        CHECK (
+          (preview_object_key IS NULL) = (preview_content_type IS NULL)
+          AND (preview_object_key IS NULL) = (preview_byte_size IS NULL)
+          AND (preview_object_key IS NULL) = (preview_width IS NULL)
+          AND (preview_object_key IS NULL) = (preview_height IS NULL)
+        )`,
+      `CREATE UNIQUE INDEX attachments_preview_object_key_idx ON attachments(preview_object_key)
+        WHERE preview_object_key IS NOT NULL`,
+      // An upload in progress is a 'pending_avatar', like a Custom emoji's. The
+      // version goes up for the reason that Migration 46 gives.
+      `DROP VIEW r2_object_references`,
+      // In two levels, because workerd allows five SELECTs in one UNION.
+      `CREATE VIEW r2_object_references AS
+        SELECT object_key, kind, required
+          FROM (
+            SELECT object_key, 'attachment' AS kind, stored AS required
+              FROM attachments
+            UNION ALL
+            SELECT preview_object_key, 'attachment_preview', 1
+              FROM attachments
+             WHERE preview_object_key IS NOT NULL
+          )
+        UNION ALL
+        SELECT avatar_object_key, 'avatar', 1
+          FROM users
+         WHERE avatar_object_key IS NOT NULL
+        UNION ALL
+        SELECT object_key, 'custom_emoji', 1
+          FROM custom_emoji
+        UNION ALL
+        SELECT object_key, 'link_preview', 1
+          FROM link_previews
+         WHERE object_key IS NOT NULL
+        UNION ALL
+        SELECT object_key, 'pending_avatar', 0
+          FROM pending_avatars`,
+      `DROP VIEW backup_contract`,
+      `CREATE VIEW backup_contract AS
+        SELECT 4 AS version, seconds AS r2_delete_grace_seconds
+          FROM r2_delete_grace`,
+    ],
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;
