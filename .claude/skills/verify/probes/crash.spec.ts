@@ -47,6 +47,7 @@ test("loses nothing that it confirmed, and stores nothing twice", async () => {
     const client = app.client({ jar });
     const confirmedBefore = sent.filter(({ id }) => id !== undefined).length;
     let running = true;
+    let posting = 0;
     const write = async (writer: number): Promise<void> => {
       for (let n = 0; running; n += 1) {
         const message: Sent = { body: `round ${round} writer ${writer} number ${n}`, clientMessageId: messageId() };
@@ -58,7 +59,10 @@ test("loses nothing that it confirmed, and stores nothing twice", async () => {
             message.attachmentIds = [attachment.id];
           }
           sent.push(message);
-          const response = await client.post(`/api/conversations/${general}/messages`, { json: message });
+          posting += 1;
+          const response = await client
+            .post(`/api/conversations/${general}/messages`, { json: message })
+            .finally(() => (posting -= 1));
           if (running || response.status === 201) message.id = ok(response, 201).json<any>().message.id;
         } catch (error) {
           if (running) throw error;
@@ -68,6 +72,8 @@ test("loses nothing that it confirmed, and stores nothing twice", async () => {
     };
     const writing = Promise.all(Array.from({ length: WRITERS }, (_, writer) => write(writer)));
     await Promise.race([writing, new Promise((resolve) => setTimeout(resolve, 200 + round * 137))]);
+    // A busy machine can have every writer uploading at this moment.
+    while (posting === 0) await new Promise((resolve) => setImmediate(resolve));
     running = false;
     app.process.kill("SIGKILL");
     await app.exited;
