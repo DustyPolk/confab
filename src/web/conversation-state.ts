@@ -22,6 +22,8 @@ import type {
   ConversationUpdatedPayload,
   MessageCreatedEvent,
   MessageCreatedPayload,
+  FavoriteUpdatedEvent,
+  FavoriteUpdatedPayload,
   NotificationPreferenceUpdatedEvent,
   NotificationPreferenceUpdatedPayload,
   ReadStateUpdatedEvent,
@@ -242,7 +244,7 @@ export function countUnreadThreads(conversations: readonly ConversationSummary[]
   );
 }
 
-export interface NotificationPreferenceUpdate {
+export interface ConversationSettingUpdate {
   conversations: ConversationSummary[];
   /** False when the Conversation is not in the current sidebar state. */
   matched: boolean;
@@ -256,23 +258,30 @@ export interface NotificationPreferenceUpdate {
  */
 export function applyNotificationPreferenceToSummaries(
   conversations: readonly ConversationSummary[],
-  payload: NotificationPreferenceUpdatedPayload,
-): NotificationPreferenceUpdate {
-  let matched = false;
-  const next = conversations.map((conversation) => {
-    if (conversation.id !== payload.conversationId) {
-      return conversation;
-    }
-    matched = true;
-    if (conversation.notificationPreference === payload.level) {
-      return conversation;
-    }
-    return {
-      ...conversation,
-      notificationPreference: payload.level,
-    };
-  });
-  return { conversations: matched ? next : [...conversations], matched };
+  { conversationId, level }: NotificationPreferenceUpdatedPayload,
+): ConversationSettingUpdate {
+  return applyConversationSetting(conversations, conversationId, { notificationPreference: level });
+}
+
+/** The same for a Conversation that became a Favorite or stopped being one. */
+export function applyFavoriteToSummaries(
+  conversations: readonly ConversationSummary[],
+  { conversationId, favoritedAt }: FavoriteUpdatedPayload,
+): ConversationSettingUpdate {
+  return applyConversationSetting(conversations, conversationId, { favoritedAt });
+}
+
+function applyConversationSetting(
+  conversations: readonly ConversationSummary[],
+  conversationId: string,
+  setting: Partial<Pick<ConversationSummary, "notificationPreference" | "favoritedAt">>,
+): ConversationSettingUpdate {
+  return {
+    conversations: conversations.map((conversation) =>
+      conversation.id === conversationId ? { ...conversation, ...setting } : conversation,
+    ),
+    matched: conversations.some(({ id }) => id === conversationId),
+  };
 }
 
 export interface TrackedThreadUnread {
@@ -358,7 +367,8 @@ export type SidebarRealtimeEvent =
   | ConversationUpdatedEvent
   | MessageCreatedEvent
   | ReadStateUpdatedEvent
-  | NotificationPreferenceUpdatedEvent;
+  | NotificationPreferenceUpdatedEvent
+  | FavoriteUpdatedEvent;
 
 export interface SidebarEventReplayResult {
   conversations: ConversationSummary[];
@@ -393,6 +403,9 @@ function applySidebarEventWithMatch(
   }
   if (event.type === "notification-preference.updated") {
     return applyNotificationPreferenceToSummaries(conversations, event.payload);
+  }
+  if (event.type === "favorite.updated") {
+    return applyFavoriteToSummaries(conversations, event.payload);
   }
   if (event.payload.rootMessageId !== null) {
     return { conversations: [...conversations], matched: true };

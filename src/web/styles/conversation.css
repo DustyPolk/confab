@@ -272,6 +272,10 @@
   min-width: 0;
 }
 
+.favorite-btn--on {
+  color: var(--accent);
+}
+
 .dm-header-copy {
   display: flex;
   align-items: baseline;

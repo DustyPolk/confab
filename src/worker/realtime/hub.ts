@@ -41,6 +41,7 @@ import {
   buildAdminResetUpdatedEvent,
   buildAlertSettingsUpdatedEvent,
   buildLaterUpdatedEvent,
+  buildFavoriteUpdatedEvent,
   buildNotificationPreferenceUpdatedEvent,
   buildOpeningOutdatedEvent,
   buildTwoFactorUpdatedEvent,
@@ -59,6 +60,7 @@ import {
   type PinUpdatedPayload,
   type PresenceStatus,
   type RealtimeRevocationReason,
+  type FavoriteUpdatedPayload,
   type LaterUpdatedPayload,
   type ScheduledMessagesUpdatedEvent,
 } from "../../shared/realtime";
@@ -1163,6 +1165,18 @@ export function publishNotificationPreferenceUpdated(
   level: NotificationPreferenceLevel,
 ): void {
   const payload = JSON.stringify(buildNotificationPreferenceUpdatedEvent(conversationId, level));
+  deliverToAudience(state, { kind: "users", userIds: [userId] }, () => (candidateUserId) =>
+    candidateUserId === userId ? [payload] : [],
+  );
+}
+
+/** Publishes `favorite.updated` strictly to every active socket of the Member whose Favorite it is. */
+export function publishFavoriteUpdated(
+  state: DurableObjectState,
+  userId: string,
+  favorite: FavoriteUpdatedPayload,
+): void {
+  const payload = JSON.stringify(buildFavoriteUpdatedEvent(favorite));
   deliverToAudience(state, { kind: "users", userIds: [userId] }, () => (candidateUserId) =>
     candidateUserId === userId ? [payload] : [],
   );

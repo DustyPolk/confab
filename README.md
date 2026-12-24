@@ -38,6 +38,8 @@ A one-minute walkthrough. Select the preview for the full-quality video, or reco
   you choose, up to a year ahead.
 - **Scheduled messages:** the clock beside the message box sends your text at a time you choose, up to a year ahead, also
   while your app is closed. Until then only you see it, at `/scheduled`, where you can change it, send it now, or delete it.
+- **Favorites:** keep the Channels and direct messages you use most at the top of your sidebar, on all your devices. Only you
+  can see them.
 - **Pins and notifications:** up to 25 Pins per Conversation, per-Conversation notification
   preferences (`all`, `mentions`, `muted`), tab-title and favicon unread indicators, and optional
   desktop notifications and sound. Confab can be added to a phone's home screen, and with push

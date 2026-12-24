@@ -11,15 +11,16 @@ import { directMessageName, directMessagePeople } from "../shared/dm";
 import {
   formatUnreadBadgeCount,
   formatUnreadMentionCount,
-  formatUnreadMessageCount,
 } from "../shared/read-state";
 import { AdminResetWarning } from "./AdminResetWarning";
 import {
   ApiRequestError,
+  actionErrorMessage,
   fetchConversationPins,
   fetchMembers,
   leaveChannel,
   restoreChannel,
+  setConversationFavorite,
   markWholeConversationRead,
   updateConversationNotificationPreference,
 } from "./api";
@@ -41,15 +42,12 @@ import {
   BookmarkIcon,
   ClockIcon,
   BellIcon,
-  BellOffIcon,
   ChevronDownIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
   CompassIcon,
   ComposeIcon,
-  HashIcon,
   HomeIcon,
-  LockIcon,
   LogOutIcon,
   MailIcon,
   MessageSquareIcon,
@@ -66,7 +64,6 @@ import {
   UsersIcon,
 } from "./Icons";
 import { NeedsServer, useConnection } from "./connection";
-import { dateText } from "./date-text";
 import { deviceCopy, type DeviceStart } from "./device-copy";
 import {
   AdminInvitesPage,
@@ -98,7 +95,6 @@ import {
 } from "./later-list";
 import { ScheduledFailedBadge, useScheduledMessageCounts } from "./scheduled-messages";
 import { LeaveChannelConfirm } from "./LeaveChannelConfirm";
-import { DraftMark } from "./DraftMark";
 import type { Drafts } from "./drafts";
 import { DraftsProvider } from "./drafts-context";
 import { nextOpenChannel, type OpenChannel } from "./open-channel";
@@ -109,7 +105,6 @@ import { createDefaultPushBrowser, listenForNotificationOpen, pushApi } from "./
 import { createPushStore } from "./push-store";
 import { PauseDialog } from "./PauseDialog";
 import { ProfileDialog, type ProfileTab } from "./ProfileDialog";
-import { DirectMessageAvatar } from "./DirectMessageAvatar";
 import { UserAvatar } from "./UserAvatar";
 import { TwoFactorNotices } from "./TwoFactorNotices";
 import { QuickSwitcher } from "./QuickSwitcher";
@@ -117,6 +112,8 @@ import { usePhoneLayout } from "./phone-layout";
 import { usePresence } from "./presence";
 import { useRealtime, useWebTransport } from "./realtime";
 import { countUnreadThreads } from "./conversation-state";
+import { SidebarConversation } from "./SidebarConversation";
+import { sidebarSections } from "./sidebar-sections";
 import { createSidebarSyncStore } from "./sidebar-sync";
 import { signOutOfDevice } from "./sign-out";
 import { useDeviceCopy } from "./use-device-copy";
@@ -175,13 +172,6 @@ interface AdminNavLink {
   label: string;
   current: boolean;
   icon: "members" | "invites" | "workspace";
-}
-
-const fullText = dateText();
-
-function formatLastActivityTitle(iso: string): string {
-  const date = new Date(iso);
-  return Number.isNaN(date.getTime()) ? iso : fullText(date);
 }
 
 function workspaceMonogram(name: string): string {
@@ -371,6 +361,7 @@ export function AppShell({
   const [profileTab, setProfileTab] = useState<ProfileTab | null>(null);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [quickSwitcherOpen, setQuickSwitcherOpen] = useState(false);
+  const [favoritesExpanded, setFavoritesExpanded] = useState(true);
   const [channelsExpanded, setChannelsExpanded] = useState(true);
   const [dmsExpanded, setDmsExpanded] = useState(true);
   const [adminExpanded, setAdminExpanded] = useState(true);
@@ -423,6 +414,26 @@ export function AppShell({
     () => notifiesRef.current(),
   );
 
+  const { announce } = laterList;
+  const setFavorite = useCallback(
+    async (conversationId: string, favorite: boolean): Promise<void> => {
+      try {
+        await sidebarStore.changeFavorite(conversationId, () =>
+          setConversationFavorite(conversationId, favorite),
+        );
+      } catch (caught) {
+        if (caught instanceof ApiRequestError && caught.status === 401) {
+          onSignedOut();
+          return;
+        }
+        announce({
+          text: actionErrorMessage(caught, "Could not change your favorites. Please try again."),
+          failed: true,
+        });
+      }
+    },
+    [announce, onSignedOut, sidebarStore],
+  );
   const scheduledCounts = useScheduledMessageCounts(opened, onSignedOut, () =>
     laterList.announce({
       text: "A scheduled message could not be sent.",
@@ -745,12 +756,14 @@ export function AppShell({
           handleNotificationPreferenceChange(result.conversationId, result.level);
         }, "Could not update the notification preference.");
       },
+      setFavorite: (favorite: boolean) => void setFavorite(conversationId, favorite),
       copyLink: () => {
         void copyToClipboard(new URL(href, window.location.origin).toString());
       },
     };
     const common = {
       hasUnread: summary.unreadCount > 0 || summary.unreadMentionCount > 0,
+      isFavorite: summary.favoritedAt !== null,
       notificationPreference: summary.notificationPreference,
     };
     if (summary.kind === "dm") {
@@ -1066,25 +1079,30 @@ export function AppShell({
     });
   }
 
-  const conversationByChannelId = new Map(
-    (conversations ?? []).flatMap((conversation) =>
-      conversation.kind === "channel" ? [[conversation.id, conversation] as const] : [],
-    ),
+  // Until the list is there, `#general` stands in for it.
+  const sections = sidebarSections(
+    conversations ??
+      joinedChannels.map((channel) => ({
+        id: channel.id,
+        kind: "channel",
+        channel,
+        dm: null,
+        lastActivityAt: null,
+        unreadCount: 0,
+        unreadMentionCount: 0,
+        unreadThreadReplyCount: 0,
+        unreadThreads: [],
+        notificationPreference: "mentions",
+        favoritedAt: null,
+      })),
   );
-  const channelsInUse = joinedChannels.filter(({ archivedAt }) => archivedAt === null);
-  const directMessages = (conversations ?? []).flatMap((conversation) =>
-    conversation.kind === "dm" && conversation.dm !== null
-      ? [
-          {
-            id: conversation.id,
-            lastActivityAt: conversation.lastActivityAt,
-            people: directMessagePeople(conversation.dm).map(resolveUser),
-            unreadCount: conversation.unreadCount,
-            unreadMentionCount: conversation.unreadMentionCount,
-            notificationPreference: conversation.notificationPreference,
-          },
-        ]
-      : [],
+  const renderConversation = (conversation: ConversationSummary): React.JSX.Element => (
+    <SidebarConversation
+      key={conversation.id}
+      conversation={conversation}
+      current={activeConversationId === conversation.id}
+      onOpen={handleConversationClick}
+    />
   );
   const totalUnreadMentions = (conversations ?? []).reduce(
     (total, conversation) => total + conversation.unreadMentionCount,
@@ -1356,6 +1374,31 @@ export function AppShell({
                 </ul>
               </nav>
 
+              {sections.favorites.length > 0 ? (
+                <nav className="sidebar-section" aria-label="Favorites">
+                  <div className="sidebar-section-header">
+                    <h2 className="sidebar-heading">
+                      <button
+                        type="button"
+                        className="sidebar-section-toggle"
+                        aria-expanded={favoritesExpanded}
+                        onClick={() => setFavoritesExpanded((open) => !open)}
+                      >
+                        {favoritesExpanded ? (
+                          <ChevronDownIcon size={13} />
+                        ) : (
+                          <ChevronRightIcon size={13} />
+                        )}
+                        <span>Favorites</span>
+                      </button>
+                    </h2>
+                  </div>
+                  {favoritesExpanded ? (
+                    <ul className="channel-list">{sections.favorites.map(renderConversation)}</ul>
+                  ) : null}
+                </nav>
+              ) : null}
+
               <nav className="sidebar-section" aria-label="Channels">
                 <div className="sidebar-section-header">
                   <h2 className="sidebar-heading">
@@ -1380,108 +1423,29 @@ export function AppShell({
                   </a>
                 </div>
 
+                {pendingLeave !== null ? (
+                  <LeaveChannelConfirm
+                    slug={pendingLeave.slug}
+                    leaving={leavingFromMenu}
+                    onConfirm={() => {
+                      const { id } = pendingLeave;
+                      setLeavingFromMenu(true);
+                      void leaveFromMenu(id).finally(() => {
+                        setLeavingFromMenu(false);
+                        setPendingLeave(null);
+                      });
+                    }}
+                    onCancel={() => setPendingLeave(null)}
+                  />
+                ) : null}
+                {menuActionError !== null ? (
+                  <p className="sidebar-error-text" role="alert" data-testid="sidebar-menu-error">
+                    {menuActionError}
+                  </p>
+                ) : null}
                 {channelsExpanded ? (
                   <>
-                    <ul className="channel-list">
-                      {channelsInUse.map((channel) => {
-                        const href = channel.isGeneral ? HOME_PATH : channelPath(channel.slug);
-                        const current = activeConversationId === channel.id;
-                        const summary = conversationByChannelId.get(channel.id) ?? null;
-                        const lastActivityAt = summary?.lastActivityAt ?? null;
-                        const unreadCount = summary?.unreadCount ?? 0;
-                        const unreadMentionCount = summary?.unreadMentionCount ?? 0;
-                        const notificationPreference =
-                          summary?.notificationPreference ?? "mentions";
-                        const isMuted = notificationPreference === "muted";
-                        const showRegularUnread = !isMuted && unreadCount > 0;
-                        const activityTitle =
-                          lastActivityAt !== null
-                            ? `#${channel.slug} · Last activity: ${formatLastActivityTitle(lastActivityAt)}`
-                            : `#${channel.slug}`;
-                        return (
-                          <li
-                            className={`channel-item${showRegularUnread ? " channel-item--unread" : ""}${isMuted ? " is-muted" : ""}${current ? " channel-item--active" : ""}`}
-                            key={channel.id}
-                            data-conversation-id={channel.id}
-                            data-conversation-kind="channel"
-                            data-notification-preference={notificationPreference}
-                          >
-                            <a
-                              className="channel-link"
-                              href={href}
-                              title={activityTitle}
-                              aria-label={`#${channel.slug}`}
-                              aria-current={current ? "page" : undefined}
-                              onClick={(event) => handleConversationClick(event, href, channel.id)}
-                            >
-                              <span className="channel-link-icon">
-                                {channel.visibility === "private" ? (
-                                  <LockIcon size={14} />
-                                ) : (
-                                  <HashIcon size={15} />
-                                )}
-                              </span>
-                              <span className="channel-link-label">{channel.slug}</span>
-                              {isMuted ? (
-                                <span
-                                  className="sidebar-muted-icon"
-                                  aria-label="Muted"
-                                  title="Muted"
-                                >
-                                  <BellOffIcon size={12} />
-                                </span>
-                              ) : null}
-                            </a>
-                            {current ? null : <DraftMark conversationId={channel.id} />}
-                            {showRegularUnread || unreadMentionCount > 0 ? (
-                              <span className="sidebar-badges">
-                                {unreadMentionCount > 0 ? (
-                                  <span
-                                    className={`mention-badge${isMuted ? " mention-badge--muted" : ""}`}
-                                    data-testid="conversation-mention-badge"
-                                    data-unread-mention-count={unreadMentionCount}
-                                    aria-label={formatUnreadMentionCount(unreadMentionCount)}
-                                    title={formatUnreadMentionCount(unreadMentionCount)}
-                                  >
-                                    @ {formatUnreadBadgeCount(unreadMentionCount)}
-                                  </span>
-                                ) : null}
-                                {showRegularUnread ? (
-                                  <span
-                                    className="unread-badge"
-                                    data-testid="conversation-unread-badge"
-                                    data-unread-count={unreadCount}
-                                    aria-label={formatUnreadMessageCount(unreadCount)}
-                                  >
-                                    {formatUnreadBadgeCount(unreadCount)}
-                                  </span>
-                                ) : null}
-                              </span>
-                            ) : null}
-                          </li>
-                        );
-                      })}
-                    </ul>
-                    {pendingLeave !== null ? (
-                      <LeaveChannelConfirm
-                        slug={pendingLeave.slug}
-                        leaving={leavingFromMenu}
-                        onConfirm={() => {
-                          const { id } = pendingLeave;
-                          setLeavingFromMenu(true);
-                          void leaveFromMenu(id).finally(() => {
-                            setLeavingFromMenu(false);
-                            setPendingLeave(null);
-                          });
-                        }}
-                        onCancel={() => setPendingLeave(null)}
-                      />
-                    ) : null}
-                    {menuActionError !== null ? (
-                      <p className="sidebar-error-text" role="alert" data-testid="sidebar-menu-error">
-                        {menuActionError}
-                      </p>
-                    ) : null}
+                    <ul className="channel-list">{sections.channels.map(renderConversation)}</ul>
                     {conversationsError !== null ? (
                       <div className="sidebar-error">
                         <p className="sidebar-error-text" role="alert">
@@ -1544,85 +1508,11 @@ export function AppShell({
 
                 {dmsExpanded ? (
                   <>
-                    {directMessages.length > 0 ? (
+                    {sections.directMessages.length > 0 ? (
                       <ul className="channel-list dm-list">
-                        {directMessages.map((entry) => {
-                          const href = dmConversationPath(entry.id);
-                          const current = dmConversationId === entry.id;
-                          const isMuted = entry.notificationPreference === "muted";
-                          const showRegularUnread = !isMuted && entry.unreadCount > 0;
-                          const everyone = entry.people
-                            .map(({ displayName, handle }) => `${displayName} (@${handle})`)
-                            .join(", ");
-                          const dmTitle =
-                            entry.lastActivityAt !== null
-                              ? `${everyone} · Last activity: ${formatLastActivityTitle(entry.lastActivityAt)}`
-                              : everyone;
-                          return (
-                            <li
-                              className={`dm-item${showRegularUnread ? " dm-item--unread" : ""}${isMuted ? " is-muted" : ""}${current ? " channel-item--active" : ""}`}
-                              key={entry.id}
-                              data-conversation-id={entry.id}
-                              data-conversation-kind="dm"
-                              data-notification-preference={entry.notificationPreference}
-                            >
-                              <a
-                                className="channel-link dm-link"
-                                href={href}
-                                title={dmTitle}
-                                aria-current={current ? "page" : undefined}
-                                onClick={(event) => handleConversationClick(event, href, entry.id)}
-                              >
-                                <DirectMessageAvatar people={entry.people} size="xs" showPresence />
-                                <span className="channel-link-label">
-                                  {directMessageName(entry.people)}
-                                </span>
-                                {entry.people.length === 1 ? (
-                                  <CustomStatusMark userId={entry.people[0]!.id} />
-                                ) : null}
-                                {isMuted ? (
-                                  <span
-                                    className="sidebar-muted-icon"
-                                    aria-label="Muted"
-                                    title="Muted"
-                                  >
-                                    <BellOffIcon size={12} />
-                                  </span>
-                                ) : null}
-                              </a>
-                              {current ? null : <DraftMark conversationId={entry.id} />}
-                              {showRegularUnread || entry.unreadMentionCount > 0 ? (
-                                <span className="sidebar-badges">
-                                  {entry.unreadMentionCount > 0 ? (
-                                    <span
-                                      className={`mention-badge${isMuted ? " mention-badge--muted" : ""}`}
-                                      data-testid="conversation-mention-badge"
-                                      data-unread-mention-count={entry.unreadMentionCount}
-                                      aria-label={formatUnreadMentionCount(
-                                        entry.unreadMentionCount,
-                                      )}
-                                      title={formatUnreadMentionCount(entry.unreadMentionCount)}
-                                    >
-                                      @ {formatUnreadBadgeCount(entry.unreadMentionCount)}
-                                    </span>
-                                  ) : null}
-                                  {showRegularUnread ? (
-                                    <span
-                                      className="unread-badge"
-                                      data-testid="conversation-unread-badge"
-                                      data-unread-count={entry.unreadCount}
-                                      aria-label={formatUnreadMessageCount(entry.unreadCount)}
-                                    >
-                                      {formatUnreadBadgeCount(entry.unreadCount)}
-                                    </span>
-                                  ) : null}
-                                </span>
-                              ) : null}
-                            </li>
-                          );
-                        })}
+                        {sections.directMessages.map(renderConversation)}
                       </ul>
-                    ) : conversations !== null ? (
+                    ) : conversations?.every(({ kind }) => kind !== "dm") === true ? (
                       <p className="sidebar-empty">No direct messages yet.</p>
                     ) : null}
                     <a
@@ -1810,6 +1700,7 @@ export function AppShell({
               onRefreshConversations={refreshConversations}
               onConversationReadState={handleConversationReadState}
               onMarkedUnread={sidebarStore.showMarkedUnread}
+              onFavoriteChange={setFavorite}
               onNotificationPreferenceChange={handleNotificationPreferenceChange}
               initialThreadRootId={initialThreadRootId}
               targetMessageSequence={targetMessageSequence}
@@ -1835,7 +1726,8 @@ export function AppShell({
                 onWebhooks={handleWebhooks}
                 onConversationReadState={handleConversationReadState}
                 onMarkedUnread={sidebarStore.showMarkedUnread}
-                onNotificationPreferenceChange={handleNotificationPreferenceChange}
+                onFavoriteChange={setFavorite}
+              onNotificationPreferenceChange={handleNotificationPreferenceChange}
                 initialThreadRootId={initialThreadRootId}
                 targetMessageSequence={targetMessageSequence}
                 targetReplyMessageId={targetReplyMessageId}

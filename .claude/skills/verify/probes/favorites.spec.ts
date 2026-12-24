@@ -1,0 +1,80 @@
+/** Favorites: a Member's own list that ends where the server is, whatever order the answers come in. */
+import { expect, test } from "@playwright/test";
+
+import type { ConversationListResponse } from "../../src/shared/api";
+import { signInThroughUi, waitForRealtimeConnected, withApp } from "../browser/support";
+import { connectRealtime, sendMessage, waitForRealtimeEvent, type HttpClient } from "../harness";
+import { buildWorld, evidence, NO_RATE_LIMITS, ok } from "./lib";
+
+const set = (client: HttpClient, id: string, favorite: boolean) =>
+  client.put(`/api/conversations/${id}/favorite`, { json: { favorite } });
+const favorites = async (client: HttpClient): Promise<string[]> =>
+  ok(await client.get("/api/conversations"))
+    .json<ConversationListResponse>()
+    .conversations.filter(({ favoritedAt }) => favoritedAt !== null)
+    .map(({ id }) => id);
+
+test("an answer that comes late doesn't undo what another tab did since", async ({ page, context }) => {
+  await withApp(async (app) => {
+    const { alice } = await buildWorld(app, "mark");
+    await signInThroughUi(page, app, alice.email, alice.password);
+    const second = await context.newPage();
+    for (const tab of [page, second]) {
+      await tab.goto(app.url("/home"));
+      await waitForRealtimeConnected(tab);
+    }
+    let answer = (): void => {};
+    const held = new Promise<void>((resolve) => (answer = resolve));
+    await page.route("**/favorite", async (route) => {
+      const response = await route.fetch();
+      await held;
+      await route.fulfill({ response });
+    });
+    const shown = async (isFavorite: boolean) => {
+      for (const tab of [page, second]) {
+        await expect(tab.getByRole("button", { name: isFavorite ? "Remove from favorites" : "Add to favorites", exact: true })).toBeVisible();
+        await expect(tab.getByRole("navigation", { name: "Favorites" })).toHaveCount(isFavorite ? 1 : 0);
+      }
+    };
+
+    await page.getByRole("button", { name: "Add to favorites", exact: true }).click();
+    await shown(true);
+    await page.screenshot({ path: evidence("favorites/added.png") });
+    await second.getByRole("button", { name: "Remove from favorites", exact: true }).click();
+    await shown(false);
+    const late = page.waitForResponse("**/favorite");
+    answer();
+    await (await late).finished();
+    // Nothing says that the page has read the answer, so this gives it a moment.
+    await page.waitForTimeout(300);
+    await shown(false);
+    expect(await favorites(alice.client)).toEqual([]);
+  }, { env: NO_RATE_LIMITS });
+});
+
+test("nobody else learns of one, and it follows the access to its Conversation", async () => {
+  await withApp(async (app) => {
+    const { alice, mallory, admin, generalId, secret } = await buildWorld(app, "mark");
+    const channelId = secret.channelId!;
+    const others = [await connectRealtime(app, mallory.client), await connectRealtime(app, admin.client)];
+
+    const atOnce = await Promise.all(Array.from({ length: 20 }, () => set(alice.client, generalId, true)));
+    expect(new Set(atOnce.map((answer) => ok(answer).bodyText)).size).toBe(1);
+    ok(await set(alice.client, channelId, true));
+    const fence = await sendMessage(alice.client, generalId, { body: "fence" });
+    for (const socket of others) {
+      await waitForRealtimeEvent(socket, "message.created", (event) => JSON.stringify(event).includes(fence.message.id));
+      expect(JSON.stringify(socket.messages)).not.toContain("favorite");
+      socket.terminate();
+    }
+    for (const { client } of [mallory, admin]) expect(await favorites(client)).toEqual([]);
+
+    const members = `/api/channels/${channelId}/members`;
+    ok(await alice.client.post(members, { json: { userId: mallory.id } }));
+    ok(await set(mallory.client, channelId, true));
+    ok(await alice.client.delete(`${members}/${mallory.id}`));
+    expect(await favorites(mallory.client)).toEqual([]);
+    for (const favorite of [true, false]) ok(await set(mallory.client, channelId, favorite), 404);
+    expect((await favorites(alice.client)).sort()).toEqual([generalId, channelId].sort());
+  }, { env: NO_RATE_LIMITS });
+});

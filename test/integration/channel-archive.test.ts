@@ -35,6 +35,7 @@ const STILL_ALLOWED = [
   "POST /api/channels/:channelId/members",
   "DELETE /api/channels/:channelId/members/:userId",
   "PUT /api/conversations/:conversationId/notifications",
+  "PUT /api/conversations/:conversationId/favorite",
   "POST /api/conversations/:conversationId/read",
   "POST /api/conversations/:conversationId/threads/:rootMessageId/read",
   "POST /api/conversations/:conversationId/unread",

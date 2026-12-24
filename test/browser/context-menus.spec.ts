@@ -530,6 +530,8 @@ test("runs a keyboard-only flow with Shift+F10, arrows, typeahead, Enter, Escape
     await expect(menuItem(page, "Open channel")).toBeFocused();
     await expect(menuItem(page, "Mark as read")).toHaveAttribute("aria-disabled", "true");
     await page.keyboard.press("ArrowDown");
+    await expect(menuItem(page, "Add to favorites")).toBeFocused();
+    await page.keyboard.press("ArrowDown");
     await expect(menuItem(page, "Notifications")).toBeFocused();
     await page.keyboard.press("Space");
     await expect(page.getByTestId("context-submenu")).toBeVisible();

@@ -36,6 +36,7 @@ import type {
   CustomEmojiEvent,
   PinUpdatedPayload,
   RealtimeRevocationReason,
+  FavoriteUpdatedPayload,
   LaterUpdatedPayload,
 } from "../shared/realtime";
 
@@ -126,6 +127,11 @@ export type RealtimePublishEffect =
   | {
       readonly kind: "channel-content.updated";
       readonly event: ChannelContentEvent;
+    }
+  | {
+      readonly kind: "favorite.updated";
+      readonly userId: string;
+      readonly favorite: FavoriteUpdatedPayload;
     }
   | {
       readonly kind: "notification-preference.updated";

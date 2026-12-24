@@ -77,6 +77,7 @@ const AVATAR_KEYS = ["color", "imageUrl", "initials"];
 const CONVERSATION_SUMMARY_KEYS = [
   "channel",
   "dm",
+  "favoritedAt",
   "id",
   "kind",
   "lastActivityAt",
@@ -327,6 +328,7 @@ describe("1:1 DM creation with the first Message", () => {
           unreadThreadReplyCount: 0,
           unreadThreads: [],
           notificationPreference: "mentions",
+          favoritedAt: null,
         },
         conversation,
       ]);
@@ -343,6 +345,7 @@ describe("1:1 DM creation with the first Message", () => {
         unreadThreadReplyCount: 0,
         unreadThreads: [],
         notificationPreference: "mentions",
+        favoritedAt: null,
       });
       // A newly created DM starts with the creator at the first Message and the
       // recipient Unread, so Bob's summary reports one unread root Message.
@@ -357,6 +360,7 @@ describe("1:1 DM creation with the first Message", () => {
         unreadThreadReplyCount: 0,
         unreadThreads: [],
         notificationPreference: "all",
+        favoritedAt: null,
       });
       assertDmSummaryShape(bobAfter.conversations[1]!);
       expectEmailFree(aliceAfter.bodyText, [
@@ -1624,6 +1628,7 @@ describe("DM Message history, bounds, and Conversation sidebar order", () => {
         unreadThreadReplyCount: 0,
         unreadThreads: [],
         notificationPreference: "all",
+        favoritedAt: null,
       });
       assertDmSummaryShape(bobEntry!);
       expect(findDm(stateAfterBob.entries, carolSession.user.id)).toEqual({
@@ -1637,6 +1642,7 @@ describe("DM Message history, bounds, and Conversation sidebar order", () => {
         unreadThreadReplyCount: 0,
         unreadThreads: [],
         notificationPreference: "all",
+        favoritedAt: null,
       });
       expectEmailFree(stateAfterBob.bodyText, [
         ADMIN_INPUT.email,

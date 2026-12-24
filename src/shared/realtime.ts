@@ -19,6 +19,7 @@ import {
   type MemberDirectoryEntry,
   type Message,
   type MessageMention,
+  type ConversationFavoriteResponse,
   type NotificationPreferenceLevel,
   type Reminder,
   type ScheduledMessageCounts,
@@ -282,6 +283,12 @@ export interface NotificationPreferenceUpdatedPayload {
 }
 
 /**
+ * `favorite.updated` tells a Member's own open sockets, and nobody else's, that a
+ * Conversation became one of their Favorites or stopped being one.
+ */
+export type FavoriteUpdatedPayload = ConversationFavoriteResponse;
+
+/**
  * `admin-reset.updated` tells one Member about the pending password reset link
  * an Admin made for them, or with null that there is none any more. Delivered
  * only to that Member's own open sockets, and never carries the link.
@@ -337,6 +344,7 @@ export type ChannelContentEvent =
   | TaskUpdatedEvent
   | WhiteboardUpdatedEvent
   | NoteUpdatedEvent;
+export type FavoriteUpdatedEvent = RealtimeEventEnvelope<"favorite.updated", FavoriteUpdatedPayload>;
 export type NotificationPreferenceUpdatedEvent = RealtimeEventEnvelope<
   "notification-preference.updated",
   NotificationPreferenceUpdatedPayload
@@ -417,6 +425,7 @@ export type RealtimeEvent =
   | ChannelMembersUpdatedEvent
   | ChannelContentEvent
   | NotificationPreferenceUpdatedEvent
+  | FavoriteUpdatedEvent
   | LaterUpdatedEvent
   | ScheduledMessagesUpdatedEvent
   | AlertSettingsUpdatedEvent
@@ -712,6 +721,11 @@ export function buildNotificationPreferenceUpdatedEvent(
     type: "notification-preference.updated",
     payload: { conversationId, level },
   };
+}
+
+/** Builds the `favorite.updated` envelope for the Member whose Favorite it is. */
+export function buildFavoriteUpdatedEvent(payload: FavoriteUpdatedPayload): FavoriteUpdatedEvent {
+  return { type: "favorite.updated", payload };
 }
 
 /** Builds the `alert-settings.updated` envelope for the Member whose settings changed. */
@@ -1066,7 +1080,8 @@ function isConversationSummary(value: unknown): value is ConversationSummary {
     isNonNegativeInteger(value.unreadThreadReplyCount) &&
     Array.isArray(value.unreadThreads) &&
     value.unreadThreads.every((id) => typeof id === "string") &&
-    isNotificationPreferenceLevel(value.notificationPreference)
+    isNotificationPreferenceLevel(value.notificationPreference) &&
+    (value.favoritedAt === null || typeof value.favoritedAt === "string")
   );
 }
 
@@ -1368,6 +1383,16 @@ export function parseRealtimeEvent(raw: unknown): RealtimeEvent | null {
       type: "notification-preference.updated",
       payload: { conversationId: payload.conversationId, level: payload.level },
     };
+  }
+
+  if (raw.type === "favorite.updated") {
+    const { conversationId, favoritedAt } = payload;
+    return hasExactKeys(payload, ["conversationId", "favoritedAt"]) &&
+      typeof conversationId === "string" &&
+      conversationId !== "" &&
+      (favoritedAt === null || typeof favoritedAt === "string")
+      ? buildFavoriteUpdatedEvent({ conversationId, favoritedAt })
+      : null;
   }
 
   if (raw.type === "alert-settings.updated") {

@@ -341,6 +341,12 @@ const CASES: readonly AudienceCase[] = [
     staleCandidates: ["rex"],
   },
   {
+    name: "publishFavoriteUpdated",
+    publish: ({ harness, id }) => hub.publishFavoriteUpdated(harness.state, id.bob, { conversationId: SECRET, favoritedAt: null }),
+    audience: { "favorite.updated": ["bob"] },
+    staleCandidates: [],
+  },
+  {
     name: "publishNotificationPreferenceUpdated",
     publish: ({ harness, id }) => hub.publishNotificationPreferenceUpdated(harness.state, id.bob, SECRET, "muted"),
     audience: { "notification-preference.updated": ["bob"] },
