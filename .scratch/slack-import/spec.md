@@ -1,6 +1,6 @@
 # Slack import
 
-**Status:** in progress
+**Status:** done
 
 An Admin brings the public Channels of a Slack export into Confab. Two pull requests, one ticket each:
 

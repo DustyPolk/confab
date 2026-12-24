@@ -266,7 +266,7 @@ function freeSlug(sql: DomainSqlStorage, name: string): string {
   const base = slugFromSlack(name);
   for (let attempt = 0; ; attempt += 1) {
     const suffix = attempt === 0 ? "" : attempt === 1 ? "-slack" : `-slack-${attempt}`;
-    const slug = `${base.slice(0, 50 - suffix.length)}${suffix}`;
+    const slug = `${base.slice(0, 50 - suffix.length).replace(/-$/, "")}${suffix}`;
     if (slug !== RESERVED_CHANNEL_SLUG && !isSlugTaken(sql, slug)) {
       return slug;
     }
@@ -280,6 +280,7 @@ export function addSlackChannels(
     channels: readonly SlackChannel[];
     newConversationId: () => string;
   },
+  nowMs: number,
 ): AddToSlackImportResult {
   const access = admit(sql, input, ["importing"]);
   if (access.status !== "ok") {
@@ -290,7 +291,7 @@ export function addSlackChannels(
       continue;
     }
     const conversationId = input.newConversationId();
-    const createdAt = new Date(channel.created * 1000).toISOString();
+    const createdAt = new Date(Math.min(channel.created * 1000, nowMs)).toISOString();
     sql.exec(
       "INSERT INTO conversations (id, kind, last_sequence, created_at) VALUES (?, 'channel', 0, ?)",
       conversationId,

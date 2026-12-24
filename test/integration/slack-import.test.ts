@@ -1,3 +1,5 @@
+import { DatabaseSync } from "node:sqlite";
+
 import { afterEach, describe, expect, it } from "vitest";
 
 import type {
@@ -17,6 +19,7 @@ import {
   type HttpClient,
   type RunningApp,
 } from "../harness";
+import { workspaceSqlitePath } from "./workspace-db";
 
 let running: RunningApp | null = null;
 afterEach(async () => {
@@ -343,5 +346,19 @@ describe("Slack import", () => {
       ).toBe(404);
     }
     expect(app).toBeDefined();
+  });
+
+  it("dates no Channel in the future, and cuts a long name that is taken at a whole word", async () => {
+    const { app, ada, at } = await setUp();
+    const long = `${"b".repeat(43)}-c`;
+    await post(ada, `${at}/channels`, {
+      channels: [channel("C8", long, { created: 9_999_999_999 }), channel("C9", long)],
+    });
+    const names = (await publish(ada, at)).channels.map(({ slug }) => slug);
+    expect(names).toEqual(expect.arrayContaining([long, `${"b".repeat(43)}-slack`]));
+    const db = new DatabaseSync(await workspaceSqlitePath(app.dataDir), { readOnly: true });
+    const { newest } = db.prepare("SELECT max(created_at) AS newest FROM conversations").get() as { newest: string };
+    db.close();
+    expect(Date.parse(newest)).toBeLessThanOrEqual(Date.now());
   });
 });

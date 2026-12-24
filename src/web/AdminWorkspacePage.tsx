@@ -5,6 +5,7 @@ import { validateWorkspaceUpdateInput } from "../shared/validation";
 import { ApiRequestError, fetchSession, sendTestEmail, updateWorkspace } from "./api";
 import { BackupStatusSection } from "./BackupStatusSection";
 import { describeEmailFailure } from "./email-delivery";
+import { SlackImportSection } from "./SlackImportSection";
 
 interface AdminWorkspacePageProps {
   session: AuthSessionResponse;
@@ -250,6 +251,8 @@ export function AdminWorkspacePage({
           void refreshAfterForbidden();
         }}
       />
+
+      <SlackImportSection onSignedOut={onSignedOut} />
 
       <section className="admin-section" aria-labelledby="workspace-details-heading">
         <h3 id="workspace-details-heading">Workspace details</h3>

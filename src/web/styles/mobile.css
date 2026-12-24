@@ -1211,6 +1211,8 @@
   .webhooks-body .button,
   .profile-bots-panel .button,
   .webhook-actions .button,
+  .slack-import .button,
+  .slack-import-channels summary,
   .bot-reads {
     min-height: 44px;
   }

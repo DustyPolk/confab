@@ -2509,6 +2509,13 @@ calls these routes one after another (ADR-0020). All are for Admins only and sha
 - **Messages** have an ID that starts with `msg_imp.` and show "From Slack". They keep their dates (none in the future), Threads, and
   Reactions, except those with an emoji that Confab doesn't have. A Reply without its root becomes a Message of the Channel.
 - **Quiet:** nothing is unread, mentioned, or alerted. Everybody who has a Channel now gets `conversation.updated`.
+- **Web app:** "Import from Slack" on the Admin Workspace page. The browser reads the whole ZIP file once and says what is in it
+  and what stays out, then reads it again and sends it. After an interruption, the same file goes on where it stopped. "Publish"
+  shows only after this page has sent the file to its end.
+- **What the browser changes:** Slack's formatting and emoji names become Markdown and emoji, and references become names. A text
+  over 10,000 characters becomes several Messages. A file becomes a link to it on Slack. Slack's download tokens (`xox…`)
+  are taken out of all addresses. A forwarded Message becomes a quote with
+  its link. Notices such as "Ada joined" and previews of links stay out.
 
 ## Link previews
 
