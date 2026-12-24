@@ -63,6 +63,15 @@ const PLAYABLE_AUDIO_CONTENT_TYPES: ReadonlySet<string> = new Set([
   "audio/x-wav",
 ]);
 
+/** Video that gets a player, which falls back in the same way. iPhones send `video/quicktime`. */
+const PLAYABLE_VIDEO_CONTENT_TYPES: ReadonlySet<string> = new Set([
+  "video/mp4",
+  "video/ogg",
+  "video/quicktime",
+  "video/webm",
+  "video/x-m4v",
+]);
+
 export type AttachmentResult<T> = { ok: true; value: T } | { ok: false; message: string };
 
 function invalid<T>(message: string): AttachmentResult<T> {
@@ -93,6 +102,10 @@ export function isPlayableAudioContentType(contentType: string): boolean {
   return PLAYABLE_AUDIO_CONTENT_TYPES.has(mediaTypeOf(contentType));
 }
 
+export function isPlayableVideoContentType(contentType: string): boolean {
+  return PLAYABLE_VIDEO_CONTENT_TYPES.has(mediaTypeOf(contentType));
+}
+
 /** Reads the length of a Voice message from its header; null for any other upload. */
 export function resolveVoiceDuration(
   raw: string | null,
@@ -115,7 +128,7 @@ export function resolveVoiceDuration(
 export type ByteRange = { readonly offset: number; readonly length: number };
 
 /**
- * Reads a `Range` header with one range, which is all that players ask for. Safari plays no audio
+ * Reads a `Range` header with one range, which is all that players ask for. Safari plays nothing
  * from a server that ignores it. Several ranges, another unit, or a malformed value get the whole
  * file, as HTTP allows.
  */

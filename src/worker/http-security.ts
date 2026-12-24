@@ -54,6 +54,7 @@ const UPLOAD_FETCH_DESTINATIONS: ReadonlySet<string> = new Set([
   "document",
   "empty",
   "image",
+  "video",
 ]);
 
 /**

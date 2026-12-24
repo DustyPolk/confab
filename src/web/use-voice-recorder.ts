@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { mediaTypeOf, VOICE_MESSAGE_MAX_MS } from "../shared/attachments";
-import { pauseAudio } from "./AudioPlayer";
+import { pausePlayback } from "./playback";
 
 /** The first that the browser can record. Every browser plays MP4, so it comes first. */
 const FORMATS = [
@@ -98,7 +98,7 @@ export function useVoiceRecorder(
       }
     };
     sessionRef.current = session;
-    pauseAudio();
+    pausePlayback();
     setError(null);
     setState({ status: "asking" });
     try {

@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+
 import type { Attachment } from "../../src/shared/api";
 import { assertAttachmentSummary } from "./contracts";
 import type { HttpClient, HttpResponse } from "./http";
@@ -125,6 +127,11 @@ export function tinyPngBytes(): Uint8Array {
       "base64",
     ),
   );
+}
+
+/** Three seconds of a test picture, taller than wide, with sound: H.264 in a `.mov`, as from an iPhone, or VP8 in a `.webm`. */
+export function videoBytes(kind: "mov" | "webm"): Uint8Array {
+  return readFileSync(new URL(`./videos/portrait.${kind}`, import.meta.url));
 }
 
 export function bytesEqual(left: Uint8Array, right: Uint8Array): boolean {

@@ -1610,6 +1610,19 @@ next migration number is **13**.
   Attachment order is `409 client_message_id_conflict` and claims nothing. A failed send can be
   retried with the same key and IDs without duplicating the Message.
 
+### Videos
+
+- **Playing:** every Attachment that is MP4, M4V, QuickTime (`.mov`), Ogg, or WebM video gets a player with the browser's own
+  controls, which include full screen. On an iPhone it plays inside the Message. Only one video or sound plays at a time, and
+  recording a Voice message pauses it.
+- **Loading:** when the video comes on screen, the browser asks for enough to show the length and the first picture. How much
+  that is, the browser decides. The box has one size, so nothing moves when a video loads.
+- **When it can't be played:** the player says so and offers to try again, which goes on from the same place, and the
+  download stays. This depends on the browser: iPhones set to "High Efficiency" record HEVC, which not every browser plays.
+  Confab does not convert videos.
+- **Serving:** as any other download, with `Content-Disposition: attachment` and the sandbox headers. `GET
+  /api/attachments/:attachmentId` answers `Range`, and refuses a request for an upload as code, such as a script.
+
 ### Voice messages
 
 A Voice message is an Attachment that was recorded in the app. Migration 50 adds `attachments.voice_duration_ms`.
@@ -1672,7 +1685,7 @@ A Voice message is an Attachment that was recorded in the app. Migration 50 adds
   Attachment-only draft with no text is sendable, and optimistic Message entries retain their
   Attachment metadata so same-key Retry re-sends the same IDs. Sent Messages render error/loading
   states for inline previews of safe raster images and download cards showing filename, content
-  type, and size for other files; preview failures fall back to a download card. Unsent/pending
+  type, and size for other files (audio and video get [players](#videos)); preview failures fall back to a download card. Unsent/pending
   local entries show non-clickable cards. Thread roots, Replies, and DM Messages use the same
   rendering, and deleted Messages show neither previews nor cards.
 - **Operations and health:** local R2 bytes and Workspace SQLite state live together under the same

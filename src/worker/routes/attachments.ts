@@ -12,7 +12,7 @@
  * images (PNG/JPEG/GIF/WebP) are inline; all other types, including SVG and
  * HTML, are served with `Content-Disposition: attachment`,
  * `X-Content-Type-Options: nosniff`, a sandboxing CSP, and no-store caching.
- * One `Range` is answered with `206`, which audio players need.
+ * One `Range` is answered with `206`, which audio and video players need.
  */
 import type { UploadAttachmentResponse } from "../../shared/api";
 import {

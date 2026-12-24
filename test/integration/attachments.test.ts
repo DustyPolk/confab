@@ -10,6 +10,7 @@ import {
 } from "../../src/shared/attachments";
 import {
   attachmentBytes,
+  attachmentPath,
   createChannel,
   downloadAttachment,
   pollUntil,
@@ -19,6 +20,7 @@ import {
   retryEarlyClose,
   uploadAttachment,
   uploadPendingAttachment,
+  videoBytes,
   type HttpClient,
   type RunningApp,
 } from "../harness";
@@ -444,6 +446,33 @@ describe("Attachment content types, disposition, and safe previews", () => {
 });
 
 describe("Attachment download paths, denial, and logging hygiene", () => {
+  it("gives a video to a player in parts, and never as a script", async () => {
+    await withApp(async (app) => {
+      const admin = await setupAdmin(app);
+      const room = await createRoom(admin.client, "video-room");
+      const bytes = videoBytes("mov");
+      const { attachment } = await uploadPendingAttachment(admin.client, {
+        filename: "IMG_0001.MOV",
+        contentType: "video/quicktime",
+        bytes,
+      });
+      await sendMessage(admin.client, room, { body: "", attachmentIds: [attachment.id] });
+      const get = (destination: string) =>
+        admin.client.get(attachmentPath(attachment.id), {
+          headers: { "sec-fetch-dest": destination, range: "bytes=0-1" },
+        });
+      const part = await get("video");
+      expect(part.status).toBe(206);
+      expect(part.headers.get("content-range")).toBe(`bytes 0-1/${bytes.length}`);
+      expect(part.headers.get("content-type")).toBe("video/quicktime");
+      expect(part.headers.get("content-disposition")).toMatch(/^attachment; /);
+      expect(part.headers.get("content-security-policy")).toContain("sandbox");
+      for (const destination of ["script", "worker", "style", "iframe"]) {
+        expect((await get(destination)).status, destination).toBe(404);
+      }
+    });
+  });
+
   it("returns one generic not-found for unknown and malformed Attachment IDs and never logs file bytes or filenames", async () => {
     await withApp(async (app) => {
       const admin = await setupAdmin(app);

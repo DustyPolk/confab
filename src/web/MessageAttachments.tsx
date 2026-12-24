@@ -1,6 +1,6 @@
 /**
  * Attachment rendering for Messages: inline previews for safe raster images
- * (PNG, JPEG, GIF, WebP), a player for audio, and download cards for every other file type
+ * (PNG, JPEG, GIF, WebP), players for audio and video, and download cards for every other file type
  * (including SVG and HTML). Images track loading/error state and fall back to a
  * download card when a preview cannot be loaded. Optimistic (local) entries
  * render non-clickable pending cards because pending Attachments are not
@@ -18,8 +18,10 @@ import {
   formatAttachmentSize,
   isInlinePreviewContentType,
   isPlayableAudioContentType,
+  isPlayableVideoContentType,
   mediaTypeOf,
 } from "../shared/attachments";
+import { AttachmentVideo } from "./AttachmentVideo";
 import { AudioPlayer } from "./AudioPlayer";
 import { useConnection } from "./connection";
 import { ExpandIcon } from "./Icons";
@@ -85,6 +87,25 @@ function AttachmentAudio({ attachment }: { attachment: Attachment }): React.JSX.
   );
 }
 
+function AttachmentCaption({ attachment }: { attachment: Attachment }): React.JSX.Element {
+  return (
+    <figcaption className="attachment-image-caption">
+      <span className="attachment-filename">{attachment.filename}</span>
+      <span className="attachment-meta">
+        {contentTypeLabel(attachment.contentType)} · {formatAttachmentSize(attachment.byteSize)}
+      </span>
+      <a
+        className="attachment-download-link"
+        href={attachmentDownloadPath(attachment.id)}
+        download={attachment.filename}
+        aria-label={`Download ${attachment.filename}`}
+      >
+        Download
+      </a>
+    </figcaption>
+  );
+}
+
 function AttachmentImage({
   attachment,
   onOpenLightbox,
@@ -98,23 +119,6 @@ function AttachmentImage({
   const { opened, serverReached } = useConnection();
   const href = attachmentDownloadPath(attachment.id);
   const isInteractive = previewState === "loaded" && onOpenLightbox !== undefined;
-  const caption = (
-    <figcaption className="attachment-image-caption">
-      <span className="attachment-filename">{attachment.filename}</span>
-      <span className="attachment-meta">
-        {contentTypeLabel(attachment.contentType)} · {formatAttachmentSize(attachment.byteSize)}
-      </span>
-      <a
-        className="attachment-download-link"
-        href={href}
-        download={attachment.filename}
-        aria-label={`Download ${attachment.filename}`}
-      >
-        Download
-      </a>
-    </figcaption>
-  );
-
   if (previewState === "error") {
     return (
       <div className="attachment-preview-error" data-testid="attachment-preview-error">
@@ -173,7 +177,7 @@ function AttachmentImage({
           </button>
         ) : null}
       </div>
-      {caption}
+      <AttachmentCaption attachment={attachment} />
     </figure>
   );
 }
@@ -280,6 +284,12 @@ export function MessageAttachments({
               />
             ) : isPlayableAudioContentType(attachment.contentType) ? (
               <AttachmentAudio attachment={attachment} />
+            ) : isPlayableVideoContentType(attachment.contentType) ? (
+              <AttachmentVideo
+                attachment={attachment}
+                caption={<AttachmentCaption attachment={attachment} />}
+                downloadCard={<AttachmentDownloadCard attachment={attachment} />}
+              />
             ) : (
               <AttachmentDownloadCard attachment={attachment} />
             )}
