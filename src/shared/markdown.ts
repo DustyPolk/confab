@@ -19,6 +19,8 @@
  *   unsupported destinations fall back to the readable label text; the link is
  *   never emitted. The renderer opens links with `target="_blank"` and
  *   `rel="noopener noreferrer nofollow"`.
+ * - A web address typed as it is becomes a link to itself, by the same rules.
+ *   Markup in it, such as `_` or `@ada`, is part of the address.
  * - Malformed markup never throws: unclosed emphasis markers and code spans
  *   stay literal, unclosed links stay literal, and an unclosed fence treats
  *   the remainder as code.
@@ -893,6 +895,35 @@ function parseStrike(
   };
 }
 
+/** Ends at Chinese and Japanese punctuation too, which no space follows. Webhooks escape `_` and the like. */
+const TYPED_ADDRESS =
+  /https?:\/\/(?:[^\s<>"`\\\u3000-\u303f\uff00-\uffef]|\\[!#$%&'()*+,\-./:;=?@[\]^_{|}~])+/iy;
+const TRAILING_PUNCTUATION = /\\?[?!.,:;*_~'\])]$/;
+
+/**
+ * Parses a web address typed as it is, starting at `start`. Punctuation at its
+ * end belongs to the sentence, and so does a `)` that the address doesn't open.
+ * After `](` it is part of a link or image that wasn't one, and stays text.
+ */
+function tryParseTypedAddress(
+  source: string,
+  start: number,
+): { text: string; url: string; end: number } | null {
+  if (WORD_CHAR.test(source[start - 1] ?? "") || source.startsWith("](", start - 2)) {
+    return null;
+  }
+  TYPED_ADDRESS.lastIndex = start;
+  let typed = TYPED_ADDRESS.exec(source)?.[0] ?? "";
+  let unopened = typed.split(")").length - typed.split("(").length;
+  while (TRAILING_PUNCTUATION.test(typed) && !(typed.endsWith(")") && unopened <= 0)) {
+    unopened -= typed.endsWith(")") ? 1 : 0;
+    typed = typed.replace(TRAILING_PUNCTUATION, "");
+  }
+  const text = typed.replaceAll("\\", "");
+  const url = sanitizeLinkUrl(text);
+  return url === null ? null : { text, url, end: start + typed.length };
+}
+
 function parseInline(source: string, options: InlineOptions): InlineNode[] {
   const nodes: InlineNode[] = [];
   const state = createInlineScanState();
@@ -906,7 +937,7 @@ function parseInline(source: string, options: InlineOptions): InlineNode[] {
 
   let index = 0;
   let emojiEnd = -1;
-  /** In a web address that was typed as it is, up to the next space. */
+  /** In an address that was typed as it is and isn't a link, up to the next space. */
   let inAddress = false;
   while (index < source.length) {
     const char = source[index] ?? "";
@@ -953,6 +984,20 @@ function parseInline(source: string, options: InlineOptions): InlineNode[] {
       text += "`".repeat(run);
       index += run;
       continue;
+    }
+
+    if ((char === "h" || char === "H") && options.allowLinks) {
+      const address = tryParseTypedAddress(source, index);
+      if (address !== null) {
+        flushText();
+        nodes.push({
+          type: "link",
+          url: address.url,
+          children: [{ type: "text", text: address.text }],
+        });
+        index = address.end;
+        continue;
+      }
     }
 
     // Markdown image syntax is never supported; keep it literal and never

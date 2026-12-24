@@ -680,3 +680,49 @@ describe("Custom emoji", () => {
     expect(performance.now() - started).toBeLessThan(500);
   });
 });
+
+describe("a web address typed as it is", () => {
+  const links = (source: string): Array<[string, string]> =>
+    paragraphNodes(source).flatMap((node) =>
+      node.type === "link" ? [[inlineText(node.children), node.url]] : [],
+    );
+
+  it.each([
+    ["See https://example.com/a_b_c?q=*x*#top, ok", "https://example.com/a_b_c?q=*x*#top"],
+    ["(https://example.com/a_(b))", "https://example.com/a_(b)"],
+    ["HTTP://example.com/@ada!", "HTTP://example.com/@ada"],
+    ['"https://example.com/"', "https://example.com/"],
+    ["https://example.com/<b>", "https://example.com/"],
+    ["https://example.com/a。次", "https://example.com/a"],
+  ])("becomes a link in %s", (source, text) => {
+    expect(links(source)).toEqual([[text, new URL(text).href]]);
+    expect(inlineText(paragraphNodes(source))).toBe(source);
+  });
+
+  it.each(["xhttps://example.com", "https://", "http://[", "ftp://example.com/", "`https://example.com/`", "example.com"])(
+    "stays text in %s",
+    (source) => {
+      expect(links(source)).toEqual([]);
+    },
+  );
+
+  it("takes what a webhook escaped as part of it", () => {
+    expect(links("Log: https://example.com/my\\_build/\\*.")).toEqual([
+      ["https://example.com/my_build/", "https://example.com/my_build/"],
+    ]);
+  });
+
+  it("works inside emphasis, and leaves a link's own label alone", () => {
+    expect(paragraphNodes("**https://example.com/**")).toEqual([
+      { type: "strong", children: [{ type: "link", url: "https://example.com/", children: [{ type: "text", text: "https://example.com/" }] }] },
+    ]);
+    expect(links("[https://example.com/](https://evil.example/)")).toEqual([["https://example.com/", "https://evil.example/"]]);
+  });
+
+  it("stays quick to find in a long Message", () => {
+    const started = performance.now();
+    parseMarkdown("http://[".repeat(1_500));
+    parseMarkdown(`https://x.test/${")".repeat(12_000)}`);
+    expect(performance.now() - started).toBeLessThan(500);
+  });
+});
