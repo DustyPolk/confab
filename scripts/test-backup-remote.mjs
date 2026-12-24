@@ -228,6 +228,9 @@ function runInit(id, { env = destinationEnv(), projectName = PROJECT, allowOther
   return result;
 }
 
+/** Flipped, not set to a fixed value: a pack is encrypted, so in 1 of 256 it would hold that value already. */
+const FLIPPED_BYTE = 40;
+
 /** Flips one byte in the largest pack file under `<repo>/data`. */
 function corruptLargestPack(listPacks, patch) {
   const packs = listPacks();
@@ -549,7 +552,9 @@ async function main() {
     const flip = (file) => {
       fs.chmodSync(file, 0o600);
       const handle = fs.openSync(file, "r+");
-      fs.writeSync(handle, Buffer.from([0xff]), 0, 1, 40);
+      const byte = Buffer.alloc(1);
+      fs.readSync(handle, byte, 0, 1, FLIPPED_BYTE);
+      fs.writeSync(handle, Buffer.from([byte[0] ^ 0xff]), 0, 1, FLIPPED_BYTE);
       fs.closeSync(handle);
     };
     corruptLargestPack(() => listLocalPacks(corruptLocal), flip);
@@ -561,7 +566,10 @@ async function main() {
         return listed.stdout.trim().split("\n").filter(Boolean).map((line) => ({ size: Number(line.split(" ")[0]), path: line.slice(line.indexOf(" ") + 1) }));
       },
       (file) => {
-        const patched = dockerQuiet(["exec", GATEWAY, "sh", "-c", `printf '\\377' | dd of='${file}' bs=1 seek=40 conv=notrunc 2>/dev/null`]);
+        const read = dockerQuiet(["exec", GATEWAY, "od", "-An", "-tu1", "-j", String(FLIPPED_BYTE), "-N", "1", file]);
+        assert(read.status === 0 && /^\s*\d+\s*$/.test(read.stdout), "could not read a pack on the S3 server");
+        const flipped = (Number(read.stdout) ^ 0xff).toString(8).padStart(3, "0");
+        const patched = dockerQuiet(["exec", GATEWAY, "sh", "-c", `printf '\\${flipped}' | dd of='${file}' bs=1 seek=${FLIPPED_BYTE} conv=notrunc 2>/dev/null`]);
         assert(patched.status === 0, "could not corrupt a pack on the S3 server");
       },
     );
