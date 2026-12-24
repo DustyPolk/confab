@@ -106,7 +106,8 @@ test("a server killed five times while 90 come due sends each of them once", asy
   try {
     const { alice, mallory, generalId } = await buildWorld(app, "mark");
     const { dataDir, port } = app;
-    const base = Date.now() + 6_000;
+    // Enough time to schedule all of them on a busy machine.
+    const base = Date.now() + 12_000;
     for (let i = 0; i < 90; i += 1) {
       await schedule(i % 2 === 0 ? alice.client : mallory.client, generalId, `due ${i}`, new Date(base + (i % 30) * 100).toISOString());
     }

@@ -9,6 +9,19 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 
 ## [Unreleased]
 
+## [0.8.3-beta.1] - 2026-12-24
+
+### Upgrade notes
+
+- **Take and check a backup first. You can't go back by starting the older version.** The database
+  migrates from schema 52 to 53 (Migration 53: Photo previews).
+- **Check out the new release before you upgrade, as the upgrade steps say.** Older backup scripts can't take an online
+  backup of the migrated database. They warn "Upgrade the backup scripts" and stop chat for each backup instead, or fail
+  with `CONFAB_BACKUP_ONLINE_FALLBACK=fail`.
+- Only photos and videos sent after the upgrade, from a page that was opened or reloaded after it, lose the place, time,
+  and camera. Those sent before keep them.
+- No setting has to change. New and optional: `ATTACHMENT_PREVIEW_UPLOAD_RATE_LIMIT_*`.
+
 ### Added
 
 - Videos play inside Confab. MP4, MOV, and WebM files, which include the videos of iPhones, show a player with the first
