@@ -9,10 +9,19 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 
 ## [Unreleased]
 
+## [0.8.2-beta.1] - 2026-12-24
+
+### Upgrade notes
+
+- **Upgrade soon.** This release only fixes two problems with which someone could make the server stop answering for some
+  seconds: a Member with a Note, or whoever has the address of a webhook.
+- Follow the usual upgrade steps. Nothing else is needed: the database stays at schema 52 and the settings are the same,
+  so you can also go back to 0.8.1-beta.1 by starting it.
+
 ### Fixed
 
 - Merging the saved changes of a Note, and reading a webhook post in Slack's format, now take time that grows only with
-  their size.
+  their size. Saves that merge a Note also have a limit of their own, a tenth of `NOTE_WRITE_RATE_LIMIT_*`.
 
 ## [0.8.1-beta.1] - 2026-12-24
 
