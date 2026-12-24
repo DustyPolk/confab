@@ -9,6 +9,11 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 
 ## [Unreleased]
 
+### Fixed
+
+- Merging the saved changes of a Note, and reading a webhook post in Slack's format, now take time that grows only with
+  their size.
+
 ## [0.8.1-beta.1] - 2026-12-24
 
 ### Upgrade notes

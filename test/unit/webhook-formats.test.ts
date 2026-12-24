@@ -27,6 +27,40 @@ describe("plain text from a script", () => {
 });
 
 describe("Slack's text", () => {
+  it("is read in linear time, whatever fills it", () => {
+    const text = (filler: string) => `a${filler.repeat(9_900)}b`;
+    const element = (value: string) => ({ type: "text", text: value, style: { bold: true } });
+    const richText = (type: string, value: string) => ({
+      blocks: [{ type: "rich_text", elements: Array(90).fill({ type, elements: [element(value)] }) }],
+    });
+    const cases: Record<string, unknown>[] = [
+      richText("rich_text_section", text(" ")),
+      richText("rich_text_preformatted", text("\n")),
+      { attachments: Array(90).fill({ text: `https://${text(".")}` }) },
+      { attachments: Array(90).fill({ text: `\`\`\`${text("\n")}\`\`\`` }) },
+    ];
+    for (const [index, payload] of cases.entries()) {
+      const start = performance.now();
+      expect(readSlackPayload(payload)).not.toBeNull();
+      expect(performance.now() - start, `case ${String(index)}`).toBeLessThan(500);
+    }
+  });
+
+  it("keeps the spaces around emphasis and the line breaks inside code", () => {
+    const elements = [
+      { type: "text", text: "  so \n", style: { bold: true } },
+      { type: "text", text: "   ", style: { bold: true } },
+      { type: "text", text: "end" },
+    ];
+    const read = (type: string, inside: unknown[]) =>
+      readSlackPayload({ blocks: [{ type: "rich_text", elements: [{ type, elements: inside }] }] });
+    expect(read("rich_text_section", [{ type: "text", text: "x" }, ...elements])).toBe("x  **so** \n   end");
+    expect(read("rich_text_preformatted", [{ type: "text", text: "\n\n a\n\nb \n\n" }])).toBe(
+      "```\n a\n\nb \n```",
+    );
+    expect(slack("see https://a.example/x?).")).toBe("see [https://a.example/x](https://a.example/x)?).");
+  });
+
   it.each([
     ["*bold* _it_ ~gone~", "**bold** _it_ ~~gone~~"],
     ["2*3*4 and * a * and **Firing**", "2*3*4 and * a * and **Firing**"],
