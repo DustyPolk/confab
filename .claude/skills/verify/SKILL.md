@@ -38,7 +38,7 @@ Put these in one message, since they do not disturb each other:
 
 ```sh
 V check <run>                          # about 90 s; a single unit test file takes most of it
-V probe <run>                          # all built-in probes, about 15 s
+V probe <run>                          # all built-in probes, about 45 s
 V exec <run> -- pnpm exec vitest run test/integration/<area>.test.ts
 V exec <run> -- pnpm exec playwright test test/browser/<area>.spec.ts
 ```
