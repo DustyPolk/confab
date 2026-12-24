@@ -38,7 +38,7 @@ Prerequisites:
   `caddy:2.11.9` (Docker Hub). Images are published for `linux/amd64` and `linux/arm64`.
 
 ```sh
-git clone --branch v0.8.0-beta.1 https://github.com/DustyPolk/confab.git
+git clone --branch v0.8.1-beta.1 https://github.com/DustyPolk/confab.git
 cd confab
 scripts/setup.sh chat.example.com you@example.com
 docker compose up -d
@@ -3570,10 +3570,17 @@ it writes anything and points here.
   | 44 | `custom_statuses` | Adds the empty table for Custom statuses. |
   | 45 | `alert_settings` | Adds the empty table for Quiet hours and pauses. |
   | 46 | `custom_emoji` | Adds the empty table `custom_emoji`, a trigger that refuses a Reaction with one that doesn't exist, and the kind `custom_emoji` in `r2_object_references`. `backup_contract` goes to version 2 (below). |
+  | 47 | `link_previews` | Adds the empty table for Link previews, a counter on `messages`, and the kind `link_preview` in `r2_object_references`. `backup_contract` goes to version 3 (below). |
+  | 48 | `scheduled_messages` | Adds the empty table for Scheduled messages. |
+  | 49 | `favorite_conversations` | Adds the empty table for each Member's Favorites. |
+  | 50 | `voice_messages` | Adds a column to `attachments` for the length of a Voice message. Files that exist have none. |
+  | 51 | `polls` | Adds the empty tables for Polls and their votes. |
+  | 52 | `slack_import` | Adds the empty tables for Slack imports and two indexes on `messages`. The triggers that refuse to delete Messages, Channels, and people now let an import that is being removed delete what it brought. |
 
-- Migration 46 (`custom_emoji`) needs the backup scripts of the same version. Older ones read
-  `backup_contract` version 1 only, refuse the migrated database with "Upgrade the backup scripts",
-  and make no Snapshot. The new scripts read both versions, so they can be updated first.
+- Migrations 46 (`custom_emoji`) and 47 (`link_previews`) need the backup scripts of the same version. Older ones
+  can't take an online backup of the migrated database. They warn "Upgrade the backup scripts" and stop chat for
+  each backup instead, or fail with `CONFAB_BACKUP_ONLINE_FALLBACK=fail`. The new scripts read
+  `backup_contract` versions 1 to 3, so they can be updated first.
 
 - Migration 23 (`backup_contract_and_r2_delete_grace`) prepares online backups. It adds two views
   that a backup reads from a copy of the database, `backup_contract` (the contract version, `1` until Migration 46,

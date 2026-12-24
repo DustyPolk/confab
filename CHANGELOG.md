@@ -9,13 +9,16 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 
 ## [Unreleased]
 
+## [0.8.1-beta.1] - 2026-12-24
+
 ### Upgrade notes
 
 - **Take and check a backup first. You can't go back by starting the older version.** The database
   migrates from schema 46 to 52 (Migration 47: Link previews; Migration 48: Scheduled messages;
   Migration 49: Favorites; Migration 50: Voice messages; Migration 51: Polls; Migration 52: Slack import).
 - **Check out the new release before you upgrade, as the upgrade steps say.** Older backup scripts don't know the
-  pictures of Link previews. They refuse to back up the migrated database and say "Upgrade the backup scripts".
+  pictures of Link previews. They can't take an online backup of the migrated database. They warn "Upgrade the backup
+  scripts" and stop chat for each backup instead, or fail with `CONFAB_BACKUP_ONLINE_FALLBACK=fail`.
 - With a proxy of your own instead of the shipped Caddy, let its `Permissions-Policy` header allow `microphone=(self)`, or
   Voice messages can't be recorded. The shipped `docker/Caddyfile` has it.
 
@@ -61,7 +64,8 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   Migration 41: Reminders; Migration 42: the newest Reply of each Thread, for the Threads view; Migration 43: read positions that can move
   back; Migration 44: Custom statuses; Migration 45: Quiet hours and pauses; Migration 46: Custom emoji).
 - **Check out the new release before you upgrade, as the upgrade steps say.** Older backup scripts don't know the files of
-  Custom emoji. They refuse to back up the migrated database and say "Upgrade the backup scripts".
+  Custom emoji. They can't take an online backup of the migrated database. They warn "Upgrade the backup
+  scripts" and stop chat for each backup instead, or fail with `CONFAB_BACKUP_ONLINE_FALLBACK=fail`.
 - A tab that was open during the upgrade doesn't show others' changes to Tasks live until it is reloaded.
   It also can't mark as read what you marked unread since, and misses a new name or picture of someone who has a
   Custom status. It also keeps alerting during your Quiet hours and a pause, and leaves out Reactions with Custom emoji.
