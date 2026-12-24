@@ -1579,9 +1579,9 @@ next migration number is **13**.
   throttled in v1 (the spec defines rate limits only for setup, credential, and token endpoints).
 - **What a camera adds:** before the upload, the browser takes the place, time, and camera out of
   JPEG, PNG, WebP, HEIC, AVIF, MP4, and MOV files (`src/web/camera-details.ts`), without compressing
-  them again. It keeps the color profile and how a photo is turned. A route that an
-  action camera or a drone records as a track of its own stays in the video. The server stores what
-  it gets, so files from bots and scripts, and damaged ones, keep everything.
+  them again. It keeps the color profile and how a photo is turned. Tracks of a video
+  that hold data and no picture or sound go too. Subtitles stay, and some drones write their route
+  there. So does data in a video that is saved in fragments (`moof`). The server stores what it gets, so files from bots and scripts, and damaged ones, keep everything.
 - **Pending state and ownership:** an upload is a pending Attachment owned by the uploader. Pending
   Attachments are invisible to other Members, appear in no Message or realtime event, and cannot be
   downloaded (even by their uploader). They expire 24 hours after upload by default

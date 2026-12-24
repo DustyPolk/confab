@@ -68,6 +68,58 @@ describe("What a camera writes about a photo or video", () => {
     }
   });
 
+  it("goes from the tracks of a video that hold data, and from no other", async () => {
+    const number = (...values: number[]) => {
+      const bytes = Buffer.alloc(values.length * 4);
+      values.forEach((value, index) => bytes.writeUInt32BE(value, index * 4));
+      return bytes;
+    };
+    const box = (type: string, ...inside: Buffer[]) => {
+      const content = Buffer.concat(inside);
+      return Buffer.concat([number(content.length + 8), Buffer.from(type), content]);
+    };
+    const original = CAMERA_FILES.find(({ name }) => name === "video.mp4")!.buffer;
+    const place = Buffer.from("PLACE");
+    const kept = Buffer.from("KEPT");
+    // Two chunks of 5 and 10 bytes, and one of 5, with something else after each.
+    const samples = [place, kept, place, place, kept, place, kept];
+    const from = original.length + 8;
+    const track = (handler: string, sizes: Buffer, offsets: Buffer) =>
+      box("trak", box("mdia",
+        box("hdlr", number(0, 0), Buffer.from(handler), number(0, 0, 0)),
+        box("minf", box("stbl", box("stsd", Buffer.from("PLACE")),
+          box("stsz", sizes), box("stsc", number(0, 3, 1, 1, 1, 2, 2, 1, 3, 1, 1)), offsets))));
+    const chunks = [from, from + 9, from + 23];
+    const stco = box("stco", number(0, 3, ...chunks));
+    const co64 = box("co64", number(0, 3, ...chunks.flatMap((at) => [0, at])));
+    for (const sizes of [number(0, 5, 4), number(0, 0, 4, 5, 5, 5, 5)]) {
+      for (const offsets of [stco, co64]) {
+        const file = (handler: string) =>
+          Buffer.concat([original, box("mdat", ...samples), box("moov", track(handler, sizes, offsets))]);
+        const result = await cleaned("a.mov", "video/quicktime", file("meta"));
+        expect(result.length).toBe(file("meta").length);
+        expect(result.includes("PLACE")).toBe(false);
+        expect(result.toString("latin1").split("KEPT").length - 1).toBe(3);
+        const clock = await cleaned("a.mov", "video/quicktime", file("tmcd"));
+        expect(clock.subarray(original.length).toString("latin1").split("PLACE").length - 1).toBe(1);
+        expect(clock.includes("tmcd")).toBe(true);
+        const subtitles = await cleaned("a.mov", "video/quicktime", file("sbtl"));
+        expect(subtitles.toString("latin1").split("PLACE").length - 1).toBe(5);
+      }
+    }
+  });
+
+  it("goes from a video with a track that makes no sense", async () => {
+    const bytes = Buffer.from(CAMERA_FILES.find(({ name }) => name === "video.mp4")!.buffer);
+    const at = (name: string) => bytes.indexOf(name) + 4;
+    bytes.write("meta", at("hdlr") + 8);
+    bytes.fill(0xff, at("stsz") + 4, at("stsz") + 12);
+    bytes.fill(0xff, at("stsc") + 4, at("stsc") + 20);
+    bytes.fill(0xff, at("stco") + 4, at("stco") + 8);
+    const result = await cleaned("a.mp4", "video/mp4", bytes);
+    expect(result.includes("PLACE")).toBe(false);
+  });
+
   it("leaves other files alone, and damaged ones end up as some file", async () => {
     const song = CAMERA_FILES.find(({ name }) => name === "video.mp4")!.buffer;
     expect(await cleaned("song.m4a", "audio/mp4", song)).toEqual(song);

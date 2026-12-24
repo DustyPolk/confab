@@ -3,8 +3,8 @@
  * it was taken, when, and with what. The picture itself is not touched or compressed again.
  *
  * Works on JPEG, PNG, WebP, HEIC, AVIF, MP4, and MOV. Any other file, and one that is damaged, stays as
- * it is. So does a route that an action camera or a drone records along with the picture. How a photo is
- * turned is written in the same place, and is kept.
+ * it is. So do subtitles, where some drones write their route, and data in a video that is
+ * saved in fragments. How a photo is turned is written in the same place, and is kept.
  */
 
 const ascii = (bytes: Uint8Array, start: number, length: number): string =>
@@ -225,13 +225,91 @@ const DETAILS_IN: Readonly<Record<string, RegExp>> = {
   mdia: /^udta$/,
 };
 
+function erase(bytes: Uint8Array, { typeAt, start, end }: Box): void {
+  bytes.set([0x66, 0x72, 0x65, 0x65], typeAt); // "free", which is unused space
+  bytes.fill(0, start, end);
+}
+
+const boxInside = (bytes: Uint8Array, box: Box | undefined, type: string): Box | undefined =>
+  box && boxesIn(bytes, box.start, box.end).find((each) => each.type === type);
+
+/** Erases what a track recorded, as far as its tables make sense. They say where in the file it is. */
+function eraseSamples(bytes: Uint8Array, table: Box | undefined): void {
+  const sizes = boxInside(bytes, table, "stsz");
+  const groups = boxInside(bytes, table, "stsc");
+  const places = boxInside(bytes, table, "stco") ?? boxInside(bytes, table, "co64");
+  if (sizes === undefined || groups === undefined || places === undefined) {
+    return;
+  }
+  const view = viewOf(bytes);
+  /** The number at `offset`, or 0 where the table has already ended. */
+  const read = ({ start, end }: Box, offset: number): number =>
+    start + offset + 4 <= end ? view.getUint32(start + offset) : 0;
+  const placeSize = places.type === "stco" ? 4 : 8;
+  /** How many entries a table has, and never more than fit in it. */
+  const entries = (box: Box, countAt: number, size: number): number =>
+    Math.min(read(box, countAt), Math.floor((box.end - box.start - countAt - 4) / size));
+  const chunks = entries(places, 4, placeSize);
+  const groupCount = entries(groups, 4, 12);
+  const sameSize = read(sizes, 4);
+  let samplesLeft = sameSize === 0 ? entries(sizes, 8, 4) : read(sizes, 8);
+  let sample = 0;
+  let group = 0;
+  let bytesLeft = bytes.length;
+  for (let chunk = 0; chunk < chunks && samplesLeft > 0 && bytesLeft > 0; chunk += 1) {
+    // A group says from which chunk on, counted from 1, there are how many samples in each.
+    while (group + 1 < groupCount && read(groups, 8 + (group + 1) * 12) <= chunk + 1) {
+      group += 1;
+    }
+    const samples = Math.min(read(groups, 12 + group * 12), samplesLeft);
+    let length = samples * sameSize;
+    for (let index = 0; sameSize === 0 && index < samples && length < bytesLeft; index += 1) {
+      length += read(sizes, 12 + (sample + index) * 4);
+    }
+    sample += samples;
+    samplesLeft -= samples;
+    bytesLeft -= length;
+    const at = 8 + chunk * placeSize;
+    const start = placeSize === 4 ? read(places, at) : read(places, at) * 2 ** 32 + read(places, at + 4);
+    bytes.fill(0, start, start + length);
+  }
+}
+
+/**
+ * Erases what a track says about the camera. One that holds data and no picture or sound goes as a whole:
+ * phones write the version of their system and where they saw faces there, and action cameras the route.
+ */
+function eraseTrackDetails(bytes: Uint8Array, track: Box): void {
+  const media = boxInside(bytes, track, "mdia");
+  const handler = boxInside(bytes, media, "hdlr");
+  const table = boxInside(bytes, boxInside(bytes, media, "minf"), "stbl");
+  const kind = handler === undefined ? "" : ascii(bytes, handler.start + 8, 4);
+  if (handler !== undefined) {
+    bytes.fill(0, Math.min(handler.start + 24, handler.end), handler.end); // its name
+  }
+  if (kind === "meta") {
+    eraseSamples(bytes, table);
+    erase(bytes, track);
+  } else if (kind === "tmcd") {
+    eraseSamples(bytes, table); // The clock then starts at zero. The picture refers to this track, so it stays.
+  } else if (kind === "vide") {
+    const descriptions = boxInside(bytes, table, "stsd");
+    for (const { start, end } of descriptions ? boxesIn(bytes, descriptions.start + 8, descriptions.end) : []) {
+      bytes.fill(0, Math.min(start + 42, end), Math.min(start + 74, end)); // the name of the encoder
+    }
+  }
+}
+
 /** MP4 and MOV. The details become unused space, and the times become zero. */
 function video(bytes: Uint8Array, within: string, boxes: readonly Box[]): void {
-  for (const { type, typeAt, start, end } of boxes) {
+  for (const box of boxes) {
+    const { type, start, end } = box;
     if (DETAILS_IN[within]!.test(type)) {
-      bytes.set([0x66, 0x72, 0x65, 0x65], typeAt); // "free"
-      bytes.fill(0, start, end);
+      erase(bytes, box);
     } else if (type === "moov" || type === "trak" || type === "mdia") {
+      if (type === "trak") {
+        eraseTrackDetails(bytes, box);
+      }
       video(bytes, type, boxesIn(bytes, start, end));
     } else if (type === "mvhd" || type === "tkhd" || type === "mdhd") {
       const newer = bytes[start] === 1;
