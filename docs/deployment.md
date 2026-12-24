@@ -3578,7 +3578,8 @@ it writes anything and points here.
   | 52 | `slack_import` | Adds the empty tables for Slack imports and two indexes on `messages`. The triggers that refuse to delete Messages, Channels, and people now let an import that is being removed delete what it brought. |
 
 - Migrations 46 (`custom_emoji`) and 47 (`link_previews`) need the backup scripts of the same version. Older ones
-  refuse the migrated database with "Upgrade the backup scripts" and make no Snapshot. The new scripts read
+  can't take an online backup of the migrated database. They warn "Upgrade the backup scripts" and stop chat for
+  each backup instead, or fail with `CONFAB_BACKUP_ONLINE_FALLBACK=fail`. The new scripts read
   `backup_contract` versions 1 to 3, so they can be updated first.
 
 - Migration 23 (`backup_contract_and_r2_delete_grace`) prepares online backups. It adds two views
