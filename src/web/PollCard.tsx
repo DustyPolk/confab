@@ -32,13 +32,16 @@ export function PollCard({
   const isSending = useRef(false);
   const [showsVoters, setShowsVoters] = useState(false);
   const [closing, setClosing] = useState<"asked" | "sent" | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [voteError, setVoteError] = useState<string | null>(null);
+  const [closeError, setCloseError] = useState<string | null>(null);
 
   const mine = poll.options.flatMap(({ voters }, index) =>
     voters.some((voter) => voter.id === viewerId) ? [index] : [],
   );
   const chosen = wanted ?? mine;
   const isClosed = poll.closedAt !== null;
+  // The server may have closed it although its answer was lost.
+  const error = voteError ?? (isClosed ? null : closeError);
   const canVote = onVote !== null && !isClosed;
   const others = poll.options.map(({ voters }) => voters.filter((voter) => voter.id !== viewerId));
   const counts = others.map((voters, index) => voters.length + (chosen.includes(index) ? 1 : 0));
@@ -63,7 +66,7 @@ export function PollCard({
     } catch (caught) {
       wantedRef.current = null;
       setWanted(null);
-      setError(actionErrorMessage(caught, "Could not save your vote. Please try again."));
+      setVoteError(actionErrorMessage(caught, "Could not save your vote. Please try again."));
     } finally {
       isSending.current = false;
     }
@@ -81,7 +84,8 @@ export function PollCard({
         : [index];
     wantedRef.current = next;
     setWanted(next);
-    setError(null);
+    setVoteError(null);
+    setCloseError(null);
     void sendVote(onVote);
   }
 
@@ -90,11 +94,12 @@ export function PollCard({
       return;
     }
     setClosing("sent");
-    setError(null);
+    setVoteError(null);
+    setCloseError(null);
     try {
       await onClose();
     } catch (caught) {
-      setError(actionErrorMessage(caught, "Could not close the poll. Please try again."));
+      setCloseError(actionErrorMessage(caught, "Could not close the poll. Please try again."));
     } finally {
       setClosing(null);
     }
