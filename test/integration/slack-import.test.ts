@@ -348,7 +348,7 @@ describe("Slack import", () => {
     expect(app).toBeDefined();
   });
 
-  it("tells an Admin no more names of private Channels than creating Channels does", async () => {
+  it("tells an Admin at most 10 names of private Channels in 15 minutes", async () => {
     const { app, ada, bob, at } = await setUp();
     const { client: cleo } = await joinViaInvite(app, ada, { handle: "cleo", email: "cleo@example.test" });
     // Bob has 8 private Channels and Cleo 4. Ada is in one of Bob's.
@@ -366,7 +366,8 @@ describe("Slack import", () => {
     const own = Array.from({ length: 30 }, (_, i) => channel(`D${i}`, i < 15 ? "same" : "secret-0"));
     await post(ada, `${at}/channels`, { channels: own });
     const channels = secret.slice(1).map((slug, i) => channel(`S${i}`, slug));
-    await post(ada, `${at}/channels`, { channels }, 429);
+    const { error } = await post<{ error: { message: string } }>(ada, `${at}/channels`, { channels }, 429);
+    expect(error.message).toBe("Too many requests. The import can go on in 15 min.");
     const [found] = (await ada.get(base)).json<{ imports: SlackImport[] }>().imports;
     expect(found!.channels.filter(({ slug }) => /^secret-[1-9]\d*-slack$/.test(slug))).toHaveLength(10);
     // It is one limit for both, and doing it over doesn't start it again.

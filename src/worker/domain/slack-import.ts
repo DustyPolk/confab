@@ -289,7 +289,8 @@ function isHiddenSlug(sql: DomainSqlStorage, slug: string, userId: string): bool
 
 /**
  * A free name. Another name than Slack's can tell that a private Channel exists, so each of those counts against
- * the limit for creating Channels, which is there to stop guessing.
+ * the limit for creating Channels. A wrong guess costs nothing, so this limits what an Admin learns, not how many
+ * names they try (SECURITY.md, "Known limits").
  */
 function freeSlug(
   sql: DomainSqlStorage,
