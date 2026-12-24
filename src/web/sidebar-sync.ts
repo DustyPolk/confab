@@ -13,7 +13,7 @@ import type {
   NotificationPreferenceLevel,
   ThreadReadState,
 } from "../shared/api";
-import type { RealtimeEvent } from "../shared/realtime";
+import type { FavoriteUpdatedPayload, RealtimeEvent } from "../shared/realtime";
 import { isNewerReadState } from "../shared/read-state";
 import type { MarkedUnread } from "./conversation-sync";
 import {
@@ -21,10 +21,12 @@ import {
   applyConversationUpdated,
   applyMarkedUnreadToSummaries,
   applyMessageActivity,
+  applyFavoriteToSummaries,
   applyNotificationPreferenceToSummaries,
   applyThreadReadStateToSummaries,
   computeAlertUnreadCount,
   replaySidebarEventsWithMatch,
+  type ConversationSettingUpdate,
   type SidebarRealtimeEvent,
   type TrackedThreadUnread,
 } from "./conversation-state";
@@ -83,6 +85,8 @@ export interface SidebarSyncStore {
   showMarkedUnread(marked: MarkedUnread): () => void;
   /** Applies a local Notification preference update immediately (e.g. after PUT). */
   applyNotificationPreference(conversationId: string, level: NotificationPreferenceLevel): void;
+  /** Asks the server to change a Favorite, and shows the answer unless something newer is shown by then. */
+  changeFavorite(conversationId: string, request: () => Promise<FavoriteUpdatedPayload>): Promise<void>;
   /**
    * Clears live non-participated `"all"` Thread Reply counts for one
    * Conversation (or one Thread within it when `rootMessageId` is given), e.g.
@@ -438,18 +442,32 @@ export function createSidebarSyncStore(options: CreateSidebarSyncOptions): Sideb
     };
   }
 
-  function handleNotificationPreference(
+  /** Counts requests and events, and for each Conversation keeps which of them its Favorite was last shown from. */
+  let favoriteChanges = 0;
+  const favoriteShownFrom = new Map<string, number>();
+
+  async function changeFavorite(
     conversationId: string,
-    level: NotificationPreferenceLevel,
+    request: () => Promise<FavoriteUpdatedPayload>,
+  ): Promise<void> {
+    favoriteChanges += 1;
+    const change = favoriteChanges;
+    const favorite = await request();
+    if ((favoriteShownFrom.get(conversationId) ?? 0) < change) {
+      favoriteShownFrom.set(conversationId, change);
+      applySetting((shown) => applyFavoriteToSummaries(shown, favorite));
+    }
+  }
+
+  /** Shows a setting of one Conversation, or asks for the list when that is not in it. */
+  function applySetting(
+    apply: (conversations: readonly ConversationSummary[]) => ConversationSettingUpdate,
   ): void {
     if (conversations === null) {
       scheduleRefresh();
       return;
     }
-    const update = applyNotificationPreferenceToSummaries(conversations, {
-      conversationId,
-      level,
-    });
+    const update = apply(conversations);
     conversations = update.conversations;
     publish();
     if (!update.matched) {
@@ -481,20 +499,20 @@ export function createSidebarSyncStore(options: CreateSidebarSyncOptions): Sideb
       publish();
       return;
     }
-    if (event.type === "notification-preference.updated") {
+    if (event.type === "notification-preference.updated" || event.type === "favorite.updated") {
       recordEvent(event);
-      if (conversations === null) {
-        if (inFlightLoads === 0) {
-          scheduleRefresh();
-        }
+      if (event.type === "favorite.updated") {
+        favoriteChanges += 1;
+        favoriteShownFrom.set(event.payload.conversationId, favoriteChanges);
+      }
+      if (conversations === null && inFlightLoads > 0) {
         return;
       }
-      const update = applyNotificationPreferenceToSummaries(conversations, event.payload);
-      conversations = update.conversations;
-      publish();
-      if (!update.matched) {
-        scheduleRefresh();
-      }
+      applySetting((shown) =>
+        event.type === "favorite.updated"
+          ? applyFavoriteToSummaries(shown, event.payload)
+          : applyNotificationPreferenceToSummaries(shown, event.payload),
+      );
       return;
     }
     if (event.type === "message.created") {
@@ -650,7 +668,9 @@ export function createSidebarSyncStore(options: CreateSidebarSyncOptions): Sideb
     },
     applyConversationReadState: handleConversationReadState,
     showMarkedUnread,
-    applyNotificationPreference: handleNotificationPreference,
+    applyNotificationPreference: (conversationId, level) =>
+      applySetting((shown) => applyNotificationPreferenceToSummaries(shown, { conversationId, level })),
+    changeFavorite,
     clearLiveThreadReplies: handleClearLiveThreadReplies,
     setCurrentUserId(userId) {
       currentUserId = userId;

@@ -144,6 +144,7 @@ non-participants, with both fields always `false`/`0` on Replies). Tombstoned ro
 | `PUT /api/later/:messageId` | Active session | Saves a Message for later, and sets, changes, or removes its Reminder. |
 | `DELETE /api/later/:messageId` | Active session | Takes a Message off the list. |
 | `GET /api/scheduled-messages` | Active session | The acting Member's own Scheduled messages, those that could not be sent first, then the next one first. See [Scheduled messages](#scheduled-messages) for all six routes. |
+| `PUT /api/conversations/:conversationId/favorite` | Whoever can open the Conversation | Adds the Conversation to the acting Member's own Favorites, or takes it off. See [Favorites](#favorites). |
 | `GET /api/mentions` | Active session | Returns the acting Member's direct Mentions newest-first: `{ "mentions": [{ "messageId", "mentionedAt", "unread", "conversation": { "id", "kind", "channel": ChannelSummary | null, "dm": DirectMessageSummary | null }, "thread": { "rootMessageId", "rootAuthor", "rootExcerpt", "rootDeleted" } | null, "message": Message }], "nextCursor": string | null }`. `?limit=` defaults to 50 and caps at 100; `?before=<nextCursor>` pages older Mentions with a stable `(mentionedAt, messageId)` cursor and no gaps or duplicates. Items are ordered by Mention creation time (Message send or the edit that added the Mention) descending; `mentionedAt` is that instant. Each `message` is the canonical viewer-specific Message DTO (Mentions, Attachments, Reactions with `reactedByMe`, Thread metadata, Tombstone state as applicable); `conversation` carries the joined Channel summary or email-free DM counterpart; `thread` is present only for Reply Mentions (root ID, email-free author, single-line body excerpt, Tombstone state) and `null` for root Mentions. `unread` is derived from read positions: root Mentions are unread while the Message is after the Conversation read position; Reply Mentions while the Message is after the Thread participant read position. Only live Mentions in Conversations the acting Member can currently access appear: left or removed Channels, inaccessible private Channels, DMs the Member does not participate in (Admins get no override), Tombstoned Messages, and deleted Mentions are filtered before paging and never leak existence, bodies, counts, or emails. Malformed cursors or limits return `422 validation_failed`; responses are `no-store`. |
 | `PATCH /api/messages/:messageId` | Message author with current Conversation access | Requires a same-origin `Origin`; accepts exactly `{ "body" }` (text of at most 10,000 Unicode code points; every other field, including `attachmentIds`, is rejected with per-field `422` errors). A body may be empty or whitespace-only (canonicalized to `""`) only when the Message already has at least one Attachment; text-only Messages reject it with `422 validation_failed` `fields.body` ("Enter a message."). Overwrites the body, sets `editedAt`, keeps no revision history, and preserves id, sequence, author, Conversation, Thread relation, Attachments, `createdAt`, and `clientMessageId`. Non-authors — including Admins — get `403 not_message_author`; Tombstones get `409 message_deleted`; an author who lost Conversation access gets `403 channel_member_required` (public Channel) or `404 channel_not_found` (private Channel/DM); an unknown Message is `404 message_not_found`; inaccessible private Channels/DMs are `404 channel_not_found` and Admins have no override. Returns `200 { "message": Message, "rootThread": ThreadSummary | null }`: `message` is the canonical edited Message and `rootThread` is the root's current Thread summary for an edited Reply (`null` for a root). Message bodies are never logged or echoed. |
 | `DELETE /api/messages/:messageId` | Message author with current Conversation access, or Admin for a public-Channel Message | Requires a same-origin `Origin`; creates a content-free Tombstone in place (`body: ""`, `attachments: []`, `deletedAt` set; id, sequence, author, Conversation, Thread relation, `createdAt`, Thread position, and existing Replies preserved). In the same transaction it removes the Message's Attachment metadata and queues the R2 object keys for deletion, so deleted Attachments can no longer be downloaded by anyone (`404`); the maintenance alarm deletes each object once it has waited out the R2 delete grace (6 hours by default) and retries a failed delete later. Until then the bytes stay on disk, count toward the Workspace storage quota, and are in any backup taken meanwhile. Authors may delete their own Messages where they still have Conversation access. An active Admin may delete any Message in a public Channel, whether or not they joined it; private Channels and DMs are author-only even for Admin members/participants, and non-member Admins get `404 channel_not_found` with no override. Deleting a Tombstone is rejected with `409 message_deleted` and changes nothing (no second event). Returns `200 { "message": Tombstone, "rootThread": ThreadSummary | null }`; deleting a Reply advances `rootThread` (reply count and last-reply metadata can decrease; `version` increases), while deleting a root keeps its Thread and carries the current summary on `message.thread`. Message bodies are never logged or echoed. |
@@ -1708,7 +1709,7 @@ replay log and mutations remain HTTP-only.
   envelope is extensible: known types are `message.created`, `message.updated`, `message.deleted`,
   `reaction.updated`, `link-preview.updated`, `conversation.updated`, `channel-members.updated`, `read-state.updated`,
   `user.updated`, `presence.snapshot`, `presence.updated`, `presence.changed`, `pin.updated`, `project.updated`,
-  `task.updated`, `whiteboard.updated`, `note.updated`, `notification-preference.updated`,
+  `task.updated`, `whiteboard.updated`, `note.updated`, `notification-preference.updated`, `favorite.updated`,
   `admin-reset.updated`, `two-factor.updated`, `later.updated`, `scheduled-messages.updated`, `alert-settings.updated`, `custom-emoji.added`, `custom-emoji.removed`, `opening.outdated`, and `session.revoked`; ticket 17
   fills the reserved Mention counts and adds targeted Mention/participation read-state updates
   (Mention data already rides the Message payloads below).
@@ -2294,6 +2295,22 @@ edit, and Tombstone transactions.
     or viewing a different Conversation (never for own Messages), and clicking a desktop
     notification focuses the window and navigates to that Conversation or Thread.
 
+## Favorites
+
+The Channels and DMs that a Member keeps at the top of their sidebar. Migration 49 adds `favorite_conversations`.
+
+- **Route:** `PUT /api/conversations/:conversationId/favorite` with `{ "favorite": boolean }` answers
+  `{ "conversationId", "favoritedAt" }`. `favoritedAt` is `null` when it is not a Favorite. Adding one again keeps its
+  first time, so it keeps its place. A Conversation that the Member can't open answers `404`, as one that doesn't exist does.
+- **Private:** nobody else can see a Favorite. `favorite.updated` (the same two fields) goes only to the Member's own
+  connections. Every `ConversationSummary` carries `favoritedAt`, so the sidebar needs no extra request.
+- **After losing access** the Favorite is not listed. It counts again if the Member comes back.
+- **Rate limit:** shared with changing a Notification preference.
+- **Web UI:** "Add to favorites" and "Remove from favorites" in the menu of a sidebar row, and a star in the header of a
+  Channel or DM. In a Channel on a narrow screen, the button is in the details panel instead. "Favorites" stands above
+  "Channels", first added first, and only while the Member has any. A Favorite is not also listed under "Channels" or "Direct
+  messages". An archived Channel stays under "Archived". The order can't be changed by hand.
+
 ### Push notifications
 
 Off unless `PUSH_NOTIFICATIONS=true` (ADR 0011). All routes are authenticated `member` routes, and a
@@ -2475,7 +2492,7 @@ Migration 34 adds what they store.
     also when nothing changed.
   - Every change in an archived Channel is refused with `409 channel_archived`: Messages, Replies, edits,
     Reactions, Pins, the topic, the name, and everything in Projects, Whiteboards, and Notes. Deleting a
-    Message, joining, leaving, adding and removing members, reading, and notification settings still work.
+    Message, joining, leaving, adding and removing members, reading, notification settings, and Favorites still work.
   - The web app leaves it out of the sidebar and the unread count, and lists it under "Archived" in
     `/channels`: a public one for everyone, a private one only for its members. Edits to a Note or a
     Whiteboard that were not saved yet stay in the open page and are saved after a restore.
@@ -2872,8 +2889,8 @@ an API or UI flow that already existed, and an action the server would refuse is
 | Message | timeline, Thread panel, Pins panel, Search, Mentions | Reply in thread, Add reaction (👍 👀 ✅ and More…), Copy text, Copy link to message, Pin or Unpin, Edit (author), Delete (author, or Admin in public Channels; same inline confirmation as the hover bar). Pins, Search, and Mentions offer the subset those views support plus Jump to message. A Tombstone has no Message menu. |
 | Link in a Message | Message bodies | Open link in new tab, Copy link address (replaces the Message menu on the link) |
 | Attachment | image or file card | Open image (Lightbox, loaded images only), Download, Copy link |
-| Channel row | sidebar | Open channel, Mark as read, Notifications (All messages, Mentions only, Muted), Copy link, Leave channel (danger; never for `#general`; a private Channel asks for an inline confirmation first, as the header Leave Channel button does; a 403 or 404 refreshes the sidebar, and a menu error clears on navigation or after five seconds) |
-| DM row | sidebar | Open conversation, Mark as read, Notifications, Copy link |
+| Channel row | sidebar | Open channel, Mark as read, Add to favorites or Remove from favorites, Notifications (All messages, Mentions only, Muted), Copy link, Leave channel (danger; never for `#general`; a private Channel asks for an inline confirmation first, as the header Leave Channel button does; a 403 or 404 refreshes the sidebar, and a menu error clears on navigation or after five seconds) |
+| DM row | sidebar | Open conversation, Mark as read, Add to favorites or Remove from favorites, Notifications, Copy link |
 | Member | avatar, author name, mention chip, Channel Members panel | Message (opens the DM, or `/dm/new?to=<userId>` when none exists; not offered for a deactivated Member; a `?to=` never replaces a recipient already picked, and an id with no active Member shows a notice), Copy handle |
 | Member card | Admin members page | the above plus Promote to Admin, Demote to Member, Deactivate, Reactivate; the last active Admin is never offered Demote or Deactivate |
 

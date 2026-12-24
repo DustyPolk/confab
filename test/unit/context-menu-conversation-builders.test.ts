@@ -14,11 +14,13 @@ function channelContext(overrides: Partial<ChannelMenuContext> = {}): ChannelMen
     isGeneral: false,
     isArchived: false,
     hasUnread: true,
+    isFavorite: false,
     notificationPreference: "mentions",
     actions: {
       open: noop,
       markRead: noop,
       setNotificationPreference: noop,
+      setFavorite: noop,
       copyLink: noop,
       rename: noop,
       webhooks: noop,
@@ -35,6 +37,7 @@ describe("buildChannelMenu", () => {
     expect(itemIds(buildChannelMenu(channelContext()))).toEqual([
       "open",
       "mark-read",
+      "favorite",
       "notifications",
       "notifications>notify-all",
       "notifications>notify-mentions",
@@ -118,11 +121,13 @@ describe("buildDirectMessageMenu", () => {
     const ids = itemIds(
       buildDirectMessageMenu({
         hasUnread: false,
+        isFavorite: true,
         notificationPreference: "all",
         actions: {
           open: noop,
           markRead: noop,
           setNotificationPreference: noop,
+          setFavorite: noop,
           copyLink: noop,
         },
       }),
@@ -130,11 +135,27 @@ describe("buildDirectMessageMenu", () => {
     expect(ids).toEqual([
       "open",
       "mark-read",
+      "favorite",
       "notifications",
       "notifications>notify-all",
       "notifications>notify-mentions",
       "notifications>notify-muted",
       "copy-link",
     ]);
+  });
+});
+
+describe("the Favorites item", () => {
+  it("does the opposite of what is", () => {
+    for (const isFavorite of [true, false]) {
+      const setFavorite = vi.fn();
+      const context = channelContext({ isFavorite });
+      const item = buildChannelMenu({ ...context, actions: { ...context.actions, setFavorite } })
+        .find((entry) => "id" in entry && entry.id === "favorite");
+      if (item?.kind !== "action") throw new Error("no such item");
+      expect(item.label).toBe(isFavorite ? "Remove from favorites" : "Add to favorites");
+      item.onSelect();
+      expect(setFavorite).toHaveBeenCalledWith(!isFavorite);
+    }
   });
 });

@@ -173,6 +173,14 @@ export interface ConversationSummary {
    * `mentions` for Channels when no explicit preference is stored.
    */
   notificationPreference: NotificationPreferenceLevel;
+  /** When the acting Member made it a Favorite, or null. The earliest is on top. */
+  favoritedAt: string | null;
+}
+
+/** Response of PUT /api/conversations/:conversationId/favorite, and what `favorite.updated` carries. */
+export interface ConversationFavoriteResponse {
+  conversationId: string;
+  favoritedAt: string | null;
 }
 
 /** Response of PUT /api/conversations/:conversationId/notifications. */

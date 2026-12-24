@@ -1332,6 +1332,7 @@ describe("Threads in DMs and Conversation activity", () => {
       expect(Object.keys(afterRepliesAdmin ?? {}).sort()).toEqual([
         "channel",
         "dm",
+        "favoritedAt",
         "id",
         "kind",
         "lastActivityAt",

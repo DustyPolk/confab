@@ -59,6 +59,7 @@
   .conversation-header-copy .visibility-badge:not(.visibility-badge--private),
   .conversation-header-copy .channel-topic-edit-btn,
   .conversation-header-copy .channel-options-btn,
+  .channel-header .favorite-btn,
   .conversation-header-actions .channel-leave-btn {
     display: none;
   }

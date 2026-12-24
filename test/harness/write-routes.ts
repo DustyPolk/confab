@@ -133,6 +133,7 @@ export const WRITE_ROUTES: Readonly<Record<string, WriteRoute>> = {
   "POST /api/channels/:channelId/leave": {},
   "POST /api/channels/:channelId/members": { json: { userId: "usr_unknown" } },
   "DELETE /api/channels/:channelId/members/:userId": {},
+  "PUT /api/conversations/:conversationId/favorite": { json: { favorite: true } },
   "PUT /api/conversations/:conversationId/notifications": { json: { level: "muted" } },
   "POST /api/conversations/:conversationId/pins": { json: { messageId: "msg_unknown" } },
   "DELETE /api/conversations/:conversationId/pins/:messageId": {},

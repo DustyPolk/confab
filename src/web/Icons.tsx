@@ -402,6 +402,22 @@ export function ClockIcon({ size = 15, ...props }: IconProps): React.JSX.Element
   );
 }
 
+/** `filled` for something that is a Favorite. */
+export function StarIcon({
+  size = 15,
+  filled = false,
+  ...props
+}: IconProps & { filled?: boolean }): React.JSX.Element {
+  return (
+    <svg {...iconAttrs(size, props)}>
+      <path
+        fill={filled ? "currentColor" : "none"}
+        d="M10 3l2.2 4.5 4.9.7-3.6 3.4.9 4.9L10 14.2l-4.4 2.3.9-4.9L2.9 8.2l4.9-.7z"
+      />
+    </svg>
+  );
+}
+
 export function BellOffIcon({ size = 15, ...props }: IconProps): React.JSX.Element {
   return (
     <svg {...iconAttrs(size, props)}>

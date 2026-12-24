@@ -977,6 +977,8 @@ Presence, jump-to-message). Run them with `pnpm test` (Vitest) or `pnpm test:e2e
 | `custom-emoji.spec.ts` | Adding, finding, and removing Custom emoji, dropping and pasting, reacting with one, less motion, pictures that fail, only those in view loaded, on a computer and a phone |
 | `scheduled-messages.spec.ts` | Scheduling from the composer by mouse and keyboard, changing, sending early, deleting, one that comes due, one that can't be sent, what stays in the composer |
 | `scheduled-messages-phone.spec.ts` | Scheduling and the list on a phone, in WebKit |
+| `favorites.spec.ts` | Adding and removing from a row's menu and the header, live on a second screen, unread badge, leaving a favorite Channel, one that fails |
+| `favorites-phone.spec.ts` | Favorites from a DM and a Channel's details, and their place on Home, in WebKit |
 | `slack-ui.spec.ts` | Quick Switcher, theme switcher, formatting toolbar, grouping, quick-reacts |
 | `context-menus.spec.ts` | Right-click menus: Message actions, sidebar menus, link, Attachment, and Member menus, Pins and Search rows, Admin member actions, keyboard flow, native menu kept, 390 px viewport, long press |
 

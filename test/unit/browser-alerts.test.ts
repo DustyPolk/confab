@@ -103,6 +103,7 @@ function channelConversation(
     unreadThreadReplyCount: 0,
     unreadThreads: [],
     notificationPreference,
+    favoritedAt: null,
   };
 }
 
@@ -130,6 +131,7 @@ function dmConversation(
     unreadThreadReplyCount: 0,
     unreadThreads: [],
     notificationPreference,
+    favoritedAt: null,
   };
 }
 

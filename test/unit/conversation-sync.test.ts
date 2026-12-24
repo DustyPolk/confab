@@ -378,6 +378,7 @@ describe("createConversationSyncEngine", () => {
       unreadThreadReplyCount: 0,
       unreadThreads: [],
       notificationPreference: "all",
+      favoritedAt: null,
     };
     const sentMsg = makeMessage({ id: "msg_dm_1", conversationId: "cnv_dm_bob", body: "Hi Bob" });
     const sentCallbacks: Array<{ conversation: ConversationSummary; message: Message }> = [];

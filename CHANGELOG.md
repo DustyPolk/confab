@@ -12,7 +12,8 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 ### Upgrade notes
 
 - **Take and check a backup first. You can't go back by starting the older version.** The database
-  migrates from schema 46 to 48 (Migration 47: Link previews; Migration 48: Scheduled messages).
+  migrates from schema 46 to 49 (Migration 47: Link previews; Migration 48: Scheduled messages;
+  Migration 49: Favorites).
 - **Check out the new release before you upgrade, as the upgrade steps say.** Older backup scripts don't know the
   pictures of Link previews. They refuse to back up the migrated database and say "Upgrade the backup scripts".
 
@@ -26,6 +27,8 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   while your app is closed. "Scheduled" in the sidebar lists what waits, where you can change it, send it now, or delete
   it. Nobody else sees it before. One that can't be sent, for example because you left the Channel, stays there with the
   reason. Text only: files can't be scheduled. See ADR-0019.
+- **Favorites.** The star in the header of a Channel or direct message, or "Add to favorites" in its sidebar menu, keeps it
+  in a "Favorites" section at the top of your sidebar, on all your devices. Nobody else can see it.
 
 ### Changed
 

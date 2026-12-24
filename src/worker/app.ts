@@ -32,6 +32,7 @@ import {
   handleChannelRestore,
   handleChannelTopicPatch,
   handleChannelsList,
+  handleConversationFavoritePut,
   handleConversationNotificationPreferencePut,
   handleConversationPinAdd,
   handleConversationPinRemove,
@@ -270,6 +271,7 @@ export const API_ROUTES = defineRoutes<Env, ExecutionContext, AuthContext>((r) =
     "/api/conversations/:conversationId/notifications",
     handleConversationNotificationPreferencePut,
   ),
+  r.member("PUT", "/api/conversations/:conversationId/favorite", handleConversationFavoritePut),
   r.member("GET", "/api/conversations/:conversationId/pins", handleConversationPinsList),
   r.member("POST", "/api/conversations/:conversationId/pins", handleConversationPinAdd),
   r.member(

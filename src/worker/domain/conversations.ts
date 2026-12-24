@@ -98,6 +98,41 @@ function readNotificationPreference(
   return defaultNotificationPreference(kind);
 }
 
+/** When the Member made each of their Favorites one, by Conversation. */
+function readFavorites(sql: DomainSqlStorage, userId: string): Map<string, string> {
+  return new Map(
+    sql
+      .exec<{ conversation_id: string; added_at: string }>(
+        "SELECT conversation_id, added_at FROM favorite_conversations WHERE user_id = ?",
+        userId,
+      )
+      .toArray()
+      .map((row) => [row.conversation_id, row.added_at]),
+  );
+}
+
+function readFavoritedAt(
+  sql: DomainSqlStorage,
+  userId: string,
+  conversationId: string,
+): string | null {
+  return (
+    sql
+      .exec<{ added_at: string }>(
+        "SELECT added_at FROM favorite_conversations WHERE user_id = ? AND conversation_id = ?",
+        userId,
+        conversationId,
+      )
+      .toArray()[0]?.added_at ?? null
+  );
+}
+
+/** What the Member set for each of their Conversations, read at once for a whole list. */
+interface MemberSettings {
+  readonly preferences: ReadonlyMap<string, NotificationPreferenceLevel>;
+  readonly favorites: ReadonlyMap<string, string>;
+}
+
 /**
  * Builds the sidebar summary for one DM Conversation from `actingUserId`'s
  * perspective. Returns null when the Conversation is not a DM or the acting
@@ -118,7 +153,7 @@ function directMessageConversationSummary(
   conversationId: string,
   dm: DirectMessageSummary,
   actingUserId: string,
-  preferences?: ReadonlyMap<string, NotificationPreferenceLevel>,
+  settings?: MemberSettings,
 ): ConversationSummary {
   const readState = readConversationReadState(sql, conversationId, actingUserId);
   return {
@@ -136,8 +171,12 @@ function directMessageConversationSummary(
       actingUserId,
       conversationId,
       "dm",
-      preferences,
+      settings?.preferences,
     ),
+    favoritedAt:
+      settings === undefined
+        ? readFavoritedAt(sql, actingUserId, conversationId)
+        : (settings.favorites.get(conversationId) ?? null),
   };
 }
 
@@ -159,7 +198,7 @@ function channelConversationSummary(
   sql: DomainSqlStorage,
   channel: ChannelSummary,
   actingUserId: string,
-  preferences?: ReadonlyMap<string, NotificationPreferenceLevel>,
+  settings?: MemberSettings,
 ): ConversationSummary {
   const readState = readConversationReadState(sql, channel.id, actingUserId);
   return {
@@ -178,8 +217,12 @@ function channelConversationSummary(
       actingUserId,
       channel.id,
       "channel",
-      preferences,
+      settings?.preferences,
     ),
+    favoritedAt:
+      settings === undefined
+        ? readFavoritedAt(sql, actingUserId, channel.id)
+        : (settings.favorites.get(channel.id) ?? null),
   };
 }
 
@@ -238,12 +281,12 @@ function firstHandle(dm: DirectMessageSummary | null): string {
 function listDirectMessageSummaries(
   sql: DomainSqlStorage,
   actingUserId: string,
-  preferences: ReadonlyMap<string, NotificationPreferenceLevel>,
+  settings: MemberSettings,
 ): ConversationSummary[] {
   const conversationIds = listDmConversationIdsForUser(sql, actingUserId);
   return [...readDirectMessageSummaries(sql, conversationIds, actingUserId)]
     .map(([conversationId, dm]) =>
-      directMessageConversationSummary(sql, conversationId, dm, actingUserId, preferences),
+      directMessageConversationSummary(sql, conversationId, dm, actingUserId, settings),
     )
     .sort((left, right) => {
       const leftActivity = left.lastActivityAt ?? "";
@@ -272,13 +315,16 @@ export function listConversations(
   if (!isActiveMember(sql, input.actingUserId)) {
     return { status: "forbidden" };
   }
-  const preferences = readNotificationPreferencesForUser(sql, input.actingUserId);
+  const settings: MemberSettings = {
+    preferences: readNotificationPreferencesForUser(sql, input.actingUserId),
+    favorites: readFavorites(sql, input.actingUserId),
+  };
   const channels: ConversationSummary[] = listJoinedChannels(sql, input.actingUserId).map(
-    (channel) => channelConversationSummary(sql, channel, input.actingUserId, preferences),
+    (channel) => channelConversationSummary(sql, channel, input.actingUserId, settings),
   );
   return {
     status: "ok",
-    conversations: [...channels, ...listDirectMessageSummaries(sql, input.actingUserId, preferences)],
+    conversations: [...channels, ...listDirectMessageSummaries(sql, input.actingUserId, settings)],
   };
 }
 
@@ -324,5 +370,49 @@ export function setConversationNotificationPreference(
     status: "ok",
     conversationId: input.conversationId,
     level: input.level,
+  };
+}
+
+export interface SetConversationFavoriteInput {
+  actingUserId: string;
+  conversationId: string;
+  favorite: boolean;
+}
+
+export type SetConversationFavoriteResult =
+  | { status: "ok"; conversationId: string; favoritedAt: string | null }
+  | { status: "forbidden" }
+  | { status: "not_found" }
+  | { status: "member_required" };
+
+/** Makes a Conversation that the Member can open one of their Favorites, or takes it off. One that is keeps its place. */
+export function setConversationFavorite(
+  sql: DomainSqlStorage,
+  { actingUserId, conversationId, favorite }: SetConversationFavoriteInput,
+  nowMs: number,
+): SetConversationFavoriteResult {
+  const access = checkConversationAccess(sql, conversationId, actingUserId);
+  if (access.status !== "allowed") {
+    return access;
+  }
+  if (favorite) {
+    sql.exec(
+      `INSERT INTO favorite_conversations (user_id, conversation_id, added_at) VALUES (?, ?, ?)
+       ON CONFLICT DO NOTHING`,
+      actingUserId,
+      conversationId,
+      new Date(nowMs).toISOString(),
+    );
+  } else {
+    sql.exec(
+      "DELETE FROM favorite_conversations WHERE user_id = ? AND conversation_id = ?",
+      actingUserId,
+      conversationId,
+    );
+  }
+  return {
+    status: "ok",
+    conversationId,
+    favoritedAt: readFavoritedAt(sql, actingUserId, conversationId),
   };
 }
