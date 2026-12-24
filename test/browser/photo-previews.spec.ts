@@ -79,7 +79,9 @@ test("a large photo is shown from its small preview, in a place that doesn't mov
       await expect(picture).toHaveJSProperty("naturalWidth", width);
       await expect(picture).toHaveJSProperty("naturalHeight", 560);
     }
-    expect(await boxes()).toEqual(before);
+    // Engines round the shape of an empty place and of a picture in it by different fractions of a pixel.
+    const moved = (await boxes()).flatMap((box, index) => box.map((side, at) => Math.abs(side - before[index]![at]!)));
+    expect(Math.max(...moved)).toBeLessThan(1);
     expect(asked).toHaveLength(3);
     expect(asked.every((path) => path.endsWith("/preview"))).toBe(true);
     // Neither is black where it was see-through, nor another color.
@@ -134,11 +136,15 @@ test("a browser that can't write WebP makes a JPEG", async ({ page }) => {
     await completeFirstRunSetup(app, { email, password });
     await signInThroughUi(page, app, email, password);
     await waitForRealtimeConnected(page);
-    for (const [name, seeThrough, type] of [["photo.png", false, "image/jpeg"], ["drawing.png", true, "image/png"]] as const) {
+    for (const [name, seeThrough, type] of [
+      ["photo.jpg", false, "image/jpeg"],
+      ["photo.png", false, "image/jpeg"],
+      ["drawing.png", true, "image/png"],
+    ] as const) {
       const sent = page.waitForRequest((request) => request.url().endsWith("/preview") && request.method() === "PUT");
-      await chooseLargePicture(page, name, "image/png", seeThrough);
+      await chooseLargePicture(page, name, name.endsWith("jpg") ? "image/jpeg" : "image/png", seeThrough);
       expect((await sent).headers()["content-type"], name).toBe(type);
     }
-    await expect(page.locator('[data-attachment-state="uploaded"]')).toHaveCount(2);
+    await expect(page.locator('[data-attachment-state="uploaded"]')).toHaveCount(3);
   });
 });

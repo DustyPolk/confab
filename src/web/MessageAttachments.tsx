@@ -150,7 +150,7 @@ function AttachmentImage({
           className={`attachment-image-element${isInteractive ? " attachment-image-element--interactive" : ""}`}
           src={opened ? src : undefined}
           // Keeps the place of the picture, so that nothing moves when it arrives.
-          style={place && { width: place.width, aspectRatio: `${place.width} / ${place.height}` }}
+          style={place && preview && { width: place.width, aspectRatio: `${preview.width} / ${preview.height}` }}
           alt={`Preview of ${attachment.filename}`}
           loading="lazy"
           onClick={

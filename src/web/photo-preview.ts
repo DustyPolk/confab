@@ -57,15 +57,24 @@ async function encode(canvas: HTMLCanvasElement, context: CanvasRenderingContext
     new Promise((resolve) => canvas.toBlob(resolve, type, 0.8));
   // A browser writes PNG when it can't write what it is asked for.
   const written = await as("image/webp");
-  if (written === null || written.type === "image/webp") {
+  if (written === null || written.type === "image/webp" || !isOpaque(canvas, context)) {
     return written;
   }
-  return isOpaque(context.getImageData(0, 0, canvas.width, canvas.height).data) ? as("image/jpeg") : written;
+  // Under what the edges let through, which would be black in a JPEG.
+  context.globalCompositeOperation = "destination-over";
+  context.fillStyle = "white";
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  return as("image/jpeg");
 }
 
-function isOpaque(pixels: Uint8ClampedArray): boolean {
-  for (let alpha = 3; alpha < pixels.length; alpha += 4) {
-    if (pixels[alpha] !== 255) {
+/** Goes by all but the outermost pixels, because Safari can leave those a little see-through when it makes a photo smaller. */
+function isOpaque({ width, height }: HTMLCanvasElement, context: CanvasRenderingContext2D): boolean {
+  if (width < 3 || height < 3) {
+    return false;
+  }
+  const { data } = context.getImageData(1, 1, width - 2, height - 2);
+  for (let alpha = 3; alpha < data.length; alpha += 4) {
+    if ((data[alpha] ?? 0) < 250) {
       return false;
     }
   }
