@@ -35,6 +35,12 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   it. Recording needs HTTPS and your browser's permission.
 - **Polls.** The chart button beside the message box asks a question with 2 to 10 choices, in a Channel or direct message.
   Everyone there sees who voted for what, and can change their vote until the author closes the Poll. A Poll can't be edited.
+- **Slack import.** An Admin can bring the public Channels of a Slack export here, under "Import from Slack" in the Workspace
+  settings, with their Threads, Reactions, dates, and formatting. The browser reads the ZIP file, so private Channels and
+  direct messages in it never leave the Admin's computer. Nobody sees the import before the Admin publishes it. People are
+  matched to Members by email address, and each imported Message says "From Slack". Files aren't copied: their links to Slack
+  stay. An import can be removed until somebody has used one of its Channels. So far it was tested only
+  with exports made for the tests, not with a real one, so look at an import before you publish it. See ADR-0020.
 - Audio files have a player, with position and speed. Downloads can be read in parts (`Range`), which Safari needs to play them.
 
 ### Changed

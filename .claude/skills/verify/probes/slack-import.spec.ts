@@ -1,4 +1,4 @@
-/** Slack import: kills the server while it imports and removes, and looks for what isn't published yet. */
+/** Slack import: kills the server while it imports and removes, looks for what isn't published yet, and reads a hostile file. */
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -7,7 +7,8 @@ import { DatabaseSync } from "node:sqlite";
 import { expect, test } from "@playwright/test";
 
 import { completeFirstRunSetup, connectRealtime, startApp, type HttpClient, type RunningApp } from "../harness";
-import { withApp } from "../browser/support";
+import { makeZip } from "../harness/zip";
+import { signInThroughUi, withApp } from "../browser/support";
 import { workspaceSqlitePath } from "../integration/workspace-db";
 import { allMessages, buildWorld, checkDatabase, evidence, NO_RATE_LIMITS, ok } from "./lib";
 
@@ -137,5 +138,55 @@ test("nobody finds an import before it is published, or while it is removed", as
     ok(await admin.client.delete(at));
     await look();
     for (const socket of sockets) socket.close();
+  }, { env: NO_RATE_LIMITS });
+});
+
+test("only public Channels leave the browser, without Slack's tokens, and their text can't run", async ({ page }) => {
+  test.setTimeout(30_000);
+  await withApp(async (app) => {
+    const { admin } = await buildWorld(app, "other");
+    const note = (text: string, n: number) => ({ type: "message", user: "U1", text, ts: ts(n) });
+    const token = "xoxe-123-secrettoken";
+    const url = `https://files.slack.com/files-pri/T1-F1/plan.pdf?t=${token}`;
+    const file = makeZip({
+      "users.json": [
+        { id: "U1", profile: { real_name: "<img src=x onerror=alert(1)>" } },
+        { id: "U9", profile: { real_name: "Never wrote", email: "never-wrote@example.test" } },
+      ],
+      "channels.json": [
+        { id: "C1", name: "open", created: 1_500_000_000, members: ["U1"] },
+        { id: "C3", name: "hidden-one", is_private: true, members: ["U1"] },
+      ],
+      "groups.json": [{ id: "G1", name: "hidden-group", members: ["U1"] }],
+      "dms.json": [{ id: "D1", members: ["U1"] }],
+      "open/2020-09-13.json": [
+        note("<script>alert(1)</script> <javascript:alert(1)|run> <https://example.test/\"onclick=alert(1)|link>", 0),
+        { ...note(`see <${url}|plan ${url}> and \`${url}\``, 1), files: [{ title: "plan", permalink: url, url_private: url }] },
+        note("last one", 2),
+      ],
+      "hidden-one/2020-09-13.json": [note("private words", 0)],
+      "hidden-group/2020-09-13.json": [note("private words", 0)],
+      "D1/2020-09-13.json": [note("private words", 0)],
+    });
+    const sent: string[] = [];
+    page.on("request", (request) => sent.push(`${request.url()} ${request.postData() ?? ""}`));
+    page.on("dialog", (dialog) => sent.push(`DIALOG ${dialog.message()}`));
+    await signInThroughUi(page, app, admin.email, admin.password);
+    await page.goto(app.url("/admin/workspace"));
+    const section = page.getByRole("region", { name: "Import from Slack" });
+    await page.getByLabel("Slack export file").setInputFiles({ name: "export.zip", mimeType: "application/zip", buffer: file });
+    await section.getByRole("button", { name: "Import", exact: true }).click();
+    await section.getByRole("button", { name: "Publish" }).click();
+    await expect(section.getByRole("status")).toContainText("Published");
+    const { channels } = ok(await admin.client.get("/api/channels")).json<any>();
+    const { id } = channels.find(({ slug }: { slug: string }) => slug === "open");
+    ok(await admin.client.post(`/api/channels/${id}/join`));
+    await page.goto(app.url("/channels/open"));
+    const list = page.locator("li[data-message-id]");
+    await expect(list.filter({ hasText: "last one" })).toBeVisible();
+    await page.screenshot({ path: evidence("slack-import/hostile.png") });
+    expect(sent.join("\n"), "the Messages were sent").toContain("last one");
+    expect(sent.join("\n")).not.toMatch(/private words|hidden-|never-wrote|xoxe|DIALOG/);
+    expect(await list.locator("script, img[src=x], [onclick], a[href^=javascript]").count(), "live markup").toBe(0);
   }, { env: NO_RATE_LIMITS });
 });

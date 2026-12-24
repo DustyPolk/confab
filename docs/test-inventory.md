@@ -985,7 +985,8 @@ Presence, jump-to-message). Run them with `pnpm test` (Vitest) or `pnpm test:e2e
 | `polls.spec.ts` | Making a Poll by keyboard, an answer that gets lost, voting in two browsers, a refused vote, closing, quick clicks |
 | `polls-phone.spec.ts` | Making a Poll and voting, sizes, and long choices, in WebKit |
 | `voice-messages-phone.spec.ts` | Playing a Voice message and the layout of the recorder, in WebKit |
-| `slack-import.spec.ts` | "From Slack" on imported Messages in a Channel and in search, and people without a Membership |
+| `slack-import.spec.ts` | "From Slack" on imported Messages in a Channel and in search, people without a Membership, and importing a file: a wrong one, stopping, going on, a lost answer, publishing, removing |
+| `slack-import-phone.spec.ts` | Importing and publishing on a phone, sizes, and a long Channel name, in WebKit |
 | `slack-ui.spec.ts` | Quick Switcher, theme switcher, formatting toolbar, grouping, quick-reacts |
 | `context-menus.spec.ts` | Right-click menus: Message actions, sidebar menus, link, Attachment, and Member menus, Pins and Search rows, Admin member actions, keyboard flow, native menu kept, 390 px viewport, long press |
 
