@@ -35,6 +35,7 @@ const NOT_CONTENT: Record<string, string> = {
   sessionId: "only the Member's own; test/integration/sessions.test.ts",
   resetId: "Admin routes and the Member's own; test/integration/admin-reset-links.test.ts",
   inviteId: "Admin only",
+  importId: "Admin only; its Channels are hidden until it is published; test/integration/slack-import.test.ts",
   avatarId: "everyone in the Workspace may see it",
   emojiId: "everyone in the Workspace may see it",
   botId: "only the maker's own and the Admin's; test/integration/bots.test.ts",

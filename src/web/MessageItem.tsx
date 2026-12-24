@@ -4,7 +4,6 @@ import type { LocalEntry, TimelineEntry } from "./timeline-state";
 import { formatUnreadReplyCount } from "../shared/read-state";
 import { formatThreadReplyCount } from "../shared/threads";
 import { validateMessageComposition } from "../shared/validation";
-import { isWebhookAuthor } from "../shared/webhooks";
 import { ApiRequestError, actionErrorMessage } from "./api";
 import { useConnection } from "./connection";
 import { dateText } from "./date-text";
@@ -28,19 +27,22 @@ import { QUICK_REACTIONS } from "./quick-reactions";
 import { ReactionBar, useMessageReactions } from "./ReactionBar";
 import { useUserIdentity } from "./user-identity";
 import { UserAvatar } from "./UserAvatar";
+import { hasProfile } from "./author-profile";
 import { AuthorBadge } from "./AuthorBadge";
 
-const dayAndTimeText = dateText({ month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+const DAY_AND_TIME: Intl.DateTimeFormatOptions = { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" };
+const dayAndTimeText = dateText(DAY_AND_TIME);
+const dayYearAndTimeText = dateText({ ...DAY_AND_TIME, year: "numeric" });
 const timeText = dateText({ hour: "numeric", minute: "2-digit" });
 const fullText = dateText();
 
-/** Formats a Message timestamp for compact display (local time zone). */
+/** Formats a Message timestamp for compact display (local time zone), with the year when it isn't this one. */
 export function formatMessageTimestamp(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) {
     return "";
   }
-  return dayAndTimeText(date);
+  return (date.getFullYear() === new Date().getFullYear() ? dayAndTimeText : dayYearAndTimeText)(date);
 }
 
 /** Compact Slack time-of-day display (`3:45 PM`), used inside date-divided feeds. */
@@ -237,7 +239,7 @@ export const MessageItem = memo(function MessageItem({
         };
 
   const author = resolveUser(view.author);
-  const isWebhook = isWebhookAuthor(author.id);
+  const isMember = hasProfile(author.id);
 
   const canOpenThread =
     entry.kind === "sent" && entry.message.rootMessageId === null && onOpenThread !== undefined;
@@ -576,7 +578,7 @@ export const MessageItem = memo(function MessageItem({
 
       <div
         className="message-gutter"
-        data-context-user-id={!isTombstone && !isCompactRow && !isWebhook ? author.id : undefined}
+        data-context-user-id={!isTombstone && !isCompactRow && isMember ? author.id : undefined}
       >
         {isTombstone ? (
           <span className="message-tombstone-icon" aria-hidden="true">
@@ -605,12 +607,12 @@ export const MessageItem = memo(function MessageItem({
           <div className="message-head">
             <span
               className="message-author"
-              title={isWebhook ? undefined : `@${author.handle}`}
-              data-context-user-id={isTombstone || isWebhook ? undefined : author.id}
+              title={isMember ? `@${author.handle}` : undefined}
+              data-context-user-id={isTombstone || !isMember ? undefined : author.id}
             >
               {author.displayName}
             </span>
-            <AuthorBadge authorId={author.id} />
+            <AuthorBadge authorId={author.id} messageId={view.messageId ?? undefined} />
             <time
               className="message-time"
               dateTime={view.createdAt}
@@ -879,7 +881,8 @@ export const MessageItem = memo(function MessageItem({
                 ) : null}
                 {lastReplyAuthor !== null && lastReplyAt !== null ? (
                   <span className="thread-last-reply" data-testid="thread-last-reply">
-                    Last reply by {lastReplyAuthor.displayName} (@{lastReplyAuthor.handle}){" "}
+                    Last reply by {lastReplyAuthor.displayName}
+                    {hasProfile(lastReplyAuthor.id) ? ` (@${lastReplyAuthor.handle})` : ""}{" "}
                     <time dateTime={lastReplyAt}>{formatMessageTimestamp(lastReplyAt)}</time>
                   </span>
                 ) : null}

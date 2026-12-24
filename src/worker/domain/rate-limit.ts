@@ -139,6 +139,7 @@ const POLICY_BUCKET_PREFIX: Readonly<Record<RateLimitPolicyName, string>> = {
   messageDelete: "message_delete:",
   pushSubscription: "push_subscription:",
   backupStatus: "backup_status:",
+  slackImport: "slack_import:",
   webhookWrite: "webhook_write:",
   webhookPost: "webhook_post:",
   webhookUnknown: "webhook_unknown:",

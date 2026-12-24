@@ -187,6 +187,43 @@ export const WRITE_ROUTES: Readonly<Record<string, WriteRoute>> = {
     json: { format: NOTE_FORMAT, update: typedText() },
   },
 
+  // Slack import
+  "POST /api/admin/slack-imports": { json: { source: "0".repeat(64) } },
+  "POST /api/admin/slack-imports/:importId/people": {
+    json: { people: [{ key: "U1", name: "Ada", email: null }] },
+  },
+  "POST /api/admin/slack-imports/:importId/channels": {
+    json: {
+      channels: [
+        {
+          key: "C1",
+          name: "team",
+          topic: null,
+          created: 1700000000,
+          archived: false,
+          members: [],
+        },
+      ],
+    },
+  },
+  "POST /api/admin/slack-imports/:importId/messages": {
+    json: {
+      channel: "C1",
+      messages: [
+        {
+          ts: "1700000000.000100",
+          threadTs: null,
+          author: "U1",
+          text: "Hello",
+          editedTs: null,
+          reactions: [],
+        },
+      ],
+    },
+  },
+  "POST /api/admin/slack-imports/:importId/publish": {},
+  "DELETE /api/admin/slack-imports/:importId": {},
+
   // Incoming webhooks
   "POST /api/channels/:channelId/webhooks": { json: { name: "Backups" } },
   "POST /api/webhooks/:webhookId/address": {},

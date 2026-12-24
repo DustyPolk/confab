@@ -413,6 +413,15 @@ describe("RATE_LIMIT_POLICIES and resolveRateLimit", () => {
       resetOnSuccess: false,
     },
     {
+      policy: "slackImport",
+      maxEnvVar: "SLACK_IMPORT_RATE_LIMIT_MAX",
+      windowEnvVar: "SLACK_IMPORT_RATE_LIMIT_WINDOW_SECONDS",
+      defaultMaxAttempts: 1200,
+      defaultWindowSeconds: 60,
+      partition: "user",
+      resetOnSuccess: false,
+    },
+    {
       policy: "webhookWrite",
       maxEnvVar: "WEBHOOK_WRITE_RATE_LIMIT_MAX",
       windowEnvVar: "WEBHOOK_WRITE_RATE_LIMIT_WINDOW_SECONDS",

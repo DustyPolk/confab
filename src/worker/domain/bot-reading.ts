@@ -9,6 +9,7 @@
  * it take part; `@channel` and `@here` don't.
  */
 import type { BotReadMessage } from "../../shared/bots";
+import { isImportedMessage } from "../../shared/slack-import";
 import { isBot } from "../../shared/bots";
 import { isWebhookAuthor } from "../../shared/webhooks";
 import type { RateLimitConfig } from "../config";
@@ -70,6 +71,7 @@ function toBotReadMessage(row: BotMessageRow): BotReadMessage {
     text: row.body,
     createdAt: row.created_at,
     mentionsBot: row.mentions_bot === 1,
+    fromSlack: isImportedMessage(row.id),
   };
 }
 

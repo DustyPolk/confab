@@ -20,7 +20,6 @@ import {
   type SearchTerm,
   updateSearchQueryFilter,
 } from "../shared/search";
-import { isWebhookAuthor } from "../shared/webhooks";
 import { ApiRequestError, fetchMembers, fetchSearch } from "./api";
 import { CloseIcon, PaperclipIcon, SearchIcon } from "./Icons";
 import { MarkdownExcerpt } from "./MarkdownBody";
@@ -28,6 +27,7 @@ import { messageDestination, threadSummary as messageThreadSummary } from "./mes
 import { formatMessageTimestamp } from "./MessageItem";
 import { isTouchPrimary } from "./touch";
 import { UserAvatar } from "./UserAvatar";
+import { hasProfile } from "./author-profile";
 import { AuthorBadge } from "./AuthorBadge";
 import { useUserIdentity } from "./user-identity";
 import {
@@ -545,16 +545,16 @@ export function SearchPage({
                     >
                       <div
                         className="mention-head"
-                        data-context-user-id={isWebhookAuthor(author.id) ? undefined : author.id}
+                        data-context-user-id={hasProfile(author.id) ? author.id : undefined}
                       >
                         <UserAvatar avatar={author.avatar} className="mention-avatar" />
                         <div className="mention-head-copy">
                           <div className="mention-head-line">
                             <span className="mention-author">{author.displayName}</span>
-                            {isWebhookAuthor(author.id) ? null : (
+                            {hasProfile(author.id) ? (
                               <span className="mention-handle">@{author.handle}</span>
-                            )}
-                            <AuthorBadge authorId={author.id} />
+                            ) : null}
+                            <AuthorBadge authorId={author.id} messageId={item.messageId} />
                             <span className="mention-in">in</span>
                             <a
                               className="mention-conversation-link"

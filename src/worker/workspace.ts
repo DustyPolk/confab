@@ -635,11 +635,34 @@ import {
   type ReplaceWebhookAddressInput,
   type WriteWebhookResult,
 } from "./domain/webhooks";
+import {
+  addSlackChannels,
+  addSlackMessages,
+  addSlackPeople,
+  listSlackImports,
+  publishSlackImport,
+  removeSlackImport,
+  startSlackImport,
+  type AddSlackMessagesResult,
+  type AddToSlackImportResult,
+  type ListSlackImportsResult,
+  type PublishSlackImportResult,
+  type RemoveSlackImportResult,
+  type SlackChannelChange,
+  type SlackImportRef,
+  type StartSlackImportResult,
+} from "./domain/slack-import";
 import type { ChannelRefInput, ContentRefInput, RateLimited } from "./domain/channel-content";
 import { generateVapidKeys, type VapidKeys } from "./push/crypto";
 import type { PushTarget } from "./push/send";
 import { generateId, generateSetupToken, hashSetupToken } from "./security/tokens";
 import { attachmentMaintenanceAt } from "../shared/attachments";
+import {
+  IMPORTED_PERSON_ID_PREFIX,
+  type SlackChannel,
+  type SlackMessage,
+  type SlackPerson,
+} from "../shared/slack-import";
 import { REALTIME_CLOSE_REASONS, type ChannelContentEvent } from "../shared/realtime";
 
 export interface WorkspaceHealth {
@@ -3272,6 +3295,79 @@ export class Workspace extends DurableObject<Env> {
   /** Lists a Channel's webhooks, without their addresses. */
   async listWebhooks(input: ChannelRefInput): Promise<ListWebhooksResult> {
     return this.runner.run((sql) => listWebhooksInTransaction(sql, input));
+  }
+
+  async listSlackImports(actingUserId: string): Promise<ListSlackImportsResult> {
+    return this.runner.run((sql) => listSlackImports(sql, actingUserId));
+  }
+
+  async startSlackImport(
+    input: SlackImportRef & { source: string },
+  ): Promise<StartSlackImportResult | RateLimited> {
+    return this.changeSlackImport(input, (sql, nowMs) => startSlackImport(sql, input, nowMs));
+  }
+
+  async addSlackPeople(
+    input: SlackImportRef & { people: SlackPerson[] },
+  ): Promise<AddToSlackImportResult | RateLimited> {
+    const newUserId = (): string => generateId(IMPORTED_PERSON_ID_PREFIX);
+    return this.changeSlackImport(input, (sql, nowMs) =>
+      addSlackPeople(sql, { ...input, newUserId }, nowMs),
+    );
+  }
+
+  async addSlackChannels(
+    input: SlackImportRef & { channels: SlackChannel[] },
+  ): Promise<AddToSlackImportResult | RateLimited> {
+    const newConversationId = (): string => generateId("cnv");
+    return this.changeSlackImport(input, (sql) =>
+      addSlackChannels(sql, { ...input, newConversationId }),
+    );
+  }
+
+  async addSlackMessages(
+    input: SlackImportRef & { channel: string; messages: SlackMessage[] },
+  ): Promise<AddSlackMessagesResult | RateLimited> {
+    return this.changeSlackImport(input, (sql, nowMs) => addSlackMessages(sql, input, nowMs));
+  }
+
+  async publishSlackImport(input: SlackImportRef): Promise<PublishSlackImportResult | RateLimited> {
+    return this.changeSlackImport(input, (sql, nowMs) => publishSlackImport(sql, input, nowMs));
+  }
+
+  async removeSlackImport(input: SlackImportRef): Promise<RemoveSlackImportResult | RateLimited> {
+    return this.changeSlackImport(input, (sql) => removeSlackImport(sql, input));
+  }
+
+  /** Counts the request, and tells the people who see a Channel from now on, or no longer do. */
+  private changeSlackImport<
+    Result extends {
+      status: string;
+      changes?: SlackChannelChange[];
+      tookSlugFrom?: string[];
+    },
+  >(
+    { actingUserId }: SlackImportRef,
+    change: (sql: SqlStorage, nowMs: number) => Result,
+  ): Promise<Result | RateLimited> {
+    return this.runner.run<Result | RateLimited>(
+      (sql, nowMs) =>
+        this.limited(sql, "slackImport", actingUserId, nowMs, () => change(sql, nowMs)),
+      (result) => ({
+        ...PRUNE_RATE_LIMIT_BUCKETS,
+        publishRealtime:
+          "changes" in result
+            ? [
+                ...(result.changes ?? []).map(({ conversationId, userIds }) => ({
+                  kind: "conversation.updated" as const,
+                  conversationId,
+                  affectedUserIds: userIds,
+                })),
+                ...(result.tookSlugFrom ?? []).map(conversationUpdated),
+              ]
+            : undefined,
+      }),
+    );
   }
 
   async createWebhook(input: CreateWebhookInput): Promise<CreateWebhookResult> {

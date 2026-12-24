@@ -9,6 +9,7 @@ import { directMessageName, directMessagePeople } from "../shared/dm";
 import { isMentionedIn } from "../shared/mentions";
 import { ApiRequestError, fetchMentions } from "./api";
 import { MarkdownBody } from "./MarkdownBody";
+import { rootAuthorLabel } from "./message-destination";
 import { formatMessageTimestamp } from "./MessageItem";
 import { UserAvatar } from "./UserAvatar";
 import { applyReadStateToMentionItems } from "./mention-list-state";
@@ -107,7 +108,7 @@ function mentionThreadSummary(
     item.thread.rootExcerpt.length > 0 ? `: ${item.thread.rootExcerpt}` : "";
   return {
     href: destination.openHref,
-    label: `Replying in Thread · ${identity.resolveDisplayName(item.thread.rootAuthor)}${excerpt}`,
+    label: `Replying in Thread · ${rootAuthorLabel(item.thread, identity)}${excerpt}`,
   };
 }
 
@@ -432,7 +433,7 @@ export function MentionsPage({
                         <div className="mention-head-line">
                           <span className="mention-author">{author.displayName}</span>
                           <span className="mention-handle">@{author.handle}</span>
-                          <AuthorBadge authorId={author.id} />
+                          <AuthorBadge authorId={author.id} messageId={item.messageId} />
                           <span className="mention-in">in</span>
                           <a
                             className="mention-conversation-link"

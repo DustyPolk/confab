@@ -36,6 +36,7 @@
  * other Unicode emoji, validated with the same rule via `validateReactionEmojiEntry`,
  * so the API's full Unicode contract is reachable in the browser.
  */
+import { isImportedPerson } from "./slack-import";
 import { deriveAvatar, isAvatar } from "./avatar";
 import type { MessageAuthor, ReactionSummary } from "./api";
 import { customEmojiNameIn } from "./custom-emoji";
@@ -272,7 +273,11 @@ export function buildReactionsByMessage(
 
 /** Formats reactors as "Display Name (@handle)" entries in summary order (never email-bearing). */
 export function formatReactionReactors(reactors: readonly MessageAuthor[]): string {
-  return reactors.map((reactor) => `${reactor.displayName} (@${reactor.handle})`).join(", ");
+  return reactors
+    .map(({ id, displayName, handle }) =>
+      isImportedPerson(id) ? displayName : `${displayName} (@${handle})`,
+    )
+    .join(", ");
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

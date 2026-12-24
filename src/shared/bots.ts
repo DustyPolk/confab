@@ -82,6 +82,8 @@ export interface BotReadMessage {
   createdAt: string;
   /** It mentions this bot by its Handle. */
   mentionsBot: boolean;
+  /** An Admin imported it from Slack, so Confab can't know whether its author wrote it. */
+  fromSlack: boolean;
 }
 
 /** Response of POST /api/bot/updates. */

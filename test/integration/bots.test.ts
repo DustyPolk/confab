@@ -586,6 +586,7 @@ describe("bots", () => {
         text: `@${bot.handle} what broke?`,
         createdAt: asked.createdAt,
         mentionsBot: true,
+        fromSlack: false,
       },
       expect.objectContaining({ threadId: asked.id, mentionsBot: false }),
       expect.objectContaining({ id: late.id }),

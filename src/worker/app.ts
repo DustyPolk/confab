@@ -149,6 +149,15 @@ import {
   handleWebhookPost,
   handleWebhooksList,
 } from "./routes/webhooks";
+import {
+  handleSlackChannelsAdd,
+  handleSlackImportPublish,
+  handleSlackImportRemove,
+  handleSlackImportStart,
+  handleSlackImportsList,
+  handleSlackMessagesAdd,
+  handleSlackPeopleAdd,
+} from "./routes/slack-import";
 import { handleBotThreadGet, handleBotUpdates } from "./routes/bot-reading";
 import {
   handleAdminBotStop,
@@ -369,6 +378,15 @@ export const API_ROUTES = defineRoutes<Env, ExecutionContext, AuthContext>((r) =
   r.member("POST", "/api/webhooks/:webhookId/address", handleWebhookAddressReplace),
   r.member("DELETE", "/api/webhooks/:webhookId", handleWebhookDelete),
   r.webhook("POST", "/api/hooks/:token", handleWebhookPost),
+
+  // Slack import
+  r.admin("GET", "/api/admin/slack-imports", handleSlackImportsList),
+  r.admin("POST", "/api/admin/slack-imports", handleSlackImportStart),
+  r.admin("POST", "/api/admin/slack-imports/:importId/people", handleSlackPeopleAdd),
+  r.admin("POST", "/api/admin/slack-imports/:importId/channels", handleSlackChannelsAdd),
+  r.admin("POST", "/api/admin/slack-imports/:importId/messages", handleSlackMessagesAdd),
+  r.admin("POST", "/api/admin/slack-imports/:importId/publish", handleSlackImportPublish),
+  r.admin("DELETE", "/api/admin/slack-imports/:importId", handleSlackImportRemove),
 
   // Bots: what people do with them
   r.member("GET", "/api/bots", handleBotsList),

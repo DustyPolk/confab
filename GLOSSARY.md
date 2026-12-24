@@ -178,6 +178,10 @@ _Avoid_: Like, emoji
 A file shared as part of a Message.
 _Avoid_: File, upload
 
+**Slack import**:
+The public Channels of one Slack export, brought in by an **Admin**. Nobody sees them before it is published. People of the export who have no Membership here appear only as authors.
+_Avoid_: Migration, sync, integration
+
 **Voice message**:
 An **Attachment** that a Member recorded in Confab, at most five minutes long.
 _Avoid_: Voice note, audio message, recording

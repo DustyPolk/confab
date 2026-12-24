@@ -348,6 +348,10 @@ export interface ConfigEnv extends MailEnv {
    * integer; default 16).
    */
   MAX_WEBSOCKETS_PER_USER?: string;
+  /** Requests of a Slack import: maximum per Admin and window (positive integer). */
+  SLACK_IMPORT_RATE_LIMIT_MAX?: string;
+  /** Requests of a Slack import: window length in seconds (positive integer). */
+  SLACK_IMPORT_RATE_LIMIT_WINDOW_SECONDS?: string;
   /** Making, changing, and deleting webhooks: maximum per Member and window (positive integer). */
   WEBHOOK_WRITE_RATE_LIMIT_MAX?: string;
   /** Webhook changes: window length in seconds (positive integer). */
@@ -780,6 +784,14 @@ export const RATE_LIMIT_POLICIES = {
     defaultMaxAttempts: 30,
     defaultWindowSeconds: 3600,
     partition: "global",
+    resetOnSuccess: false,
+  },
+  slackImport: {
+    maxEnvVar: "SLACK_IMPORT_RATE_LIMIT_MAX",
+    windowEnvVar: "SLACK_IMPORT_RATE_LIMIT_WINDOW_SECONDS",
+    defaultMaxAttempts: 1200,
+    defaultWindowSeconds: 60,
+    partition: "user",
     resetOnSuccess: false,
   },
   webhookWrite: {

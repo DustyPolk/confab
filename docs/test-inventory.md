@@ -414,6 +414,8 @@ Coverage in these tickets:
 - `test/integration/bots.test.ts` — making a bot and what that takes, posting, replying, and reacting with
   its key, when it is refused, who can re-key, stop, add, and remove it, and everything that refuses it. Also what it
   reads with each choice, waiting for a Message, getting unconfirmed ones again, and a restart.
+- `test/integration/slack-import.test.ts` — authors, dates, Threads, and Reactions of an import, sending a part again,
+  that it is hidden until it is published and alerts nobody, removing it and when that is refused, and what is refused.
 - `test/integration/bot-examples.test.ts` — the twelve-line bot from `docs/bots.md` and
   `examples/ai-assistant.mjs`, run as people run them, with a stand-in for the Claude API.
 - `test/integration/channels.test.ts` — public directory (only public Channels, `#general` first,
@@ -983,6 +985,7 @@ Presence, jump-to-message). Run them with `pnpm test` (Vitest) or `pnpm test:e2e
 | `polls.spec.ts` | Making a Poll by keyboard, an answer that gets lost, voting in two browsers, a refused vote, closing, quick clicks |
 | `polls-phone.spec.ts` | Making a Poll and voting, sizes, and long choices, in WebKit |
 | `voice-messages-phone.spec.ts` | Playing a Voice message and the layout of the recorder, in WebKit |
+| `slack-import.spec.ts` | "From Slack" on imported Messages in a Channel and in search, and people without a Membership |
 | `slack-ui.spec.ts` | Quick Switcher, theme switcher, formatting toolbar, grouping, quick-reacts |
 | `context-menus.spec.ts` | Right-click menus: Message actions, sidebar menus, link, Attachment, and Member menus, Pins and Search rows, Admin member actions, keyboard flow, native menu kept, 390 px viewport, long press |
 

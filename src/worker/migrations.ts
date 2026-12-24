@@ -2571,6 +2571,87 @@ export const MIGRATIONS: readonly Migration[] = [
       ) WITHOUT ROWID`,
     ],
   },
+  {
+    version: 52,
+    name: "slack_import",
+    statements: [
+      `CREATE TABLE slack_imports (
+        id TEXT PRIMARY KEY,
+        source TEXT NOT NULL UNIQUE,
+        status TEXT NOT NULL CHECK (status IN ('importing', 'publishing', 'published', 'removing')),
+        created_by TEXT NOT NULL REFERENCES users(id),
+        created_at TEXT NOT NULL,
+        published_at TEXT
+      ) WITHOUT ROWID`,
+      `CREATE UNIQUE INDEX slack_imports_one_at_a_time_idx ON slack_imports((1)) WHERE status != 'published'`,
+      `CREATE TABLE slack_import_people (
+        import_id TEXT NOT NULL REFERENCES slack_imports(id),
+        slack_key TEXT NOT NULL,
+        user_id TEXT NOT NULL REFERENCES users(id),
+        PRIMARY KEY (import_id, slack_key)
+      ) WITHOUT ROWID`,
+      `CREATE INDEX slack_import_people_user_idx ON slack_import_people(user_id)`,
+      // `members` is a JSON list of User IDs, who join when the import is published. The Channel is
+      // deleted before its row here, which is what allows that, so the row can't refer to it.
+      `CREATE TABLE slack_import_channels (
+        import_id TEXT NOT NULL REFERENCES slack_imports(id),
+        slack_key TEXT NOT NULL,
+        conversation_id TEXT NOT NULL UNIQUE,
+        archived INTEGER NOT NULL CHECK (archived IN (0, 1)),
+        members TEXT NOT NULL,
+        messages INTEGER NOT NULL DEFAULT 0,
+        last_ts TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY (import_id, slack_key)
+      ) WITHOUT ROWID`,
+      // Without it, deleting a Message looks through all of them for Replies to it.
+      `CREATE INDEX messages_root_idx ON messages(root_message_id) WHERE root_message_id IS NOT NULL`,
+      // Finds what was edited since an import, which nobody may remove.
+      `CREATE INDEX messages_edited_idx ON messages(conversation_id, edited_at) WHERE edited_at IS NOT NULL`,
+      // Nothing is ever deleted, except what an import brought, while that import is being removed (ADR-0020).
+      "DROP TRIGGER messages_no_delete",
+      `CREATE TRIGGER messages_no_delete
+      BEFORE DELETE ON messages
+      WHEN NOT EXISTS (
+        SELECT 1 FROM slack_import_channels c JOIN slack_imports i ON i.id = c.import_id
+         WHERE c.conversation_id = OLD.conversation_id AND i.status = 'removing'
+      )
+      BEGIN
+        SELECT RAISE(ABORT, 'messages cannot be deleted');
+      END`,
+      "DROP TRIGGER channels_no_delete",
+      `CREATE TRIGGER channels_no_delete
+      BEFORE DELETE ON channels
+      WHEN NOT EXISTS (
+        SELECT 1 FROM slack_import_channels c JOIN slack_imports i ON i.id = c.import_id
+         WHERE c.conversation_id = OLD.conversation_id AND i.status = 'removing'
+      )
+      BEGIN
+        SELECT RAISE(ABORT, 'channels cannot be deleted');
+      END`,
+      "DROP TRIGGER users_no_delete",
+      `CREATE TRIGGER users_no_delete
+      BEFORE DELETE ON users
+      WHEN substr(OLD.id, 1, 4) != 'imp_'
+      BEGIN
+        SELECT RAISE(ABORT, 'users cannot be deleted');
+      END`,
+      // An imported Channel is private and without members, so hidden from everyone, except while it is published.
+      "DROP TRIGGER channels_immutable",
+      `CREATE TRIGGER channels_immutable
+      BEFORE UPDATE OF conversation_id, visibility, is_general, created_at ON channels
+      WHEN NEW.conversation_id != OLD.conversation_id
+        OR NEW.is_general != OLD.is_general
+        OR NEW.created_at != OLD.created_at
+        OR (NEW.visibility != OLD.visibility AND NOT EXISTS (
+          SELECT 1 FROM slack_import_channels c JOIN slack_imports i ON i.id = c.import_id
+           WHERE c.conversation_id = OLD.conversation_id
+             AND i.status = CASE NEW.visibility WHEN 'public' THEN 'publishing' ELSE 'removing' END
+        ))
+      BEGIN
+        SELECT RAISE(ABORT, 'channels cannot be modified after creation');
+      END`,
+    ],
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;
