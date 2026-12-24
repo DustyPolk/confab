@@ -3320,8 +3320,8 @@ export class Workspace extends DurableObject<Env> {
     input: SlackImportRef & { channels: SlackChannel[] },
   ): Promise<AddToSlackImportResult | RateLimited> {
     const newConversationId = (): string => generateId("cnv");
-    return this.changeSlackImport(input, (sql) =>
-      addSlackChannels(sql, { ...input, newConversationId }),
+    return this.changeSlackImport(input, (sql, nowMs) =>
+      addSlackChannels(sql, { ...input, newConversationId }, nowMs),
     );
   }
 

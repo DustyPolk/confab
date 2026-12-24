@@ -1,4 +1,5 @@
 /** Slack import: kills the server while it imports and removes, looks for what isn't published yet, and reads a hostile file. */
+import { randomUUID } from "node:crypto";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -139,6 +140,90 @@ test("nobody finds an import before it is published, or while it is removed", as
     await look();
     for (const socket of sockets) socket.close();
   }, { env: NO_RATE_LIMITS });
+});
+
+test("removing an import while a Member writes in it never loses what was accepted", async () => {
+  test.setTimeout(60_000);
+  await withApp(async (app) => {
+    const { admin, mallory } = await buildWorld(app, "other");
+    const outcomes: string[] = [];
+    for (let round = 0; round < 28; round += 1) {
+      const at = await begin(admin.client, round.toString(16).padStart(64, "0"));
+      ok(await admin.client.post(`${at}/messages`, { json: { channel: "C1", messages: messages.slice(0, 30) } }));
+      const { import: published } = ok(await admin.client.post(`${at}/publish`)).json<any>();
+      const { channels } = ok(await mallory.client.get("/api/channels")).json<any>();
+      const { id } = channels.find(({ slug }: { slug: string }) => slug === published.channels[0].slug);
+      ok(await mallory.client.post(`/api/channels/${id}/join`));
+      const say = `kept ${round}`;
+      const [url, json] = (
+        [
+          [`/api/conversations/${id}/messages`, { body: say, clientMessageId: randomUUID() }],
+          [`/api/channels/${id}/notes`, { name: say }],
+          [`/api/channels/${id}/projects`, { name: say }],
+          ["/api/scheduled-messages", { conversationId: id, body: say, sendAt: new Date(Date.now() + 9e6).toISOString(), clientMessageId: randomUUID() }],
+        ] as const
+      )[round % 4]!;
+      // The first four are done before the removal begins; the others race it.
+      const writing = mallory.client.post(url, { json });
+      if (round < 4) await writing;
+      else if (round % 3 > 0) await new Promise((resolve) => setTimeout(resolve, round % 3));
+      const [write, removal] = await Promise.all([writing, admin.client.delete(at)]);
+      outcomes.push(`${write.status}/${removal.status}`);
+      if (write.status < 300) {
+        expect(removal.status, `round ${round}`).toBe(409);
+        ok(await mallory.client.get(`/api/conversations/${id}/messages`));
+      } else {
+        expect([write.status, removal.status], `round ${round}`).toEqual([404, 200]);
+        for (let done = false; !done; ) {
+          const response = await admin.client.delete(at);
+          done = response.status === 404 || ok(response).json<any>().done;
+        }
+      }
+    }
+    console.log(`write/removal: ${outcomes.join(" ")}`);
+    expect(outcomes.slice(0, 4)).toEqual(Array(4).fill("201/409"));
+  }, { env: NO_RATE_LIMITS });
+});
+
+test("killed while it publishes and hides 90 Channels, nobody sees a half of it for good", async () => {
+  test.setTimeout(60_000);
+  const dataDir = await mkdtemp(path.join(tmpdir(), "slack-"));
+  let app = await startApp({ dataDir, env: NO_RATE_LIMITS });
+  const { jar } = (await completeFirstRunSetup(app)).client;
+  const client = (): HttpClient => app.client({ jar });
+  /** Sends a request, and kills the server before or while it answers. */
+  const cut = async (request: Promise<unknown>, afterMs: number): Promise<void> => {
+    const ended = request.catch(() => null);
+    await new Promise((resolve) => setTimeout(resolve, afterMs));
+    app.process.kill("SIGKILL");
+    await app.exited;
+    await ended;
+    await app.stop();
+    app = await startApp({ dataDir, env: NO_RATE_LIMITS });
+  };
+  const visible = async (): Promise<number> => (ok(await client().get("/api/channels")).bodyText.match(/"slug":"wide-/g) ?? []).length;
+
+  const at = await begin(client(), "ef".repeat(32));
+  for (const from of [0, 45]) {
+    const channels = Array.from({ length: 45 }, (_, i) => channel(`W${from + i}`, `wide-${from + i}`));
+    ok(await client().post(`${at}/channels`, { json: { channels } }));
+  }
+  for (let i = 0; i < 90; i += 1) ok(await client().post(`${at}/messages`, { json: { channel: `W${i}`, messages: messages.slice(0, 12) } }));
+  for (let n = 0; n < 4; n += 1) await cut(client().post(`${at}/publish`), n * 3);
+  for (let status = ""; status !== "published"; ) status = ok(await client().post(`${at}/publish`)).json<any>().import.status;
+  expect(await visible()).toBe(90);
+
+  for (let n = 0; n < 4; n += 1) {
+    await cut(client().delete(at), n * 3);
+    expect([0, 90], "hidden all at once").toContain(await visible());
+  }
+  for (let done = false; !done; ) {
+    const response = await client().delete(at);
+    done = response.status === 404 || ok(response).json<any>().done;
+    expect(await visible()).toBe(0);
+  }
+  await app.stop();
+  expect((await checkDatabase(dataDir)).problems).toEqual([]);
 });
 
 test("only public Channels leave the browser, without Slack's tokens, and their text can't run", async ({ page }) => {
