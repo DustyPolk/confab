@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page, type Request } from "@playwright/test";
 
 import { completeFirstRunSetup, startApp, uniquePassword, type HttpClient, type RunningApp } from "../harness";
 import { SMTP_PASSWORD, startMailFixtures, type MailFixtures } from "../harness/mail-fixtures";
@@ -79,16 +79,8 @@ test("Admin invites someone by email, and the invitee follows the emailed link t
 
     const inviteeContext = await browser.newContext();
     const inviteePage = await inviteeContext.newPage();
-    const requests: string[] = [];
-    const referers: string[] = [];
-    inviteePage.on("request", (request) => {
-      requests.push(request.url());
-      void request.allHeaders().then((headers) => {
-        if (headers["referer"] !== undefined) {
-          referers.push(headers["referer"]);
-        }
-      });
-    });
+    const requests: Request[] = [];
+    inviteePage.on("request", (request) => requests.push(request));
     const inviteeMonitor = monitorPage(inviteePage, app, [401]);
     try {
       await inviteePage.goto(emailedLink);
@@ -102,8 +94,10 @@ test("Admin invites someone by email, and the invitee follows the emailed link t
       await expect(inviteePage.getByRole("heading", { level: 1, name: "Mailroom" })).toBeVisible();
 
       await expect.poll(() => requests.length).toBeGreaterThan(0);
-      expect(requests.filter((url) => url.includes(token))).toEqual([]);
-      expect(referers.filter((referer) => referer.includes(token))).toEqual([]);
+      expect(requests.map((request) => request.url()).filter((url) => url.includes(token))).toEqual([]);
+      // Asked for only here: an answer still awaited when the page closes fails the test.
+      const headers = await Promise.all(requests.map((request) => request.allHeaders()));
+      expect(headers.filter(({ referer }) => referer?.includes(token))).toEqual([]);
       expect(app.logs.combined.text).not.toContain(token);
       expect(inviteeMonitor.externalRequests).toEqual([]);
       expect(inviteeMonitor.consoleErrors).toEqual([]);
