@@ -1,0 +1,141 @@
+/** Slack import: kills the server while it imports and removes, and looks for what isn't published yet. */
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+
+import { expect, test } from "@playwright/test";
+
+import { completeFirstRunSetup, connectRealtime, startApp, type HttpClient, type RunningApp } from "../harness";
+import { withApp } from "../browser/support";
+import { workspaceSqlitePath } from "../integration/workspace-db";
+import { allMessages, buildWorld, checkDatabase, evidence, NO_RATE_LIMITS, ok } from "./lib";
+
+const BASE = "/api/admin/slack-imports";
+const COUNT = 3_000;
+const people = ["U1", "U2", "U3"].map((key) => ({ key, name: `Old ${key}`, email: null }));
+const ts = (n: number): string => `${1_600_000_000 + n}.000000`;
+const messages = Array.from({ length: COUNT }, (_, n) => ({
+  ts: ts(n),
+  threadTs: n % 4 === 0 ? null : ts(n - (n % 4)),
+  author: `U${(n % 3) + 1}`,
+  text: `mark ${n}`,
+  editedTs: null,
+  reactions: n % 5 === 0 ? [{ emoji: "👍", people: ["U1", "U2"] }] : [],
+}));
+const channel = (key: string, name: string) => ({ key, name, topic: "mark topic", created: 1_500_000_000, archived: false, members: [] });
+const begin = async (client: HttpClient, source: string): Promise<string> => {
+  const { import: started } = ok(await client.post(BASE, { json: { source } })).json<any>();
+  const at = `${BASE}/${started.id}`;
+  ok(await client.post(`${at}/people`, { json: { people } }));
+  ok(await client.post(`${at}/channels`, { json: { channels: [channel("C1", "mark-old")] } }));
+  return at;
+};
+
+test("a server that is killed again and again neither loses nor doubles anything", async () => {
+  test.setTimeout(120_000);
+  const dataDir = await mkdtemp(path.join(tmpdir(), "slack-"));
+  let jar: HttpClient["jar"] | undefined;
+  const open = async (): Promise<{ app: RunningApp; client: HttpClient }> => {
+    const app = await startApp({ dataDir, env: NO_RATE_LIMITS });
+    jar ??= (await completeFirstRunSetup(app)).client.jar;
+    return { app, client: app.client({ jar }) };
+  };
+  let kills = 0;
+  /** Asks until `step` returns true, in a server that is killed after some answers and before the next one. */
+  const untilDone = async (every: number, step: (client: HttpClient) => Promise<boolean>): Promise<void> => {
+    for (let done = false; !done; ) {
+      const { app, client } = await open();
+      for (let n = 0; n < every && !done; n += 1) done = await step(client);
+      if (!done) {
+        const cut = step(client).catch(() => false);
+        await new Promise((resolve) => setTimeout(resolve, kills % 12));
+        app.process.kill("SIGKILL");
+        await app.exited;
+        await cut;
+        kills += 1;
+      }
+      await app.stop();
+    }
+  };
+
+  await untilDone(4, async (client) => {
+    // From the start each time, as someone who picks the file again.
+    const at = await begin(client, "ab".repeat(32));
+    const { imports } = ok(await client.get(BASE)).json<any>();
+    const next = messages.filter((message) => message.ts > imports[0].channels[0].lastTs).slice(0, 200);
+    if (next.length > 0) ok(await client.post(`${at}/messages`, { json: { channel: "C1", messages: next } }));
+    return next.length === 0;
+  });
+  expect(kills, "the server was killed during the import").toBeGreaterThan(1);
+
+  const { app, client } = await open();
+  const at = await begin(client, "ab".repeat(32));
+  ok(await client.post(`${at}/publish`));
+  const { channels } = ok(await client.get("/api/channels")).json<any>();
+  const id = channels.find(({ slug }: { slug: string }) => slug === "mark-old").id;
+  ok(await client.post(`/api/channels/${id}/join`));
+  const roots = (await allMessages(client, id)).filter(({ rootMessageId }) => rootMessageId === null);
+  expect(roots.map(({ body }) => body)).toEqual(messages.filter(({ threadTs }) => threadTs === null).map(({ text }) => text));
+  expect(roots.map(({ thread }) => thread?.replyCount), "Replies").toEqual(roots.map(() => 3));
+  await app.stop();
+  expect((await checkDatabase(dataDir)).problems).toEqual([]);
+
+  const before = kills;
+  await untilDone(2, async (removing) => {
+    const response = await removing.delete(at);
+    return response.status === 404 || ok(response).json<any>().done;
+  });
+  expect(kills, "the server was killed during the removal").toBeGreaterThan(before);
+  expect((await checkDatabase(dataDir)).problems).toEqual([]);
+  // Every table, so that one which is added later can't keep something of it.
+  const db = new DatabaseSync(await workspaceSqlitePath(dataDir));
+  const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND sql NOT LIKE 'CREATE VIRTUAL%'").all() as Array<{ name: string }>;
+  const left = tables.filter(({ name }) => {
+    const rows = db.prepare(`SELECT * FROM "${name}"`);
+    rows.setReadBigInts(true);
+    return rows.all().some((row) => Object.values(row).some((value) => /mark-old|msg_imp|\bimp_|mark \d/.test(String(value)) || value === id));
+  });
+  db.close();
+  expect(left.map(({ name }) => name), "tables with something left").toEqual([]);
+  evidence("slack-import/summary.json", { messages: COUNT, kills });
+});
+
+test("nobody finds an import before it is published, or while it is removed", async () => {
+  await withApp(async (app) => {
+    const { admin, alice, mallory } = await buildWorld(app, "other");
+    const sockets = await Promise.all([admin, alice, mallory].map(({ client }) => connectRealtime(app, client)));
+    const at = await begin(admin.client, "cd".repeat(32));
+    ok(await admin.client.post(`${at}/messages`, { json: { channel: "C1", messages: messages.slice(0, 200) } }));
+    const read = new DatabaseSync(await workspaceSqlitePath(app.dataDir), { readOnly: true });
+    const { conversation_id: id } = read.prepare("SELECT conversation_id FROM slack_import_channels").get() as { conversation_id: string };
+    read.close();
+    const root = `msg_imp.${id.slice(4)}.${ts(0).replace(".", "")}`;
+
+    const look = async (): Promise<void> => {
+      for (const { client, handle } of [admin, alice, mallory]) {
+        for (const list of ["/api/channels", "/api/conversations", "/api/threads", "/api/mentions", "/api/later", "/api/members", "/api/search?q=mark"]) {
+          expect(ok(await client.get(list)).bodyText, `${list} as ${handle}`).not.toMatch(/mark-old|msg_imp|Old U/);
+        }
+        for (const [method, url, json] of [
+          ["GET", `/api/conversations/${id}/messages`],
+          ["GET", `/api/conversations/${id}/threads/${root}`],
+          ["POST", `/api/channels/${id}/join`],
+          ["POST", `/api/messages/${root}/reactions`, { emoji: "👍" }],
+          ["DELETE", `/api/messages/${root}`],
+          ["PUT", `/api/later/${root}`, {}],
+        ] as const) {
+          expect((await client.request(method, url, { json })).status, `${method} ${url} as ${handle}`).toBe(404);
+        }
+      }
+    };
+    await look();
+    expect(sockets.flatMap(({ messages: frames }) => frames.map(String)).join(), "live events").not.toContain(id);
+    ok(await admin.client.post(`${at}/publish`));
+    ok(await mallory.client.post(`/api/channels/${id}/join`));
+    expect(ok(await mallory.client.get("/api/search?q=mark")).bodyText).toContain("msg_imp");
+    ok(await admin.client.delete(at));
+    await look();
+    for (const socket of sockets) socket.close();
+  }, { env: NO_RATE_LIMITS });
+});

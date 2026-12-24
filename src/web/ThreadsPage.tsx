@@ -9,6 +9,7 @@ import type {
 } from "../shared/api";
 import { formatUnreadReplyCount } from "../shared/read-state";
 import { ApiRequestError, fetchThreadsPage } from "./api";
+import { hasProfile } from "./author-profile";
 import { AuthorBadge } from "./AuthorBadge";
 import { useAppMenuActions } from "./context-menu/app-actions";
 import { resolveMessageRegionMenu } from "./context-menu/message-region";
@@ -187,13 +188,15 @@ function ThreadList({
     const author = identity.resolveUser(message.author);
     return (
       <div className={`thread-message thread-message--${kind}`} data-message-id={message.id}>
-        <div className="mention-head" data-context-user-id={author.id}>
+        <div className="mention-head" data-context-user-id={hasProfile(author.id) ? author.id : undefined}>
           <UserAvatar avatar={author.avatar} className="mention-avatar" />
           <div className="mention-head-copy">
             <div className="mention-head-line">
               <span className="mention-author">{author.displayName}</span>
-              <span className="mention-handle">@{author.handle}</span>
-              <AuthorBadge authorId={author.id} />
+              {hasProfile(author.id) ? (
+                <span className="mention-handle">@{author.handle}</span>
+              ) : null}
+              <AuthorBadge authorId={author.id} messageId={message.id} />
               <time className="mention-time" dateTime={message.createdAt}>
                 {formatMessageTimestamp(message.createdAt)}
               </time>

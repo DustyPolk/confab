@@ -213,7 +213,7 @@ export function listJoinedChannels(sql: DomainSqlStorage, userId: string): Chann
  * `slug_taken` lets any Member confirm a guessed private slug. Creating and renaming
  * share one throttle to curb that.
  */
-function isSlugTaken(sql: DomainSqlStorage, slug: string): boolean {
+export function isSlugTaken(sql: DomainSqlStorage, slug: string): boolean {
   return (
     sql.exec("SELECT 1 AS present FROM channels WHERE slug = ?", slug).toArray().length > 0
   );
@@ -225,7 +225,7 @@ function isSlugTaken(sql: DomainSqlStorage, slug: string): boolean {
  * name would tell people outside it that it exists. Its own members' apps prefer the
  * Channel that has the name now, and the others go on to the earlier one.
  */
-function takeOverPreviousSlug(
+export function takeOverPreviousSlug(
   sql: DomainSqlStorage,
   { slug, visibility }: Pick<ChannelSummary, "slug" | "visibility">,
 ): string[] {

@@ -415,6 +415,7 @@ the logs name the setting, because sending nothing silently would be worse.
 | `PROJECT_WRITE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `120` / `60` | Project and Task create, change, and delete attempts per Member. |
 | `WHITEBOARD_WRITE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `300` / `60` | Whiteboard changes per Member. An open Whiteboard saves about twice a second while someone draws. |
 | `NOTE_WRITE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `300` / `60` | Note changes per Member. An open Note saves about twice a second while someone types. |
+| `SLACK_IMPORT_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `1200` / `60` | Requests of a Slack import, per Admin. Each brings up to 200 Messages. |
 | `WEBHOOK_WRITE_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `30` / `900` | Webhooks added, deleted, or given a new address, per Member. |
 | `WEBHOOK_POST_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `60` | Messages that one webhook posts. |
 | `WEBHOOK_UNKNOWN_RATE_LIMIT_MAX` / `*_WINDOW_SECONDS` | No | `60` / `60` | Posts to webhook addresses that lead nowhere, per client IP. |

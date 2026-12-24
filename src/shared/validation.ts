@@ -54,7 +54,7 @@ function invalid<T>(message: string): ValidationResult<T> {
 }
 
 /** Counts Unicode code points, matching SQLite's length() for TEXT. */
-function characterLength(value: string): number {
+export function characterLength(value: string): number {
   return Array.from(value).length;
 }
 

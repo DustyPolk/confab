@@ -12,8 +12,8 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 ### Upgrade notes
 
 - **Take and check a backup first. You can't go back by starting the older version.** The database
-  migrates from schema 46 to 51 (Migration 47: Link previews; Migration 48: Scheduled messages;
-  Migration 49: Favorites; Migration 50: Voice messages; Migration 51: Polls).
+  migrates from schema 46 to 52 (Migration 47: Link previews; Migration 48: Scheduled messages;
+  Migration 49: Favorites; Migration 50: Voice messages; Migration 51: Polls; Migration 52: Slack import).
 - **Check out the new release before you upgrade, as the upgrade steps say.** Older backup scripts don't know the
   pictures of Link previews. They refuse to back up the migrated database and say "Upgrade the backup scripts".
 - With a proxy of your own instead of the shipped Caddy, let its `Permissions-Policy` header allow `microphone=(self)`, or
@@ -39,6 +39,7 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 
 ### Changed
 
+- Lists such as Search, Pins, and Threads show the year of a Message that isn't from this year.
 - A Conversation that shows its newest Message keeps showing it when a Reaction or a Link preview makes a Message taller.
 
 ### Fixed

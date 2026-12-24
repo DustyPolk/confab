@@ -74,9 +74,10 @@ function logRefusal(error) {
 /** The Thread as Claude reads it, with who wrote what. */
 function transcript(messages) {
   return messages
-    .map(({ author, createdAt, text }) => {
+    .map(({ author, createdAt, text, fromSlack }) => {
       const bot = author.kind === "person" ? "" : ` (${author.kind})`;
-      return `${author.displayName} @${author.handle}${bot}, ${createdAt}:\n${text}`;
+      const source = fromSlack ? " (imported from Slack, author not verified)" : "";
+      return `${author.displayName} @${author.handle}${bot}${source}, ${createdAt}:\n${text}`;
     })
     .join("\n\n---\n\n");
 }

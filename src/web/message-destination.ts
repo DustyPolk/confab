@@ -1,6 +1,7 @@
 /** Where a Message in a list from many Conversations (Search, Later, Threads) leads, and what that is called. */
 import type { ChannelSummary, SearchResultItem } from "../shared/api";
 import { directMessageName, directMessagePeople } from "../shared/dm";
+import { isImportedMessage } from "../shared/slack-import";
 import {
   HOME_PATH,
   buildConversationMessagePath,
@@ -81,12 +82,19 @@ export function conversationPlace(
 
 type ThreadContext = NonNullable<ListedMessage["thread"]>;
 
+/** "From Slack" beside the name, as `AuthorBadge` has it: the quoted words are no more certain than the Message. */
+export const rootAuthorLabel = (
+  { rootAuthor, rootMessageId }: Pick<ThreadContext, "rootAuthor" | "rootMessageId">,
+  identity: UserIdentityProjection,
+): string =>
+  `${identity.resolveDisplayName(rootAuthor)}${isImportedMessage(rootMessageId) ? " (From Slack)" : ""}`;
+
 function threadLabel(thread: ThreadContext, identity: UserIdentityProjection): string {
   if (thread.rootDeleted) {
     return "Replying in Thread · root message deleted";
   }
   const excerpt = thread.rootExcerpt.length > 0 ? `: ${thread.rootExcerpt}` : "";
-  return `Replying in Thread · ${identity.resolveDisplayName(thread.rootAuthor)}${excerpt}`;
+  return `Replying in Thread · ${rootAuthorLabel(thread, identity)}${excerpt}`;
 }
 
 /** The Thread of a Reply that isn't sent yet. */

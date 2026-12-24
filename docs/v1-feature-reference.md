@@ -2486,6 +2486,30 @@ A Poll is a root Message whose text is the question. Migration 51 adds `polls` a
 - **Web app:** the chart button in the composer opens the dialog, which starts with the text of the message box. On a phone it is
   behind the formatting button. `@channel` in the question asks first, as for any Message. Voting needs a connection.
 
+## Slack import
+
+Migration 52 adds `slack_imports`, `slack_import_people`, and `slack_import_channels`. An Admin's browser reads the export and
+calls these routes one after another (ADR-0020). All are for Admins only and share a limit of 1200 requests per minute.
+
+| Method and path | Behavior |
+| --- | --- |
+| `GET /api/admin/slack-imports` | `{ imports }`, the newest first, each with its status, its Channels, and the newest Slack time that each has. |
+| `POST /api/admin/slack-imports` | `{ source }`, a SHA-256 hash that names the file. The same file finds its import again. `409 slack_import_unfinished` while another one isn't published. |
+| `POST …/:importId/people` | `{ people: [{ key, name, email }] }`, at most 200. |
+| `POST …/:importId/channels` | `{ channels: [{ key, name, topic, created, archived, members }] }`, at most 50. The people have to be there before. |
+| `POST …/:importId/messages` | `{ channel, messages: [{ ts, threadTs, author, text, editedTs, reactions }] }`, at most 200 of one Channel, the oldest first. Those up to the newest that is there are skipped. An unknown author is `422`. |
+| `POST …/:importId/publish` | Publishes up to 20 Channels. Ask again until the status is `published`. |
+| `DELETE …/:importId` | The first request hides all Channels, and each further one deletes a part. Ask again until `{ done: true }`. `409 slack_import_in_use` once somebody has written, edited, or made something in one. |
+
+- **Status:** `importing`, `publishing`, `published`, or `removing`. A request that doesn't fit it is `409 slack_import_wrong_step`.
+- **Before it is published** its Channels are private and have no members, so nobody can find or open them. Their names are taken.
+- **People** whose email address a Member has are that Member. The others have an ID that starts with `imp_`, and no Membership.
+- **Channels** are always new: `general` becomes `general-slack`. Members who were in one on Slack join it when it is published.
+  One that was archived is archived here.
+- **Messages** have an ID that starts with `msg_imp.` and show "From Slack". They keep their dates (none in the future), Threads, and
+  Reactions, except those with an emoji that Confab doesn't have. A Reply without its root becomes a Message of the Channel.
+- **Quiet:** nothing is unread, mentioned, or alerted. Everybody who has a Channel now gets `conversation.updated`.
+
 ## Link previews
 
 A card under a Message with the title, text, and picture of the first web page that it links to. Off unless

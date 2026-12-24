@@ -1,7 +1,6 @@
 import { useState } from "react";
 
 import type { ConversationPin } from "../shared/api";
-import { isWebhookAuthor } from "../shared/webhooks";
 import { ApiRequestError } from "./api";
 import { useIsArchived } from "./archived";
 import { CloseIcon, PaperclipIcon, PinIcon } from "./Icons";
@@ -15,6 +14,7 @@ import { messageJumpPath } from "./message-links";
 import { handleSpaLinkClick } from "./router";
 import { useUserIdentity } from "./user-identity";
 import { UserAvatar } from "./UserAvatar";
+import { hasProfile } from "./author-profile";
 import { AuthorBadge } from "./AuthorBadge";
 
 export interface ConversationPinsPanelProps {
@@ -177,12 +177,12 @@ export function ConversationPinsPanel({
                   >
                     <div
                       className="pin-card-head"
-                      data-context-user-id={isWebhookAuthor(author.id) ? undefined : author.id}
+                      data-context-user-id={hasProfile(author.id) ? author.id : undefined}
                     >
                       <UserAvatar avatar={author.avatar} size="sm" />
                       <div className="pin-card-author">
                         <span className="pin-card-author-name">{author.displayName}</span>
-                        <AuthorBadge authorId={author.id} />
+                        <AuthorBadge authorId={author.id} messageId={pin.message.id} />
                         <time className="pin-card-time" dateTime={pin.message.createdAt}>
                           {formatMessageTimestamp(pin.message.createdAt)}
                         </time>
