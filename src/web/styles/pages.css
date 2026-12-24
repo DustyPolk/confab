@@ -948,6 +948,31 @@
   color: var(--text-muted);
 }
 
+/* Scheduled messages */
+
+.scheduled-place,
+.scheduled-time {
+  margin: 0;
+}
+
+.scheduled-time {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
+.scheduled-time--failed {
+  color: var(--error);
+  font-weight: 600;
+}
+
+.mention-thread-context.scheduled-thread,
+.mention-actions.scheduled-actions {
+  margin-left: 0;
+}
+
 /* Threads view */
 
 .thread-filter {

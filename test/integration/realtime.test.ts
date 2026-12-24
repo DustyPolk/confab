@@ -1836,6 +1836,7 @@ describe("message.updated and message.deleted fanout", () => {
               event.type !== "presence.changed" &&
               event.type !== "admin-reset.updated" &&
               event.type !== "later.updated" &&
+              event.type !== "scheduled-messages.updated" &&
               event.type !== "alert-settings.updated" &&
               event.type !== "custom-emoji.added" &&
               event.type !== "custom-emoji.removed" &&
@@ -1934,6 +1935,7 @@ describe("message.updated and message.deleted fanout", () => {
               event.type !== "presence.changed" &&
               event.type !== "admin-reset.updated" &&
               event.type !== "later.updated" &&
+              event.type !== "scheduled-messages.updated" &&
               event.type !== "alert-settings.updated" &&
               event.type !== "custom-emoji.added" &&
               event.type !== "custom-emoji.removed" &&

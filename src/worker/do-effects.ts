@@ -27,6 +27,7 @@ import type {
   MemberDirectoryEntry,
   Message,
   NotificationPreferenceLevel,
+  ScheduledMessageCounts,
   ThreadReadState,
   ThreadSummary,
 } from "../shared/api";
@@ -136,6 +137,11 @@ export type RealtimePublishEffect =
       readonly kind: "later.updated";
       readonly userId: string;
       readonly change: LaterUpdatedPayload;
+    }
+  | {
+      readonly kind: "scheduled-messages.updated";
+      readonly userId: string;
+      readonly counts: ScheduledMessageCounts;
     }
   | {
       readonly kind: "alert-settings.updated";

@@ -926,6 +926,7 @@
   }
 
   .slack-composer-box:not(.slack-composer-box--formatting) .composer-toolbar,
+  .slack-composer-box:not(.slack-composer-box--formatting) .composer-schedule-btn,
   .composer-mention-btn {
     display: none;
   }

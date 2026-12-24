@@ -47,6 +47,9 @@ export const NewDirectMessagePage = laterScreen(() =>
 export const QuietHoursSetting = laterScreen(() =>
   import("./QuietHoursSetting").then((module) => module.QuietHoursSetting),
 );
+export const ScheduledMessagesPage = laterScreen(() =>
+  import("./ScheduledMessagesPage").then((module) => module.ScheduledMessagesPage),
+);
 export const SearchPage = laterScreen(() =>
   import("./SearchPage").then((module) => module.SearchPage),
 );
@@ -83,6 +86,7 @@ export async function loadLaterScreens(
     ThreadsPage,
     MentionsPage,
     LaterListPage,
+    ScheduledMessagesPage,
     NewDirectMessagePage,
     ChannelDirectoryPage,
     ChannelProjects,

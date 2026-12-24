@@ -78,7 +78,7 @@ are ever sent.
 
 | Method and path | Access | Behavior |
 | --- | --- | --- |
-| `GET /api/opening?at=<address>` | Public | Everything the web app needs to open, in one answer. Always `200` with `setupRequired`, `emailEnabled`, and `opened`. `opened` is `null` without an active session. Otherwise it holds `session` (as `GET /api/auth/me`), `conversations` (as `GET /api/conversations`), `laterIds` (as `GET /api/later/ids`), `customStatuses` (as `GET /api/custom-statuses`), `alertSettings` (as `GET /api/auth/me/alert-settings`), `customEmoji` (as `GET /api/custom-emoji`), `mark` for the first WebSocket, `keepsDeviceCopy` (whether this session may keep Messages on the device), and `twoFactor` (as `GET /api/auth/me/two-factor`). When `at` is the address of a Channel or DM (path and query string), `channels` holds `GET /api/channels` (only for a Channel the caller is not in), and `conversation` holds its `id`, newest or `?message=` page of `messages`, `members` (for a DM, `GET /api/members`), `pins`, and the `?thread=` Thread. Each part has the body and the access rules of the route it saves a request to, read in one transaction. `conversation` is `null` for one the caller is not in, exactly as for one that does not exist. Refreshes the rolling session cookie. |
+| `GET /api/opening?at=<address>` | Public | Everything the web app needs to open, in one answer. Always `200` with `setupRequired`, `emailEnabled`, and `opened`. `opened` is `null` without an active session. Otherwise it holds `session` (as `GET /api/auth/me`), `conversations` (as `GET /api/conversations`), `laterIds` (as `GET /api/later/ids`), `customStatuses` (as `GET /api/custom-statuses`), `alertSettings` (as `GET /api/auth/me/alert-settings`), `customEmoji` (as `GET /api/custom-emoji`), `scheduledMessageCounts` (as `GET /api/scheduled-messages/counts`), `mark` for the first WebSocket, `keepsDeviceCopy` (whether this session may keep Messages on the device), and `twoFactor` (as `GET /api/auth/me/two-factor`). When `at` is the address of a Channel or DM (path and query string), `channels` holds `GET /api/channels` (only for a Channel the caller is not in), and `conversation` holds its `id`, newest or `?message=` page of `messages`, `members` (for a DM, `GET /api/members`), `pins`, and the `?thread=` Thread. Each part has the body and the access rules of the route it saves a request to, read in one transaction. `conversation` is `null` for one the caller is not in, exactly as for one that does not exist. Refreshes the rolling session cookie. |
 | `GET /api/setup` | Public | Reports `{ "setupRequired": boolean, "emailEnabled": boolean }`; `emailEnabled` is the one fact the sign-in page needs to offer "Forgot password?". Reveals no token, mail setting, or Workspace/user data. |
 | `POST /api/setup` | Public while unconfigured | Requires a same-origin `Origin`; is throttled; accepts `setupToken`, `workspaceName`, `email`, `handle`, `displayName`, `password`; creates the Workspace, Admin, session, and `#general` atomically; returns `201` with the session state and `Set-Cookie`. |
 | `POST /api/auth/login` | Public | Requires a same-origin `Origin`; is throttled; accepts `email`, `password`, an optional `code` (from the authenticator app, or a recovery code), and an optional `keepsDeviceCopy` (`false` when the device must keep nothing; default `true`); verifies the password for an active Membership and starts a fresh session; returns the session state with `Set-Cookie`. Wrong password, unknown email, and deactivated Membership all return the same generic `401 invalid_credentials` with no cookie. With the right password, a Member who uses two-factor sign-in gets `401 two_factor_required` without a `code` and `401 two_factor_wrong_code` for a wrong or used one, also with no cookie. Wrong app codes are throttled per User (`TWO_FACTOR_CODE_RATE_LIMIT_*`, `10 / 3600s`). |
@@ -143,6 +143,7 @@ non-participants, with both fields always `false`/`0` on Replies). Tombstoned ro
 | `GET /api/later/ids` | Active session | `{ "messageIds": string[], "reminders": [{ "messageId", "at", "due" }] }`: the Messages on that list that the caller can open now, and their Reminders. |
 | `PUT /api/later/:messageId` | Active session | Saves a Message for later, and sets, changes, or removes its Reminder. |
 | `DELETE /api/later/:messageId` | Active session | Takes a Message off the list. |
+| `GET /api/scheduled-messages` | Active session | The acting Member's own Scheduled messages, those that could not be sent first, then the next one first. See [Scheduled messages](#scheduled-messages) for all six routes. |
 | `GET /api/mentions` | Active session | Returns the acting Member's direct Mentions newest-first: `{ "mentions": [{ "messageId", "mentionedAt", "unread", "conversation": { "id", "kind", "channel": ChannelSummary | null, "dm": DirectMessageSummary | null }, "thread": { "rootMessageId", "rootAuthor", "rootExcerpt", "rootDeleted" } | null, "message": Message }], "nextCursor": string | null }`. `?limit=` defaults to 50 and caps at 100; `?before=<nextCursor>` pages older Mentions with a stable `(mentionedAt, messageId)` cursor and no gaps or duplicates. Items are ordered by Mention creation time (Message send or the edit that added the Mention) descending; `mentionedAt` is that instant. Each `message` is the canonical viewer-specific Message DTO (Mentions, Attachments, Reactions with `reactedByMe`, Thread metadata, Tombstone state as applicable); `conversation` carries the joined Channel summary or email-free DM counterpart; `thread` is present only for Reply Mentions (root ID, email-free author, single-line body excerpt, Tombstone state) and `null` for root Mentions. `unread` is derived from read positions: root Mentions are unread while the Message is after the Conversation read position; Reply Mentions while the Message is after the Thread participant read position. Only live Mentions in Conversations the acting Member can currently access appear: left or removed Channels, inaccessible private Channels, DMs the Member does not participate in (Admins get no override), Tombstoned Messages, and deleted Mentions are filtered before paging and never leak existence, bodies, counts, or emails. Malformed cursors or limits return `422 validation_failed`; responses are `no-store`. |
 | `PATCH /api/messages/:messageId` | Message author with current Conversation access | Requires a same-origin `Origin`; accepts exactly `{ "body" }` (text of at most 10,000 Unicode code points; every other field, including `attachmentIds`, is rejected with per-field `422` errors). A body may be empty or whitespace-only (canonicalized to `""`) only when the Message already has at least one Attachment; text-only Messages reject it with `422 validation_failed` `fields.body` ("Enter a message."). Overwrites the body, sets `editedAt`, keeps no revision history, and preserves id, sequence, author, Conversation, Thread relation, Attachments, `createdAt`, and `clientMessageId`. Non-authors — including Admins — get `403 not_message_author`; Tombstones get `409 message_deleted`; an author who lost Conversation access gets `403 channel_member_required` (public Channel) or `404 channel_not_found` (private Channel/DM); an unknown Message is `404 message_not_found`; inaccessible private Channels/DMs are `404 channel_not_found` and Admins have no override. Returns `200 { "message": Message, "rootThread": ThreadSummary | null }`: `message` is the canonical edited Message and `rootThread` is the root's current Thread summary for an edited Reply (`null` for a root). Message bodies are never logged or echoed. |
 | `DELETE /api/messages/:messageId` | Message author with current Conversation access, or Admin for a public-Channel Message | Requires a same-origin `Origin`; creates a content-free Tombstone in place (`body: ""`, `attachments: []`, `deletedAt` set; id, sequence, author, Conversation, Thread relation, `createdAt`, Thread position, and existing Replies preserved). In the same transaction it removes the Message's Attachment metadata and queues the R2 object keys for deletion, so deleted Attachments can no longer be downloaded by anyone (`404`); the maintenance alarm deletes each object once it has waited out the R2 delete grace (6 hours by default) and retries a failed delete later. Until then the bytes stay on disk, count toward the Workspace storage quota, and are in any backup taken meanwhile. Authors may delete their own Messages where they still have Conversation access. An active Admin may delete any Message in a public Channel, whether or not they joined it; private Channels and DMs are author-only even for Admin members/participants, and non-member Admins get `404 channel_not_found` with no override. Deleting a Tombstone is rejected with `409 message_deleted` and changes nothing (no second event). Returns `200 { "message": Tombstone, "rootThread": ThreadSummary | null }`; deleting a Reply advances `rootThread` (reply count and last-reply metadata can decrease; `version` increases), while deleting a root keeps its Thread and carries the current summary on `message.thread`. Message bodies are never logged or echoed. |
@@ -1708,7 +1709,7 @@ replay log and mutations remain HTTP-only.
   `reaction.updated`, `link-preview.updated`, `conversation.updated`, `channel-members.updated`, `read-state.updated`,
   `user.updated`, `presence.snapshot`, `presence.updated`, `presence.changed`, `pin.updated`, `project.updated`,
   `task.updated`, `whiteboard.updated`, `note.updated`, `notification-preference.updated`,
-  `admin-reset.updated`, `two-factor.updated`, `later.updated`, `alert-settings.updated`, `custom-emoji.added`, `custom-emoji.removed`, `opening.outdated`, and `session.revoked`; ticket 17
+  `admin-reset.updated`, `two-factor.updated`, `later.updated`, `scheduled-messages.updated`, `alert-settings.updated`, `custom-emoji.added`, `custom-emoji.removed`, `opening.outdated`, and `session.revoked`; ticket 17
   fills the reserved Mention counts and adds targeted Mention/participation read-state updates
   (Mention data already rides the Message payloads below).
   Ticket 13 adds no new event type: every Message payload carries the canonical Message DTO
@@ -2313,6 +2314,7 @@ to 140 characters of the body, and the path to open. Edits, Reactions, and Tasks
 push is on in a browser, it replaces that browser's own desktop notifications.
 
 A due [Reminder](#later-list) goes to all devices of its Member at once, sent by the Durable Object's alarm.
+The alarm also sends the alerts of a [Scheduled message](#scheduled-messages), as for any other Message.
 
 ## Ephemeral online Presence (v0.2)
 
@@ -2661,6 +2663,38 @@ A Member's private list of Messages to come back to. The domain code is `src/wor
   the due Reminders. One that comes due shows a note with a link to the Message, and the device's desktop
   notification and sound if they are on. Without notifications on the device, the app says so when a Reminder is set.
   The IDs and Reminders come with `GET /api/opening`, so the marks and the count cost no extra request. The list is not part of the Device copy.
+
+## Scheduled messages
+
+A Message or Reply that Confab sends for its author at a time they chose
+([ADR-0019](adr/0019-scheduled-messages-sent-from-the-alarm.md)). Migration 48 adds `scheduled_messages`. The domain
+code is `src/worker/domain/scheduled-messages.ts`.
+
+| Route | Access | What it does |
+| --- | --- | --- |
+| `GET /api/scheduled-messages` | Active session | `{ "scheduledMessages": [{ "id", "conversation", "thread", "body", "sendAt", "createdAt", "failure" }] }`, all of the caller's own. |
+| `GET /api/scheduled-messages/counts` | Active session | `{ "waiting", "failed" }`. |
+| `POST /api/scheduled-messages` | Whoever may post there | `{ "conversationId", "rootMessageId"?, "body", "sendAt", "clientMessageId" }`. `201` with `{ "scheduledMessage" }`, or `200` for a repeat with the same `clientMessageId`, which takes over the new `sendAt`. Refused as sending now would be. |
+| `PATCH /api/scheduled-messages/:scheduledMessageId` | Its author | `{ "body"?, "sendAt"? }`. A new time makes one that could not be sent wait again. |
+| `DELETE /api/scheduled-messages/:scheduledMessageId` | Its author | Deletes it. |
+| `POST /api/scheduled-messages/:scheduledMessageId/send` | Its author | Sends it now, and answers as sending a Message or a Reply does. |
+
+- **Limits:** text only, in a Channel, DM, or Thread that exists, at most 366 days ahead, and at most 100 for each Member
+  (`422 too_many_scheduled_messages`), including those that could not be sent. Bots can't schedule.
+- **Somebody else's:** answers `404 scheduled_message_not_found`, as one that doesn't exist does, also to an Admin.
+- **When the time comes:** the Durable Object's alarm sends up to 20 in one go, each in a transaction that also deletes the
+  Scheduled message. It checks access again. Mentions, unread counts, push notifications, and Link previews follow as for any
+  Message. The Message has the time at which it was sent. An author who was not in the Thread yet starts there at what was
+  the newest Message when they scheduled the Reply, so later Replies stay unread for them. Those that came due while the server was off are sent when it starts.
+- **One that can't be sent** stays with a `failure`: `no_access`, `archived`, `no_recipient` (the other person of a DM is
+  deactivated), `thread_deleted`, or `failed`. It is not tried again until its author sends it or gives it a new time.
+  `conversation` is `null` while the author can't open the Conversation, so its name is not told.
+- **Rate limits:** scheduling and "Send now" count as sending a Message, changing as an edit, and deleting as a deletion.
+- **Private:** `scheduled-messages.updated` (the counts) goes only to the Member's own connections.
+- **Web UI:** the clock in the composer offers the times of a Reminder or a date and time. On a phone it is with the
+  formatting buttons. The Draft stays until the server has stored the Scheduled message. "Scheduled" is in the sidebar, at
+  `/scheduled`, only while the Member has any. It counts those that could not be sent, and a note says so when it happens.
+  The counts come with `GET /api/opening`. The list is not part of the Device copy.
 
 ## Channel Projects and Tasks
 

@@ -35,8 +35,13 @@ import type {
   LaterListResponse,
   MentionListResponse,
   RemoveCustomEmojiResponse,
+  CancelScheduledMessageResponse,
   RemoveFromLaterResponse,
   SaveForLaterResponse,
+  ScheduledMessageCounts,
+  ScheduledMessageListResponse,
+  ScheduledMessageResponse,
+  SendScheduledMessageResponse,
   MessageListResponse,
   MessageMutationResponse,
   NotificationPreferenceLevel,
@@ -75,6 +80,7 @@ import type {
   TurnOffTwoFactorResponse,
   TwoFactorState,
 } from "../shared/two-factor";
+import type { ScheduleMessageValues } from "../shared/scheduled-messages";
 import {
   ATTACHMENT_FILENAME_HEADER,
   ATTACHMENT_UPLOAD_PATH,
@@ -338,7 +344,7 @@ export const addCustomEmoji = (name: string, image: Blob): Promise<CustomEmojiRe
 /** Human-readable error for an action on a Message, without echoing Message bodies. */
 export function actionErrorMessage(error: unknown, fallback: string): string {
   if (error instanceof ApiRequestError) {
-    return error.fields?.body ?? error.message;
+    return error.fields?.body ?? error.fields?.sendAt ?? error.message;
   }
   return fallback;
 }
@@ -662,6 +668,61 @@ export function fetchLaterPage(
 /** GET /api/later/ids: the Messages on the acting Member's Later list. */
 export function fetchLaterIds(signal?: AbortSignal): Promise<LaterIdsResponse> {
   return requestJson<LaterIdsResponse>("/api/later/ids", { method: "GET", signal });
+}
+
+const SCHEDULED_MESSAGES_PATH = "/api/scheduled-messages";
+const scheduledMessagePath = (id: string): string =>
+  `${SCHEDULED_MESSAGES_PATH}/${encodeURIComponent(id)}`;
+
+/** GET /api/scheduled-messages: the acting Member's own. */
+export function fetchScheduledMessages(
+  signal?: AbortSignal,
+): Promise<ScheduledMessageListResponse> {
+  return requestJson<ScheduledMessageListResponse>(SCHEDULED_MESSAGES_PATH, {
+    method: "GET",
+    signal,
+  });
+}
+
+/** GET /api/scheduled-messages/counts */
+export function fetchScheduledMessageCounts(signal?: AbortSignal): Promise<ScheduledMessageCounts> {
+  return requestJson<ScheduledMessageCounts>(`${SCHEDULED_MESSAGES_PATH}/counts`, {
+    method: "GET",
+    signal,
+  });
+}
+
+/** POST /api/scheduled-messages. The same `clientMessageId` again schedules nothing new. */
+export function scheduleMessage(input: ScheduleMessageValues): Promise<ScheduledMessageResponse> {
+  return requestJson<ScheduledMessageResponse>(SCHEDULED_MESSAGES_PATH, {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+/** PATCH /api/scheduled-messages/:id */
+export function editScheduledMessage(
+  id: string,
+  change: { body?: string; sendAt?: string },
+): Promise<ScheduledMessageResponse> {
+  return requestJson<ScheduledMessageResponse>(scheduledMessagePath(id), {
+    method: "PATCH",
+    body: JSON.stringify(change),
+  });
+}
+
+/** DELETE /api/scheduled-messages/:id */
+export function cancelScheduledMessage(id: string): Promise<CancelScheduledMessageResponse> {
+  return requestJson<CancelScheduledMessageResponse>(scheduledMessagePath(id), {
+    method: "DELETE",
+  });
+}
+
+/** POST /api/scheduled-messages/:id/send */
+export function sendScheduledMessageNow(id: string): Promise<SendScheduledMessageResponse> {
+  return requestJson<SendScheduledMessageResponse>(`${scheduledMessagePath(id)}/send`, {
+    method: "POST",
+  });
 }
 
 /** GET /api/custom-statuses: everyone's in the Workspace. */

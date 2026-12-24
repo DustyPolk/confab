@@ -975,6 +975,8 @@ Presence, jump-to-message). Run them with `pnpm test` (Vitest) or `pnpm test:e2e
 | `notifications.spec.ts` | Channel and DM notification preferences, per-device ProfileDialog settings |
 | `jump-to-message.spec.ts` | `?message=` and Thread deep links anchor and highlight the target |
 | `custom-emoji.spec.ts` | Adding, finding, and removing Custom emoji, dropping and pasting, reacting with one, less motion, pictures that fail, only those in view loaded, on a computer and a phone |
+| `scheduled-messages.spec.ts` | Scheduling from the composer by mouse and keyboard, changing, sending early, deleting, one that comes due, one that can't be sent, what stays in the composer |
+| `scheduled-messages-phone.spec.ts` | Scheduling and the list on a phone, in WebKit |
 | `slack-ui.spec.ts` | Quick Switcher, theme switcher, formatting toolbar, grouping, quick-reacts |
 | `context-menus.spec.ts` | Right-click menus: Message actions, sidebar menus, link, Attachment, and Member menus, Pins and Search rows, Admin member actions, keyboard flow, native menu kept, 390 px viewport, long press |
 

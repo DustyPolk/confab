@@ -10,6 +10,7 @@ import { formatUnreadBadgeCount } from "../shared/read-state";
 import {
   AtSignIcon,
   BookmarkIcon,
+  ClockIcon,
   CompassIcon,
   ComposeIcon,
   HashIcon,
@@ -33,6 +34,7 @@ import {
   HOME_PATH,
   CUSTOM_EMOJI_PATH,
   LATER_PATH,
+  SCHEDULED_PATH,
   THREADS_PATH,
   MENTIONS_PATH,
   SEARCH_PATH,
@@ -86,7 +88,7 @@ type QuickSwitcherItem =
       title: string;
       searchText: string;
       meta: string;
-      icon: "threads" | "mentions" | "later" | "search" | "directory" | "new_dm" | "custom_emoji" | "members" | "invites" | "workspace";
+      icon: "threads" | "mentions" | "later" | "scheduled" | "search" | "directory" | "new_dm" | "custom_emoji" | "members" | "invites" | "workspace";
     };
 
 /**
@@ -191,6 +193,15 @@ export function QuickSwitcher({
         searchText: "later saved messages list",
         meta: "Messages you saved",
         icon: "later",
+      },
+      {
+        kind: "action",
+        id: "action:scheduled",
+        path: SCHEDULED_PATH,
+        title: "Scheduled",
+        searchText: "scheduled messages send later",
+        meta: "Messages that wait for their time",
+        icon: "scheduled",
       },
       {
         kind: "action",
@@ -334,6 +345,8 @@ export function QuickSwitcher({
             return <AtSignIcon size={15} />;
           case "later":
             return <BookmarkIcon size={15} />;
+          case "scheduled":
+            return <ClockIcon size={15} />;
           case "search":
             return <SearchIcon size={15} />;
           case "directory":

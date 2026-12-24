@@ -548,6 +548,61 @@ export interface RemoveFromLaterResponse {
   messageId: string;
 }
 
+/** The most Messages that one Member can have scheduled, counting the ones that could not be sent. */
+export const MAX_SCHEDULED_MESSAGES = 100;
+
+/**
+ * Why a Scheduled message was not sent at its time: its author can't open the
+ * Conversation any more, the Channel is archived, nobody else is left in the DM,
+ * the Thread's first Message was deleted, or something went wrong.
+ */
+export type ScheduledMessageFailure =
+  | "no_access"
+  | "archived"
+  | "no_recipient"
+  | "thread_deleted"
+  | "failed";
+
+/** A Message that its author wrote to be sent at a set time. Only they can see it. */
+export interface ScheduledMessage {
+  id: string;
+  /** Null while the author can't open it. Nothing else is said about it then. */
+  conversation: MentionConversationContext | null;
+  /** For a Reply, the Thread it goes to. */
+  thread: SearchThreadContext | null;
+  body: string;
+  sendAt: string;
+  createdAt: string;
+  /** Null while it waits for its time. */
+  failure: ScheduledMessageFailure | null;
+}
+
+/** Response of GET /api/scheduled-messages: the failed ones first, then the next to be sent. */
+export interface ScheduledMessageListResponse {
+  scheduledMessages: ScheduledMessage[];
+}
+
+/** Response of GET /api/scheduled-messages/counts. */
+export interface ScheduledMessageCounts {
+  waiting: number;
+  failed: number;
+}
+
+/** Response of POST /api/scheduled-messages and PATCH /api/scheduled-messages/:scheduledMessageId. */
+export interface ScheduledMessageResponse {
+  scheduledMessage: ScheduledMessage;
+}
+
+/** Response of DELETE /api/scheduled-messages/:scheduledMessageId. */
+export interface CancelScheduledMessageResponse {
+  id: string;
+}
+
+/** Response of POST /api/scheduled-messages/:scheduledMessageId/send. */
+export interface SendScheduledMessageResponse {
+  message: Message;
+}
+
 /** Maximum number of pinned Messages allowed in a single Conversation. */
 export const MAX_PINS_PER_CONVERSATION = 25;
 
@@ -834,6 +889,8 @@ export interface OpenedConfab {
   conversations: ConversationListResponse;
   /** For the marks on Messages and the Message menu. */
   laterIds: LaterIdsResponse;
+  /** For the count in the sidebar. */
+  scheduledMessageCounts: ScheduledMessageCounts;
   /** For the emoji beside names. */
   customStatuses: CustomStatusListResponse;
   /** The signed-in Member's own Quiet hours and Pause. */

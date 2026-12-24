@@ -21,6 +21,7 @@ import {
   type MessageMention,
   type NotificationPreferenceLevel,
   type Reminder,
+  type ScheduledMessageCounts,
   type ThreadReadState,
   type ThreadSummary,
 } from "./api";
@@ -354,6 +355,14 @@ export interface LaterUpdatedPayload {
   /** What to tell the Member, only at the moment the Reminder comes due. */
   alert: PushPayload | null;
 }
+/**
+ * Tells one Member's own open tabs that their Scheduled messages changed, with
+ * how many there are now. Nobody else gets it.
+ */
+export type ScheduledMessagesUpdatedEvent = RealtimeEventEnvelope<
+  "scheduled-messages.updated",
+  ScheduledMessageCounts
+>;
 /** Tells one Member's own open tabs that their Quiet hours or Pause changed. Nobody else gets it. */
 export type AlertSettingsUpdatedEvent = RealtimeEventEnvelope<
   "alert-settings.updated",
@@ -409,6 +418,7 @@ export type RealtimeEvent =
   | ChannelContentEvent
   | NotificationPreferenceUpdatedEvent
   | LaterUpdatedEvent
+  | ScheduledMessagesUpdatedEvent
   | AlertSettingsUpdatedEvent
   | CustomEmojiEvent
   | AdminResetUpdatedEvent
@@ -1387,6 +1397,15 @@ export function parseRealtimeEvent(raw: unknown): RealtimeEvent | null {
       (reminder === null || isReminder(reminder)) &&
       (alert === null || isAlert(alert))
       ? buildLaterUpdatedEvent({ messageId, saved, reminder, alert })
+      : null;
+  }
+
+  if (raw.type === "scheduled-messages.updated") {
+    const { waiting, failed } = payload;
+    return hasExactKeys(payload, ["waiting", "failed"]) &&
+      isNonNegativeInteger(waiting) &&
+      isNonNegativeInteger(failed)
+      ? { type: "scheduled-messages.updated", payload: { waiting, failed } }
       : null;
   }
 

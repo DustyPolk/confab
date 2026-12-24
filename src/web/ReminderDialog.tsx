@@ -3,14 +3,18 @@ import { useEffect, useId, useRef, useState } from "react";
 import { Dialog } from "./ChannelSettingsDialogs";
 import { readLocalInput, reminderChoices, toLocalInput } from "./reminder-times";
 
-/** Asks for the date and time of a Reminder. */
+/** Asks for a date and time, of a Reminder unless `title` says otherwise. */
 export function ReminderDialog({
   current,
+  title = "Remind me",
+  submitLabel = "Set reminder",
   onChoose,
   onClose,
 }: {
   /** The time it has now, or null. */
   current: string | null;
+  title?: string;
+  submitLabel?: string;
   onChoose: (at: Date) => void;
   onClose: () => void;
 }): React.JSX.Element {
@@ -36,7 +40,7 @@ export function ReminderDialog({
   }
 
   return (
-    <Dialog title="Remind me" testId="reminder-dialog" busy={false} onClose={onClose}>
+    <Dialog title={title} testId="reminder-dialog" busy={false} onClose={onClose}>
       <form
         className="channel-topic-form"
         noValidate
@@ -72,7 +76,7 @@ export function ReminderDialog({
               Cancel
             </button>
             <button className="button button--primary" type="submit">
-              Set reminder
+              {submitLabel}
             </button>
           </div>
         </div>

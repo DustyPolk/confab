@@ -393,6 +393,15 @@ export function BellIcon({ size = 15, ...props }: IconProps): React.JSX.Element 
   );
 }
 
+export function ClockIcon({ size = 15, ...props }: IconProps): React.JSX.Element {
+  return (
+    <svg {...iconAttrs(size, props)}>
+      <circle cx="10" cy="10" r="6.5" />
+      <path d="M10 6.3V10l2.5 1.6" />
+    </svg>
+  );
+}
+
 export function BellOffIcon({ size = 15, ...props }: IconProps): React.JSX.Element {
   return (
     <svg {...iconAttrs(size, props)}>

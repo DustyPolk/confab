@@ -117,7 +117,7 @@ export function reactionFailureResponse(
   }
 }
 
-function dmParticipantNotActiveResponse(): Response {
+export function dmParticipantNotActiveResponse(): Response {
   return errorResponse(409, "member_not_active", "Deactivated Members cannot be messaged.");
 }
 

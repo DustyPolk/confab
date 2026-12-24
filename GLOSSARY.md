@@ -194,6 +194,10 @@ _Avoid_: Bookmarks, saved items, favorites
 A time at which Confab alerts a **Member** about one Message on their **Later list**. It is due from that time until the Member finishes the entry, sets a new time, or removes the Reminder.
 _Avoid_: Alarm, snooze, scheduled message
 
+**Scheduled message**:
+A Message or Reply that waits until the time its author chose, when Confab sends it for them. Until then only the author can see it. If it can't be sent, it stays on their list with the reason.
+_Avoid_: Delayed message, send later, queued message
+
 **Tombstone**:
 The placeholder left in a Conversation when a Message is deleted, preserving ordering and any Thread.
 _Avoid_: Deleted message

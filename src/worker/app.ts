@@ -74,6 +74,14 @@ import {
   handleLaterRemove,
   handleLaterSave,
 } from "./routes/later-list";
+import {
+  handleMessageSchedule,
+  handleScheduledMessageCancel,
+  handleScheduledMessageCounts,
+  handleScheduledMessageEdit,
+  handleScheduledMessageList,
+  handleScheduledMessageSend,
+} from "./routes/scheduled-messages";
 import { handleLinkPreviewPicture, handleLinkPreviewRemove } from "./routes/link-previews";
 import {
   handleCustomEmojiAdd,
@@ -288,6 +296,12 @@ export const API_ROUTES = defineRoutes<Env, ExecutionContext, AuthContext>((r) =
   r.member("GET", "/api/later/ids", handleLaterIds),
   r.member("PUT", "/api/later/:messageId", handleLaterSave),
   r.member("DELETE", "/api/later/:messageId", handleLaterRemove),
+  r.member("GET", "/api/scheduled-messages", handleScheduledMessageList),
+  r.member("GET", "/api/scheduled-messages/counts", handleScheduledMessageCounts),
+  r.member("POST", "/api/scheduled-messages", handleMessageSchedule),
+  r.member("PATCH", "/api/scheduled-messages/:scheduledMessageId", handleScheduledMessageEdit),
+  r.member("DELETE", "/api/scheduled-messages/:scheduledMessageId", handleScheduledMessageCancel),
+  r.member("POST", "/api/scheduled-messages/:scheduledMessageId/send", handleScheduledMessageSend),
 
   // Messages, DMs, Threads & Reactions
   r.member("GET", "/api/conversations/:conversationId/messages", handleConversationMessagesList),

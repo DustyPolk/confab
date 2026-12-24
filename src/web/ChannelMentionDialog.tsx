@@ -9,6 +9,8 @@ import { usePresence } from "./presence";
 export interface ChannelMentionDialogProps {
   mention: ChannelMention;
   audience: ChannelAudience;
+  /** Whether it is sent later, and not now. */
+  scheduled: boolean;
   onConfirm: () => void;
   onCancel: () => void;
 }
@@ -21,6 +23,7 @@ export interface ChannelMentionDialogProps {
 export function ChannelMentionDialog({
   mention,
   audience,
+  scheduled,
   onConfirm,
   onCancel,
 }: ChannelMentionDialogProps): React.JSX.Element {
@@ -68,7 +71,7 @@ export function ChannelMentionDialog({
         data-testid="channel-mention-dialog"
       >
         <header className="profile-dialog-header">
-          <h2 id="channel-mention-title">Send with @{mention}?</h2>
+          <h2 id="channel-mention-title">{scheduled ? "Schedule" : "Send"} with @{mention}?</h2>
           <button
             className="icon-button profile-close-btn"
             type="button"
@@ -94,7 +97,7 @@ export function ChannelMentionDialog({
                 Cancel
               </button>
               <button type="button" className="button button--primary" onClick={onConfirm}>
-                Send
+                {scheduled ? "Schedule" : "Send"}
               </button>
             </div>
           </div>
