@@ -562,6 +562,10 @@ describe("linear-time worst-case inline parsing on 10,000-code-point adversarial
         input: Array.from({ length: 130 }, (_, index) => "`".repeat(index + 1) + " ").join(""),
       },
       { name: "unclosed single backtick before doubles", input: "` " + "``".repeat(4_999) },
+      { name: "broken addresses in each other", input: "-http://[".repeat(1_111) },
+      { name: "broken addresses in each other, then brackets", input: "-http://[".repeat(555) + ")".repeat(5_000) },
+      { name: "broken addresses with spaces", input: "http://[)))) ".repeat(769) },
+      { name: "an address, then brackets", input: `https://x.test/${")".repeat(9_900)}` },
     ];
 
     for (const { name, input } of cases) {
@@ -719,10 +723,9 @@ describe("a web address typed as it is", () => {
     expect(links("[https://example.com/](https://evil.example/)")).toEqual([["https://example.com/", "https://evil.example/"]]);
   });
 
-  it("stays quick to find in a long Message", () => {
-    const started = performance.now();
-    parseMarkdown("http://[".repeat(1_500));
-    parseMarkdown(`https://x.test/${")".repeat(12_000)}`);
-    expect(performance.now() - started).toBeLessThan(500);
+  it("is found after one that isn't valid, but not inside it", () => {
+    expect(links("http://[ https://example.com/")).toEqual([["https://example.com/", "https://example.com/"]]);
+    expect(links("http://[。https://example.com/")).toEqual([["https://example.com/", "https://example.com/"]]);
+    expect(links("http://[https://example.com/")).toEqual([]);
   });
 });

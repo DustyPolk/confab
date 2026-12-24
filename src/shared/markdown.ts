@@ -434,6 +434,8 @@ interface InlineScanState {
   failedEmphasisCloseFrom: Map<string, number>;
   backtickRuns: Map<number, number[]> | null;
   linkIndex: LinkScanIndex | null;
+  /** Up to here is text that was read as a web address and wasn't a valid one. */
+  noAddressBefore: number;
 }
 
 function createInlineScanState(): InlineScanState {
@@ -443,6 +445,7 @@ function createInlineScanState(): InlineScanState {
     failedEmphasisCloseFrom: new Map(),
     backtickRuns: null,
     linkIndex: null,
+    noAddressBefore: 0,
   };
 }
 
@@ -898,30 +901,47 @@ function parseStrike(
 /** Ends at Chinese and Japanese punctuation too, which no space follows. Webhooks escape `_` and the like. */
 const TYPED_ADDRESS =
   /https?:\/\/(?:[^\s<>"`\\\u3000-\u303f\uff00-\uffef]|\\[!#$%&'()*+,\-./:;=?@[\]^_{|}~])+/iy;
-const TRAILING_PUNCTUATION = /\\?[?!.,:;*_~'\])]$/;
+const TRAILING_PUNCTUATION = "?!.,:;*_~'])";
 
 /**
  * Parses a web address typed as it is, starting at `start`. Punctuation at its
  * end belongs to the sentence, and so does a `)` that the address doesn't open.
  * After `](` it is part of a link or image that wasn't one, and stays text.
+ * One that isn't valid is read only once, so an `http://` inside it isn't tried
+ * again: a long Message full of them would take quadratic time.
  */
 function tryParseTypedAddress(
   source: string,
   start: number,
+  state: InlineScanState,
 ): { text: string; url: string; end: number } | null {
-  if (WORD_CHAR.test(source[start - 1] ?? "") || source.startsWith("](", start - 2)) {
+  if (
+    start < state.noAddressBefore ||
+    WORD_CHAR.test(source[start - 1] ?? "") ||
+    source.startsWith("](", start - 2)
+  ) {
     return null;
   }
   TYPED_ADDRESS.lastIndex = start;
-  let typed = TYPED_ADDRESS.exec(source)?.[0] ?? "";
+  const typed = TYPED_ADDRESS.exec(source)?.[0] ?? "";
   let unopened = typed.split(")").length - typed.split("(").length;
-  while (TRAILING_PUNCTUATION.test(typed) && !(typed.endsWith(")") && unopened <= 0)) {
-    unopened -= typed.endsWith(")") ? 1 : 0;
-    typed = typed.replace(TRAILING_PUNCTUATION, "");
+  let length = typed.length;
+  while (length > 0 && TRAILING_PUNCTUATION.includes(typed.charAt(length - 1))) {
+    if (typed[length - 1] === ")") {
+      if (unopened <= 0) {
+        break;
+      }
+      unopened -= 1;
+    }
+    length -= typed[length - 2] === "\\" ? 2 : 1;
   }
-  const text = typed.replaceAll("\\", "");
+  const text = typed.slice(0, length).replaceAll("\\", "");
   const url = sanitizeLinkUrl(text);
-  return url === null ? null : { text, url, end: start + typed.length };
+  if (url === null) {
+    state.noAddressBefore = start + typed.length;
+    return null;
+  }
+  return { text, url, end: start + length };
 }
 
 function parseInline(source: string, options: InlineOptions): InlineNode[] {
@@ -987,7 +1007,7 @@ function parseInline(source: string, options: InlineOptions): InlineNode[] {
     }
 
     if ((char === "h" || char === "H") && options.allowLinks) {
-      const address = tryParseTypedAddress(source, index);
+      const address = tryParseTypedAddress(source, index, state);
       if (address !== null) {
         flushText();
         nodes.push({
