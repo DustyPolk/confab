@@ -13,7 +13,9 @@ const changelog = (unreleased: string, released = ""): string =>
   `# Changelog\n\n## [Unreleased]\n\n${unreleased}\n\n## [0.1.0] - 2026-01-01\n\n${released}\n`;
 const app = 'r.member("GET", "/api/polls", handlePolls),';
 const before = { changelog: changelog("### Added\n\n- Polls."), app };
-const probe = ".claude/skills/verify/probes/polls.spec.ts";
+const diff = (file: string, ...lines: string[]): string =>
+  [`--- a/.claude/skills/verify/probes/${file}`, `+++ b/.claude/skills/verify/probes/${file}`, "@@ -1 +1 @@", ...lines].join("\n");
+const assertion = "+    expect(votes).toHaveLength(1);";
 
 describe("what counts as a new or changed feature", () => {
   it("is a new entry under Added or Changed", () => {
@@ -42,7 +44,7 @@ describe("what counts as a new or changed feature", () => {
 });
 
 describe("the verdict", () => {
-  const change = { before, after: { app, changelog: changelog("### Added\n\n- Polls.\n- Votes.") }, files: ["src/web/App.tsx"], description: "" };
+  const change = { before, after: { app, changelog: changelog("### Added\n\n- Polls.\n- Votes.") }, probeDiff: "", description: "" };
 
   it("refuses a feature without a test, and names it", () => {
     const { ok, message } = verdict(change);
@@ -50,9 +52,20 @@ describe("the verdict", () => {
     expect(message).toContain("CHANGELOG: Votes.");
   });
 
-  it("accepts a changed probe, but no other file of the skill", () => {
-    expect(verdict({ ...change, files: [probe] }).ok).toBe(true);
-    expect(verdict({ ...change, files: [".claude/skills/verify/SKILL.md", ".claude/skills/verify/probes/lib.ts"] }).ok).toBe(false);
+  it("accepts a probe that checks more", () => {
+    expect(verdict({ ...change, probeDiff: diff("polls.spec.ts", assertion) }).ok).toBe(true);
+  });
+
+  it.each([
+    ["the probes' helpers", diff("lib.ts", assertion)],
+    ["a deleted assertion", diff("polls.spec.ts", assertion.replace("+", "-"))],
+    ["a new comment", diff("polls.spec.ts", "+// Votes are counted once.")],
+  ])("is not content with %s", (_, probeDiff) => {
+    expect(verdict({ ...change, probeDiff }).ok).toBe(false);
+  });
+
+  it("does not take its own message for a reason", () => {
+    expect(verdict({ ...change, description: verdict(change).message }).ok).toBe(false);
   });
 
   it("accepts a reason", () => {

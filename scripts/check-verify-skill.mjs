@@ -11,7 +11,7 @@ import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const PROBE = /^\.claude\/skills\/verify\/probes\/[^/]+\.spec\.ts$/;
+const PROBES = ".claude/skills/verify/probes";
 
 /** The entries under "Added" and "Changed" that are not released yet, each on one line. */
 function unreleasedFeatures(changelog) {
@@ -42,19 +42,30 @@ export function newFeatures(before, after) {
   ];
 }
 
-/** The reason on a "Verify skill:" line of a pull request's description, or null. Fewer than three words are no reason. */
+/** The probes in which `diff` adds an assertion. A test that is only renamed, moved, or deleted adds none. */
+function probesWithNewAssertions(diff) {
+  const found = new Set();
+  let file = "";
+  for (const line of diff.split("\n")) {
+    if (line.startsWith("+++ ")) file = line.slice("+++ b/".length);
+    else if (file.endsWith(".spec.ts") && /^\+.*\bexpect\b/.test(line)) found.add(file);
+  }
+  return [...found];
+}
+
+/** The reason on a "Verify skill:" line of a pull request's description, or null. Fewer than three words, or a `<placeholder>`, are no reason. */
 export function statedReason(description) {
   const visible = description.replace(/<!--[\s\S]*?(-->|$)/g, "");
   const reason = /^[ \t]*Verify skill:[ \t]*(.+)$/im.exec(visible)?.[1]?.trim() ?? "";
-  return reason.split(/\s+/).length >= 3 ? reason : null;
+  return reason.split(/\s+/).length >= 3 && !reason.startsWith("<") ? reason : null;
 }
 
-/** Whether the change may be merged, and what to print. `files` are the paths that it adds or modifies. */
-export function verdict({ before, after, files, description }) {
+/** Whether the change may be merged, and what to print. `probeDiff` is its git diff of the probes. */
+export function verdict({ before, after, probeDiff, description }) {
   const features = newFeatures(before, after);
   if (features.length === 0) return { ok: true, message: "No new or changed feature." };
-  const probes = files.filter((file) => PROBE.test(file));
-  if (probes.length > 0) return { ok: true, message: `The verify skill's tests changed too: ${probes.join(", ")}` };
+  const probes = probesWithNewAssertions(probeDiff);
+  if (probes.length > 0) return { ok: true, message: `The verify skill checks more now: ${probes.join(", ")}` };
   const reason = statedReason(description);
   if (reason !== null) return { ok: true, message: `No test in the verify skill, because: ${reason}` };
   return {
@@ -64,7 +75,7 @@ export function verdict({ before, after, files, description }) {
 ${features.map((feature) => `  - ${feature.length > 160 ? `${feature.slice(0, 160)}...` : feature}`).join("\n")}
 
 Do one of these:
-  - Keep the best tests that /verify wrote for it in .claude/skills/verify/probes/. See "Keep what you learned" in
+  - Keep the best tests that /verify wrote for it in ${PROBES}/. See "Keep what you learned" in
     .claude/skills/verify/SKILL.md.
   - If none makes sense, say why on a line of the pull request's description:
       Verify skill: <the reason, at least three words>`,
@@ -83,7 +94,7 @@ if (process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLTo
   const { ok, message } = verdict({
     before: at(base),
     after: at("HEAD"),
-    files: git("diff", "--name-only", "--diff-filter=d", base, "HEAD").split("\n"),
+    probeDiff: git("diff", "--unified=0", "--find-renames", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", base, "HEAD", "--", PROBES),
     description: process.env.PR_DESCRIPTION ?? "",
   });
   console.log(message);
