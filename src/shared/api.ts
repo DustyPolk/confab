@@ -334,6 +334,8 @@ export interface Attachment {
   contentType: string;
   /** Exact byte size of the stored file. */
   byteSize: number;
+  /** The length of a Voice message that was recorded in the app. Other files don't have it. */
+  voiceDurationMs?: number;
 }
 
 /**

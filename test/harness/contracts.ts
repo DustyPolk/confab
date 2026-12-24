@@ -368,7 +368,13 @@ export function assertNotificationPreferenceResponse(
 }
 
 export function assertAttachmentSummary(response: ContractResponse, value: unknown): Attachment {
-  const record = assertRecordWithExactKeys(response, value, ATTACHMENT_KEYS, "Attachment");
+  const record = assertRecordWithExactKeys(
+    response,
+    value,
+    typeof value === "object" && value !== null && "voiceDurationMs" in value
+      ? [...ATTACHMENT_KEYS, "voiceDurationMs"] : ATTACHMENT_KEYS,
+    "Attachment",
+  );
   if (
     !isNonEmptyString(record.id) ||
     !isNonEmptyString(record.filename) ||

@@ -54,6 +54,7 @@ export type AttachmentRow = {
   filename: string;
   content_type: string;
   byte_size: number;
+  voice_duration_ms: number | null;
   status: "pending" | "attached";
   /** 1 once the upload's bytes are in R2 (`markAttachmentStored`); always 1 on an attached row. */
   stored: number;
@@ -67,7 +68,7 @@ export type AttachmentRow = {
 
 type AttachmentMetadataRow = Pick<
   AttachmentRow,
-  "id" | "filename" | "content_type" | "byte_size"
+  "id" | "filename" | "content_type" | "byte_size" | "voice_duration_ms"
 >;
 
 export const ATTACHMENT_SELECT = `SELECT
@@ -77,6 +78,7 @@ export const ATTACHMENT_SELECT = `SELECT
     filename,
     content_type,
     byte_size,
+    voice_duration_ms,
     status,
     stored,
     conversation_id,
@@ -94,6 +96,7 @@ export function toAttachment(row: AttachmentMetadataRow): Attachment {
     filename: row.filename,
     contentType: row.content_type,
     byteSize: Number(row.byte_size),
+    ...(row.voice_duration_ms === null ? {} : { voiceDurationMs: Number(row.voice_duration_ms) }),
   };
 }
 
@@ -111,7 +114,7 @@ export function listAttachmentsByMessage(
     sql,
     messageIds,
     (placeholders, batch) => ({
-      query: `SELECT id, message_id, filename, content_type, byte_size
+      query: `SELECT id, message_id, filename, content_type, byte_size, voice_duration_ms
                 FROM attachments
                WHERE message_id IN (${placeholders})
                ORDER BY position ASC`,
@@ -152,6 +155,8 @@ export interface CreatePendingAttachmentInput {
   filename: string;
   contentType: string;
   byteSize: number;
+  /** Set for a Voice message. */
+  voiceDurationMs: number | null;
 }
 
 export interface CreatePendingAttachmentLimits {
@@ -227,15 +232,16 @@ export function createPendingAttachment(
   const expiresAt = attachmentExpiresAt(nowMs, limits.pendingTtlSeconds);
   sql.exec(
     `INSERT INTO attachments (
-       id, uploader_id, object_key, filename, content_type, byte_size, status, stored,
+       id, uploader_id, object_key, filename, content_type, byte_size, voice_duration_ms, status, stored,
        conversation_id, message_id, position, created_at, expires_at, attached_at
-     ) VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, NULL, NULL, NULL, ?, ?, NULL)`,
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', 0, NULL, NULL, NULL, ?, ?, NULL)`,
     input.id,
     input.uploaderId,
     input.objectKey,
     input.filename,
     input.contentType,
     input.byteSize,
+    input.voiceDurationMs,
     createdAt,
     expiresAt,
   );
@@ -246,6 +252,7 @@ export function createPendingAttachment(
       filename: input.filename,
       contentType: input.contentType,
       byteSize: input.byteSize,
+      ...(input.voiceDurationMs === null ? {} : { voiceDurationMs: input.voiceDurationMs }),
     },
     expiresAt,
   };

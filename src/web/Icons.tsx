@@ -393,6 +393,31 @@ export function BellIcon({ size = 15, ...props }: IconProps): React.JSX.Element 
   );
 }
 
+export function MicrophoneIcon({ size = 15, ...props }: IconProps): React.JSX.Element {
+  return (
+    <svg {...iconAttrs(size, props)}>
+      <rect x="7.5" y="3" width="5" height="8.5" rx="2.5" />
+      <path d="M4.8 9.8a5.2 5.2 0 0 0 10.4 0M10 15v2.2" />
+    </svg>
+  );
+}
+
+export function PlayIcon({ size = 15, ...props }: IconProps): React.JSX.Element {
+  return (
+    <svg {...iconAttrs(size, props)}>
+      <path d="M7 4.5l8.5 5.5L7 15.5Z" fill="currentColor" />
+    </svg>
+  );
+}
+
+export function PauseIcon({ size = 15, ...props }: IconProps): React.JSX.Element {
+  return (
+    <svg {...iconAttrs(size, props)}>
+      <path d="M7 5v10M13 5v10" strokeWidth={2.75} />
+    </svg>
+  );
+}
+
 export function ClockIcon({ size = 15, ...props }: IconProps): React.JSX.Element {
   return (
     <svg {...iconAttrs(size, props)}>

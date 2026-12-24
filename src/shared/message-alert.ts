@@ -67,7 +67,9 @@ export function formatMessageAlert(
       ? // Tools send many links, and their addresses would fill the alert.
         truncateExcerpt(fromProgram ? markdownToText(message.body) : message.body)
       : message.attachments.length === 1
-        ? `Sent ${message.attachments[0]!.filename}`
+        ? message.attachments[0]!.voiceDurationMs === undefined
+          ? `Sent ${message.attachments[0]!.filename}`
+          : "Sent a voice message"
         : message.attachments.length > 1
           ? `Sent ${message.attachments.length} attachments`
           : "New message";

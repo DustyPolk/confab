@@ -1,6 +1,25 @@
+import { useEffect, useState } from "react";
+
 import { formatAttachmentSize, mediaTypeOf } from "../shared/attachments";
+import { AudioPlayer } from "./AudioPlayer";
 import { PaperclipIcon } from "./Icons";
 import type { AttachmentDraftController, DraftAttachment } from "./use-attachment-drafts";
+
+/** Plays what was recorded, from this device. */
+function VoiceDraftPlayer({
+  voice,
+}: {
+  voice: NonNullable<DraftAttachment["voice"]>;
+}): React.JSX.Element {
+  const { file, durationMs } = voice;
+  const [src, setSrc] = useState<string>();
+  useEffect(() => {
+    const url = URL.createObjectURL(file);
+    setSrc(url);
+    return () => URL.revokeObjectURL(url);
+  }, [file]);
+  return <AudioPlayer src={src} name="Your voice message" knownMs={durationMs} />;
+}
 
 function DraftAttachmentRow({
   item,
@@ -23,10 +42,14 @@ function DraftAttachmentRow({
         {item.state === "uploaded" ? "✓" : item.state === "failed" ? "!" : "↑"}
       </span>
       <span className="attachment-draft-copy">
-        <span className="attachment-draft-name">{item.filename}</span>
-        <span className="attachment-draft-meta">
-          {contentType} · {formatAttachmentSize(item.byteSize)}
-        </span>
+        <span className="attachment-draft-name">{item.voice === null ? item.filename : "Voice message"}</span>
+        {item.voice === null ? (
+          <span className="attachment-draft-meta">
+            {contentType} · {formatAttachmentSize(item.byteSize)}
+          </span>
+        ) : (
+          <VoiceDraftPlayer voice={item.voice} />
+        )}
         {item.state === "uploading" ? (
           <span className="attachment-draft-progress-row">
             <progress

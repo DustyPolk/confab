@@ -12,10 +12,12 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 ### Upgrade notes
 
 - **Take and check a backup first. You can't go back by starting the older version.** The database
-  migrates from schema 46 to 49 (Migration 47: Link previews; Migration 48: Scheduled messages;
-  Migration 49: Favorites).
+  migrates from schema 46 to 50 (Migration 47: Link previews; Migration 48: Scheduled messages;
+  Migration 49: Favorites; Migration 50: Voice messages).
 - **Check out the new release before you upgrade, as the upgrade steps say.** Older backup scripts don't know the
   pictures of Link previews. They refuse to back up the migrated database and say "Upgrade the backup scripts".
+- With a proxy of your own instead of the shipped Caddy, let its `Permissions-Policy` header allow `microphone=(self)`, or
+  Voice messages can't be recorded. The shipped `docker/Caddyfile` has it.
 
 ### Added
 
@@ -29,6 +31,9 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   reason. Text only: files can't be scheduled. See ADR-0019.
 - **Favorites.** The star in the header of a Channel or direct message, or "Add to favorites" in its sidebar menu, keeps it
   in a "Favorites" section at the top of your sidebar, on all your devices. Nobody else can see it.
+- **Voice messages.** The microphone button beside the message box records up to five minutes. You can listen before you send
+  it. Recording needs HTTPS and your browser's permission.
+- Audio files have a player, with position and speed. Downloads can be read in parts (`Range`), which Safari needs to play them.
 
 ### Changed
 

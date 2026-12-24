@@ -59,7 +59,7 @@ function makeRequest(
 }
 
 const EXPECTED_PERMISSIONS_POLICY =
-  "camera=(), geolocation=(), microphone=(), payment=(), usb=()";
+  "camera=(), geolocation=(), microphone=(self), payment=(), usb=()";
 
 function expectBaselineHeaders(response: Response): void {
   expect(response.headers.get("x-content-type-options")).toBe("nosniff");
@@ -731,15 +731,15 @@ describe("HTTP security policy — CSP and static assets", () => {
 
   it("derives SPA connect-src strictly from APP_URL and restricts img-src to 'self' blob:", () => {
     expect(buildSpaContentSecurityPolicy({ APP_URL: "https://chat.example.test" })).toBe(
-      "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; font-src 'self'; connect-src 'self' wss://chat.example.test; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
+      "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; font-src 'self'; connect-src 'self' wss://chat.example.test; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
     );
 
     expect(buildSpaContentSecurityPolicy({ APP_URL: "https://chat.example.test:8443/app" })).toBe(
-      "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; font-src 'self'; connect-src 'self' wss://chat.example.test:8443; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
+      "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; font-src 'self'; connect-src 'self' wss://chat.example.test:8443; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
     );
 
     expect(buildSpaContentSecurityPolicy({ APP_URL: "http://127.0.0.1:8787" })).toBe(
-      "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; font-src 'self'; connect-src 'self' ws://127.0.0.1:8787; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
+      "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; font-src 'self'; connect-src 'self' ws://127.0.0.1:8787; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
     );
 
     // Missing or invalid APP_URL fails closed to 'self' without wildcard ws:/wss:.
@@ -837,7 +837,7 @@ describe("HTTP security policy — CSP and static assets", () => {
     expectSecurityBaseline(spaHtml);
     expect(spaHtml.headers.get("cache-control")).toBe("public, max-age=0, must-revalidate");
     expect(spaHtml.headers.get("content-security-policy")).toBe(
-      "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; font-src 'self'; connect-src 'self' wss://chat.example.test; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
+      "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; font-src 'self'; connect-src 'self' wss://chat.example.test; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
     );
   });
 

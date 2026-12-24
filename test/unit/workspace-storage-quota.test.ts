@@ -53,7 +53,7 @@ function setup() {
     expect(
       createPendingAttachment(
         sql,
-        { id, uploaderId: "usr_alice", objectKey: `obj_${id}`, filename: `${id}.bin`, contentType: "application/octet-stream", byteSize },
+        { id, uploaderId: "usr_alice", objectKey: `obj_${id}`, filename: `${id}.bin`, contentType: "application/octet-stream", byteSize, voiceDurationMs: null },
         ATTACHMENT_LIMITS,
         NOW,
       ).status,

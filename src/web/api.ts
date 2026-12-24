@@ -85,6 +85,7 @@ import type { ScheduleMessageValues } from "../shared/scheduled-messages";
 import {
   ATTACHMENT_FILENAME_HEADER,
   ATTACHMENT_UPLOAD_PATH,
+  VOICE_DURATION_HEADER,
   encodeAttachmentFilenameHeader,
 } from "../shared/attachments";
 import type {
@@ -1173,6 +1174,8 @@ export function acceptPasswordReset(
 export interface UploadAttachmentOptions {
   /** Selected File; its name and media type become the stored metadata. */
   file: File;
+  /** The length of a Voice message. */
+  voiceDurationMs?: number;
   /** Upload progress percentage from 0 to 100 while bytes are sent. */
   onProgress?: (percent: number) => void;
   /** Aborting removes the in-flight upload from the composer draft. */
@@ -1188,7 +1191,7 @@ export interface UploadAttachmentOptions {
 export async function uploadAttachment(
   options: UploadAttachmentOptions,
 ): Promise<UploadAttachmentResponse> {
-  const { file, onProgress, signal } = options;
+  const { file, voiceDurationMs, onProgress, signal } = options;
   await waitForHold("POST", signal);
   return new Promise((resolve, reject) => {
     if (signal?.aborted === true) {
@@ -1218,6 +1221,9 @@ export async function uploadAttachment(
       file.type.length > 0 ? file.type : "application/octet-stream",
     );
     xhr.setRequestHeader(ATTACHMENT_FILENAME_HEADER, encodeAttachmentFilenameHeader(file.name));
+    if (voiceDurationMs !== undefined) {
+      xhr.setRequestHeader(VOICE_DURATION_HEADER, String(voiceDurationMs));
+    }
 
     xhr.upload.onprogress = (event) => {
       if (onProgress !== undefined && event.lengthComputable && event.total > 0) {

@@ -52,6 +52,7 @@ V exec <run> -- pnpm exec playwright test test/browser/<area>.spec.ts
 | `crash` | `SIGKILL` during writes, six times, then compares every Message and file hash | Lost or doubled writes |
 | `upgrade` | Fills the newest release, starts this source on its data, compares every answer, then goes back | Migrations that lose or change data |
 | `favorites` | Holds back an answer, and a Conversation list, while the Favorite changes, then takes a Channel away from someone who has it as a Favorite, by access and by archiving, and gives it back | A star that lies, or a Favorite that others see |
+| `voice` | Records with a made-up microphone, plays it on a phone, and takes the Channel away during a recording and after one | A microphone that stays on, a recording that is cut or changed, sound for someone without access |
 
 `access` and `hostile` read the route table and `test/harness/write-routes.ts`, so they try a new route
 by themselves. When `access` says that it does not know a path parameter, add a real value for it to

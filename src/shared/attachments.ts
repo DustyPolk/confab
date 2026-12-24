@@ -27,6 +27,9 @@ export const ATTACHMENT_PENDING_TTL_SECONDS = 24 * 60 * 60;
 export const ATTACHMENT_FILENAME_MAX_LENGTH = 255;
 /** Request header carrying the percent-encoded original filename on upload. */
 export const ATTACHMENT_FILENAME_HEADER = "X-Confab-Filename";
+/** Request header with the length in milliseconds of a Voice message recorded in the app. */
+export const VOICE_DURATION_HEADER = "X-Confab-Voice-Duration";
+export const VOICE_MESSAGE_MAX_MS = 5 * 60 * 1000;
 export const ATTACHMENT_CONTENT_TYPE_MAX_LENGTH = 200;
 export const ATTACHMENT_ID_MAX_LENGTH = 128;
 /** Opaque Attachment IDs are URL-safe and bounded; the server never derives them from filenames. */
@@ -44,6 +47,20 @@ const INLINE_PREVIEW_CONTENT_TYPES: ReadonlySet<string> = new Set([
   "image/jpeg",
   "image/gif",
   "image/webp",
+]);
+
+/** Audio that gets a player. A browser that can't play one of them says so, and it can be downloaded. */
+const PLAYABLE_AUDIO_CONTENT_TYPES: ReadonlySet<string> = new Set([
+  "audio/aac",
+  "audio/flac",
+  "audio/m4a",
+  "audio/mp4",
+  "audio/mpeg",
+  "audio/ogg",
+  "audio/wav",
+  "audio/webm",
+  "audio/x-m4a",
+  "audio/x-wav",
 ]);
 
 export type AttachmentResult<T> = { ok: true; value: T } | { ok: false; message: string };
@@ -70,6 +87,54 @@ export function mediaTypeOf(contentType: string): string {
 /** Whether a media type may preview inline: only PNG, JPEG, GIF, and WebP raster images. */
 export function isInlinePreviewContentType(contentType: string): boolean {
   return INLINE_PREVIEW_CONTENT_TYPES.has(mediaTypeOf(contentType));
+}
+
+export function isPlayableAudioContentType(contentType: string): boolean {
+  return PLAYABLE_AUDIO_CONTENT_TYPES.has(mediaTypeOf(contentType));
+}
+
+/** Reads the length of a Voice message from its header; null for any other upload. */
+export function resolveVoiceDuration(
+  raw: string | null,
+  contentType: string,
+): AttachmentResult<number | null> {
+  if (raw === null) {
+    return { ok: true, value: null };
+  }
+  const durationMs = /^[1-9][0-9]{0,6}$/.test(raw) ? Number(raw) : 0;
+  if (durationMs < 1 || durationMs > VOICE_MESSAGE_MAX_MS) {
+    return invalid("Voice messages must be between 1 ms and 5 minutes long.");
+  }
+  if (!isPlayableAudioContentType(contentType)) {
+    return invalid("A voice message must be an audio file.");
+  }
+  return { ok: true, value: durationMs };
+}
+
+/** The bytes to send for a `Range` header, "unsatisfiable", or null to send the whole file. */
+export type ByteRange = { readonly offset: number; readonly length: number };
+
+/**
+ * Reads a `Range` header with one range, which is all that players ask for. Safari plays no audio
+ * from a server that ignores it. Several ranges, another unit, or a malformed value get the whole
+ * file, as HTTP allows.
+ */
+export function resolveByteRange(raw: string | null, size: number): ByteRange | "unsatisfiable" | null {
+  const match = raw === null ? null : /^bytes=(\d{0,15})-(\d{0,15})$/.exec(raw.trim());
+  const [from, to] = [match?.[1] ?? "", match?.[2] ?? ""];
+  if (from === "" && to === "") {
+    return null;
+  }
+  if (from === "") {
+    const length = Math.min(Number(to), size);
+    return length === 0 ? "unsatisfiable" : { offset: size - length, length };
+  }
+  const offset = Number(from);
+  const last = to === "" ? size - 1 : Math.min(Number(to), size - 1);
+  if (to !== "" && Number(to) < offset) {
+    return null;
+  }
+  return offset >= size ? "unsatisfiable" : { offset, length: last - offset + 1 };
 }
 
 const MEDIA_TYPE_TOKEN_PATTERN = /^[A-Za-z0-9!#$&^_.+-]+$/;

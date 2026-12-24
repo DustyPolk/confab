@@ -922,6 +922,7 @@
 
   .composer-toolbar,
   .slack-composer-box > .field-error,
+  .voice-recorder,
   .attachment-composer-drafts {
     grid-column: 1 / -1;
   }
@@ -992,6 +993,10 @@
 
   .attachment-composer-drafts {
     grid-row: 3;
+  }
+
+  .slack-composer-box > .voice-recorder {
+    grid-row: 4;
   }
 
   .composer-hint-line {
@@ -1120,6 +1125,8 @@
   .link-preview-remove,
   .profile-close-btn,
   .image-lightbox-close,
+  .audio-player-play,
+  .audio-player-speed,
   .composer-tool-btn,
   .composer-attach-label {
     width: var(--control-md);
