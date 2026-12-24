@@ -2886,7 +2886,8 @@ DMs.
 - `format` is the version of what a Note can contain (`NOTE_FORMAT`). An editor removes what it does
   not know, so a tab from before an upgrade gets `409 note_editor_outdated` and asks for a reload.
   Raise it with every new node, mark, or attribute.
-- Changes are throttled per Member by `NOTE_WRITE_RATE_LIMIT_*` (default `300 / 60s`).
+- Changes are throttled per Member by `NOTE_WRITE_RATE_LIMIT_*` (default `300 / 60s`). A tenth of
+  that applies to saves that merge the whole text: one in 200, and every one once a Note is full.
 - Realtime: `note.updated` goes to the Channel's members with the name, last editor, and new version
   only. Whoever has the Note open then fetches the new updates.
 - Web: `/channels/:slug/notes` and `/channels/:slug/notes/:noteId`. The editor is downloaded only when

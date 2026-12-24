@@ -121,6 +121,21 @@ describe("Note storage", () => {
     expect(stored(db).size).toBeLessThanOrEqual(MAX_NOTE_SIZE);
   });
 
+  it("limits how often a Note is merged, and still takes the changes later", () => {
+    const { sql } = setup();
+    const { text } = writer(sql);
+    text.insert(0, "x".repeat(MAX_NOTE_SIZE - 100));
+    const doc = new Y.Doc();
+    doc.getText("text").insert(0, "y".repeat(200));
+    const update = Y.encodeStateAsUpdate(doc);
+    const limit = { maxAttempts: 30, windowSeconds: 60 };
+    const save = (at: number) => saveNote(sql, { ...NOTE, noteId: "not_1", update }, limit, at).status;
+    const later = NOW + 61_000;
+    expect([1, 2, 3].map(() => save(later))).toEqual(Array(3).fill("too_large"));
+    expect(save(later)).toBe("rate_limited");
+    expect(save(later + 61_000)).toBe("too_large");
+  });
+
   it("takes only updates that say something", () => {
     const doc = new Y.Doc();
     expect(isYjsUpdate(Y.encodeStateAsUpdate(doc))).toBe(false);

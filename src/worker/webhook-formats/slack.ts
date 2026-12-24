@@ -145,7 +145,7 @@ function richText({ elements }: Json): string {
           const source = asText(text);
           const { bold: isBold, italic, strike, code } = asObject(style);
           // Emphasis holds only when it touches the words, so the spaces around them stay outside.
-          const [, before = "", words = "", after = ""] = /^(\s*)([^]*?)(\s*)$/.exec(source) ?? [];
+          const words = source.trim();
           if (words === "") {
             return source;
           }
@@ -153,7 +153,8 @@ function richText({ elements }: Json): string {
           if (strike === true) styled = `~~${styled}~~`;
           if (italic === true) styled = `*${styled}*`;
           if (isBold === true) styled = bold(styled);
-          return before + styled + after;
+          const start = source.length - source.trimStart().length;
+          return source.slice(0, start) + styled + source.slice(start + words.length);
         }
         case "link":
           return link(plain(asText(text) || asText(url)), asText(url));
@@ -173,8 +174,20 @@ function plainLines(text: string): string {
   return text.split("\n").map(plain).join("\n");
 }
 
+/**
+ * `text` without any of `characters` at its end. It reads each one once, while a pattern
+ * such as `/\n+$/` starts again at every line break.
+ */
+function withoutEnd(text: string, characters: string): string {
+  let end = text.length;
+  while (end > 0 && characters.includes(text.charAt(end - 1))) {
+    end -= 1;
+  }
+  return text.slice(0, end);
+}
+
 function fence(code: string): string {
-  return code.trim() === "" ? "" : `\`\`\`\n${code.replace(/^\n+|\n+$/g, "")}\n\`\`\``;
+  return code.trim() === "" ? "" : `\`\`\`\n${withoutEnd(code.replace(/^\n+/, ""), "\n")}\n\`\`\``;
 }
 
 function inlineCode(code: string): string {
@@ -196,7 +209,7 @@ function mrkdwn(source: string): string {
       const keep = (markdown: string): string => `\u{e000}${aside.push(markdown) - 1}\u{e001}`;
       const text = replaceTokens(part.replace(/[\u{e000}\u{e001}]/gu, ""), keep)
         .replace(/https?:\/\/[^\s<>|*`\u{e000}\u{e001}]+/gu, (match) => {
-          const url = match.replace(/[.,;:!?)'"\]]+$/, "");
+          const url = withoutEnd(match, ".,;:!?)'\"]");
           return keep(link(plain(unescape(url)), unescape(url))) + match.slice(url.length);
         })
         .replace(/(?<![\p{L}\p{N}*])\*(?![\s*])([^*\n]*[^*\s])\*(?![\p{L}\p{N}*])/gu, "**$1**")

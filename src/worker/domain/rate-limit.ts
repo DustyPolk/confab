@@ -318,6 +318,11 @@ export function noteWriteRateLimitBucket(userId: string): string {
   return `${POLICY_BUCKET_PREFIX.noteWrite}${userId}`;
 }
 
+/** Saves that merge the whole text of a Note count here too. */
+export function noteMergeRateLimitBucket(userId: string): string {
+  return `${noteWriteRateLimitBucket(userId)}:merge`;
+}
+
 /** Making, changing, and deleting webhooks is throttled per Member. */
 export function webhookWriteRateLimitBucket(userId: string): string {
   return `${POLICY_BUCKET_PREFIX.webhookWrite}${userId}`;

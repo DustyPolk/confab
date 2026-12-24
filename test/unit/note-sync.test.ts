@@ -11,7 +11,7 @@ import { SAVE_INTERVAL_MS, type SyncStatus } from "../../src/web/content-sync";
 import { BLOCK_NAME, noteBlocks } from "../../src/web/note-rescue";
 import { NoteSync } from "../../src/web/note-sync";
 import { ApiRequestError } from "../../src/web/transport";
-import { mergeNoteUpdates } from "../../src/worker/domain/notes";
+import { mergeNoteUpdates } from "../../src/worker/domain/note-merge";
 
 /** A server that behaves like the real one, without storage limits. */
 class FakeServer {

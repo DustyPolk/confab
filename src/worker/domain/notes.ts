@@ -29,11 +29,14 @@ import {
   type ListContentResult,
   type WriteContentResult,
 } from "./channel-content";
-import { noteWriteRateLimitBucket } from "./rate-limit";
+import { mergeNoteUpdates } from "./note-merge";
+import { consumeRateLimit, noteMergeRateLimitBucket, noteWriteRateLimitBucket } from "./rate-limit";
 import type { DomainSqlStorage } from "./sql-storage";
 
 /** Updates of one Note that are stored before they are merged into one. */
 export const MAX_STORED_UPDATES = 200;
+/** At most one in this many of the saves that a Member may make can be one that merges. */
+const SAVES_PER_MERGE = 10;
 
 type NoteRow = {
   id: string;
@@ -142,20 +145,6 @@ export function isYjsUpdate(update: Uint8Array): boolean {
     return structs.length > 0 || ds.clients.size > 0;
   } catch {
     return false;
-  }
-}
-
-/**
- * One update with the same text as all of `updates`. Loading them into a
- * document, unlike `Y.mergeUpdates`, leaves out the content of deleted text.
- */
-export function mergeNoteUpdates(updates: readonly Uint8Array[]): Uint8Array {
-  const doc = new Y.Doc();
-  try {
-    doc.transact(() => updates.forEach((update) => Y.applyUpdate(doc, update)));
-    return Y.encodeStateAsUpdate(doc);
-  } finally {
-    doc.destroy();
   }
 }
 
@@ -269,6 +258,19 @@ export function saveNote(
     Number(stored.count) >= MAX_STORED_UPDATES ||
     Number(stored.size) + update.length > MAX_NOTE_SIZE
   ) {
+    // Every save of a full Note merges up to a megabyte, so these have a lower limit.
+    const rate = consumeRateLimit(
+      sql,
+      {
+        bucket: noteMergeRateLimitBucket(actingUserId),
+        maxAttempts: Math.ceil(rateLimit.maxAttempts / SAVES_PER_MERGE),
+        windowSeconds: rateLimit.windowSeconds,
+      },
+      nowMs,
+    );
+    if (!rate.allowed) {
+      return { status: "rate_limited", retryAfterSeconds: rate.retryAfterSeconds };
+    }
     // Merged with the new update, so that a full Note still takes deletions.
     update = mergeNoteUpdates([...readUpdates(sql, noteId, 0), update]);
     if (update.length > MAX_NOTE_SIZE) {
