@@ -480,7 +480,7 @@ test("a Message shows the picture for its name, suggests names, and is copied as
     // Added and removed by somebody else, it changes the open Messages at once.
     const id = await upload(admin, "no_such", png(20, 20));
     await expect(emoji("Party time")).toHaveCount(2);
-    await expect(large(unknown.id)).toBeVisible();
+    await expect(large(unknown.id).locator("img")).toHaveJSProperty("naturalWidth", 20);
     expect((await admin.delete(`/api/custom-emoji/${id}`)).status).toBe(200);
     await expect(emoji("Party time")).toHaveCount(1);
     await expect(body).toContainText(":no_such:");
