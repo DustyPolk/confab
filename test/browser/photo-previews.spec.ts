@@ -16,6 +16,15 @@ async function chooseLargePicture(page: Page, name: string, type: string, seeThr
         context.fillStyle = `hsl(${(spot * 7) % 360} 60% 50%)`;
         context.fillRect(2000 + ((spot * 7919) % 1950), 1500 + ((spot * 6271) % 1450), 50, 50);
       }
+      // Grain, so that no engine can pack the file below the size from which a preview is made.
+      const grain = context.createImageData(400, 400);
+      for (let at = 0; at < grain.data.length; at += 65_536) {
+        crypto.getRandomValues(grain.data.subarray(at, at + 65_536));
+      }
+      grain.data.forEach((_, at) => {
+        if (at % 4 === 3) grain.data[at] = 255;
+      });
+      context.putImageData(grain, 3500, 2500);
       const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, type, 0.9));
       const chosen = new DataTransfer();
       // A phone that is held upright saves the photo lying down, with a note to turn it.
