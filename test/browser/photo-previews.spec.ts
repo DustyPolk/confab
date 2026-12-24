@@ -51,6 +51,10 @@ test("a large photo is shown from its small preview, in a place that doesn't mov
     await page.getByRole("button", { name: "Send", exact: true }).click();
     const images = page.getByTestId("attachment-image");
     await expect(images).toHaveCount(3);
+    // Loaded for the first time here, so that only what the reload asks for is counted below.
+    for (const index of [0, 1, 2]) {
+      await expect(images.nth(index)).toHaveAttribute("data-preview-state", "loaded");
+    }
 
     const asked: string[] = [];
     page.on("request", (request) => {
