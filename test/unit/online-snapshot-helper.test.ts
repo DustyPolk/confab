@@ -276,10 +276,10 @@ describe("what it refuses instead of skipping", () => {
   });
 
   it("refuses a contract version it does not know", () => {
-    fixture.writer.exec("DROP VIEW backup_contract; CREATE VIEW backup_contract AS SELECT 3 AS version, seconds AS r2_delete_grace_seconds FROM r2_delete_grace");
+    fixture.writer.exec("DROP VIEW backup_contract; CREATE VIEW backup_contract AS SELECT 4 AS version, seconds AS r2_delete_grace_seconds FROM r2_delete_grace");
     const failure = failureOf(() => takeOnlineSnapshot(options()));
     expect(failure.code).toBe("online_impossible");
-    expect(failure.message).toMatch(/version 3.*Upgrade the backup scripts/);
+    expect(failure.message).toMatch(/version 4.*Upgrade the backup scripts/);
   });
 
   it("refuses data that has no backup contract", () => {

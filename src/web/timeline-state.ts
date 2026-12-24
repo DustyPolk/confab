@@ -192,20 +192,14 @@ function chooseMessageSnapshot(existing: Message, incoming: Message): Message {
       mentions: mentionsOk ? base.mentions : [],
     };
   }
-  // Both snapshots are live: the higher Reaction revision is authoritative
-  // (incoming wins ties, keeping replayed events idempotent).
-  if (existing.reactionsVersion > incoming.reactionsVersion) {
-    return {
-      ...base,
-      reactions: existing.reactions,
-      reactionsVersion: existing.reactionsVersion,
-    };
-  }
-  return {
-    ...base,
-    reactions: incoming.reactions,
-    reactionsVersion: incoming.reactionsVersion,
-  };
+  // Both snapshots are live: the higher revision of the Reactions and of the
+  // Link preview is authoritative (incoming wins ties, keeping replayed events
+  // idempotent).
+  const { reactions, reactionsVersion } =
+    existing.reactionsVersion > incoming.reactionsVersion ? existing : incoming;
+  const { linkPreview, linkPreviewVersion } =
+    existing.linkPreviewVersion > incoming.linkPreviewVersion ? existing : incoming;
+  return { ...base, reactions, reactionsVersion, linkPreview, linkPreviewVersion };
 }
 
 function chooseContentSnapshot(existing: Message, incoming: Message): Message {

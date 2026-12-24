@@ -63,7 +63,7 @@ export interface HubApi {
   publishLaterUpdated(state: FakeState, userId: string, change: LaterUpdatedPayload): void;
   publishPinUpdated(state: FakeState, payload: PinUpdatedPayload): void;
   publishChannelContentEvent(state: FakeState, event: ProjectUpdatedEvent | TaskUpdatedEvent | WhiteboardUpdatedEvent | NoteUpdatedEvent): void;
-  publishReactionUpdated(state: FakeState, conversationId: string, messageId: string): void;
+  publishMessageRefreshed(state: FakeState, type: "reaction.updated" | "link-preview.updated", conversationId: string, messageId: string): void;
   publishReadStateUpdated(
     state: FakeState,
     userId: string,

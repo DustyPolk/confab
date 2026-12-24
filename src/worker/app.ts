@@ -74,6 +74,7 @@ import {
   handleLaterRemove,
   handleLaterSave,
 } from "./routes/later-list";
+import { handleLinkPreviewPicture, handleLinkPreviewRemove } from "./routes/link-previews";
 import {
   handleCustomEmojiAdd,
   handleCustomEmojiList,
@@ -216,6 +217,7 @@ export const API_ROUTES = defineRoutes<Env, ExecutionContext, AuthContext>((r) =
   r.member("PUT", "/api/auth/me/avatar", handleAvatarUpload),
   r.member("DELETE", "/api/auth/me/avatar", handleAvatarRemove),
   r.member("GET", "/api/avatars/:avatarId", handleAvatarDownload),
+  r.member("GET", "/api/link-previews/:previewId", handleLinkPreviewPicture),
   r.member("GET", "/api/custom-emoji", handleCustomEmojiList),
   r.member("POST", "/api/custom-emoji", handleCustomEmojiAdd),
   r.member("GET", "/api/custom-emoji/:emojiId", handleCustomEmojiPicture),
@@ -304,6 +306,7 @@ export const API_ROUTES = defineRoutes<Env, ExecutionContext, AuthContext>((r) =
   ),
   r.member("PATCH", "/api/messages/:messageId", handleMessageEdit),
   r.member("DELETE", "/api/messages/:messageId", handleMessageDelete),
+  r.member("DELETE", "/api/messages/:messageId/link-preview", handleLinkPreviewRemove),
   r.member("POST", "/api/messages/:messageId/reactions", handleMessageReactionAdd),
   r.member("DELETE", "/api/messages/:messageId/reactions/:emoji", handleMessageReactionRemove),
 

@@ -35,7 +35,7 @@ import {
   buildNotificationPreferenceUpdatedEvent,
   buildPresenceSnapshotEvent,
   buildPresenceUpdatedEvent,
-  buildReactionUpdatedEvent,
+  buildMessageRefreshedEvent,
   buildRealtimeUrl,
   buildReadStateUpdatedEvent,
   buildSessionRevokedEvent,
@@ -74,6 +74,8 @@ function sampleMessage(overrides: Partial<Message> = {}): Message {
     thread: EMPTY_THREAD,
     reactions: [],
     reactionsVersion: 0,
+    linkPreview: null,
+    linkPreviewVersion: 0,
     threadParticipant: true,
     unreadReplyCount: 0,
     createdAt: "2026-12-16T12:00:00.000Z",
@@ -156,6 +158,8 @@ function reactedMessage(overrides: Partial<Message> = {}): Message {
   return sampleMessage({
     reactions: [sampleReaction()],
     reactionsVersion: 1,
+    linkPreview: null,
+    linkPreviewVersion: 0,
     ...overrides,
   });
 }
@@ -328,7 +332,7 @@ describe("realtime event builders", () => {
 
   it("builds reaction.updated with mirrored routing fields and the viewer-specific Message", () => {
     const message = reactedMessage();
-    expect(buildReactionUpdatedEvent(message)).toEqual({
+    expect(buildMessageRefreshedEvent("reaction.updated", message)).toEqual({
       type: "reaction.updated",
       payload: {
         conversationId: "cnv_room",
@@ -356,7 +360,7 @@ describe("realtime event builders", () => {
       ],
       reactionsVersion: 3,
     });
-    expect(buildReactionUpdatedEvent(reply)).toEqual({
+    expect(buildMessageRefreshedEvent("reaction.updated", reply)).toEqual({
       type: "reaction.updated",
       payload: {
         conversationId: "cnv_room",
@@ -442,8 +446,8 @@ describe("parseRealtimeEvent", () => {
     const presenceSnapshotEvent = buildPresenceSnapshotEvent(["usr_ada", "usr_bob"]);
     const presenceOnlineEvent = buildPresenceUpdatedEvent("usr_ada", "online");
     const presenceOfflineEvent = buildPresenceUpdatedEvent("usr_bob", "offline");
-    const reactionEvent = buildReactionUpdatedEvent(reactedMessage());
-    const reactionReplyEvent = buildReactionUpdatedEvent(
+    const reactionEvent = buildMessageRefreshedEvent("reaction.updated", reactedMessage());
+    const reactionReplyEvent = buildMessageRefreshedEvent("reaction.updated",
       reactedMessage({
         id: "msg_reply",
         rootMessageId: "msg_root",
@@ -577,7 +581,7 @@ describe("parseRealtimeEvent", () => {
     expect(parseRealtimeEvent(JSON.parse(JSON.stringify(replyEvent)))).toEqual(replyEvent);
 
     const reacted = reactedMessage({ mentions: [REACTOR_ADA] });
-    const reactionEvent = buildReactionUpdatedEvent(reacted);
+    const reactionEvent = buildMessageRefreshedEvent("reaction.updated", reacted);
     expect(parseRealtimeEvent(JSON.parse(JSON.stringify(reactionEvent)))).toEqual(reactionEvent);
 
     // An edit that clears every Mention is valid.
@@ -629,9 +633,9 @@ describe("parseRealtimeEvent", () => {
     expect(parseRealtimeEvent(buildMessageDeletedEvent(tombstoneWithMentions))).toBeNull();
     expect(
       parseRealtimeEvent({
-        ...buildReactionUpdatedEvent(reacted),
+        ...buildMessageRefreshedEvent("reaction.updated", reacted),
         payload: {
-          ...buildReactionUpdatedEvent(reacted).payload,
+          ...buildMessageRefreshedEvent("reaction.updated", reacted).payload,
           message: {
             ...reacted,
             deletedAt: "2026-12-16T12:05:00.000Z",
@@ -869,7 +873,7 @@ describe("parseRealtimeEvent", () => {
       ],
       reactionsVersion: 4,
     });
-    const rootEvent = buildReactionUpdatedEvent(root);
+    const rootEvent = buildMessageRefreshedEvent("reaction.updated", root);
     expect(parseRealtimeEvent(rootEvent)).toEqual(rootEvent);
     expect(parseRealtimeEvent(JSON.parse(JSON.stringify(rootEvent)))).toEqual(rootEvent);
 
@@ -882,13 +886,13 @@ describe("parseRealtimeEvent", () => {
       unreadReplyCount: 0,
       reactionsVersion: 2,
     });
-    const replyEvent = buildReactionUpdatedEvent(reply);
+    const replyEvent = buildMessageRefreshedEvent("reaction.updated", reply);
     expect(parseRealtimeEvent(replyEvent)).toEqual(replyEvent);
   });
 
   it("rejects reaction.updated payloads that are malformed or contradict their Message", () => {
     const message = reactedMessage();
-    const base = buildReactionUpdatedEvent(message);
+    const base = buildMessageRefreshedEvent("reaction.updated", message);
     expect(parseRealtimeEvent({ type: "reaction.updated", payload: {} })).toBeNull();
     expect(
       parseRealtimeEvent({ ...base, payload: { ...base.payload, conversationId: "cnv_other" } }),
@@ -914,7 +918,7 @@ describe("parseRealtimeEvent", () => {
 
   it("rejects Messages whose Reaction summaries are malformed, viewer-unsafe, or attached to a Tombstone", () => {
     const message = reactedMessage();
-    const base = buildReactionUpdatedEvent(message);
+    const base = buildMessageRefreshedEvent("reaction.updated", message);
     const invalidReactions: unknown[] = [
       null,
       "😀",

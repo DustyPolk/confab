@@ -44,7 +44,7 @@ import {
   buildOpeningOutdatedEvent,
   buildTwoFactorUpdatedEvent,
   buildPinUpdatedEvent,
-  buildReactionUpdatedEvent,
+  buildMessageRefreshedEvent,
   buildReadStateUpdatedEvent,
   buildSessionRevokedEvent,
   buildThreadReadStateUpdatedEvent,
@@ -54,6 +54,7 @@ import {
   PRESENCE_QUERY_PARAM,
   type ChannelContentEvent,
   type CustomEmojiEvent,
+  type MessageRefreshedType,
   type PinUpdatedPayload,
   type PresenceStatus,
   type RealtimeRevocationReason,
@@ -1009,15 +1010,16 @@ export function publishReplyCreated(
  * recomputing `reactions[].reactedByMe` per receiving Member and skipping
  * Tombstones.
  */
-export function publishReactionUpdated(
+export function publishMessageRefreshed(
   state: DurableObjectState,
+  type: MessageRefreshedType,
   conversationId: string,
   messageId: string,
 ): void {
   deliverToAudience(state, { kind: "conversation", conversationId }, (ctx) => {
     const views = readMessageViews(ctx.sql, messageId, ctx.usersWithAccess(conversationId));
-    const reactionJson = memoizeJson((viewerMessage: Message) =>
-      buildReactionUpdatedEvent(viewerMessage),
+    const refreshedJson = memoizeJson((viewerMessage: Message) =>
+      buildMessageRefreshedEvent(type, viewerMessage),
     );
     return (userId) => {
       if (views === null || !ctx.hasConversationAccess(conversationId, userId)) {
@@ -1027,7 +1029,7 @@ export function publishReactionUpdated(
       if (message.deletedAt !== null || message.conversationId !== conversationId) {
         return [];
       }
-      return [reactionJson(message)];
+      return [refreshedJson(message)];
     };
   });
 }

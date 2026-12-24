@@ -80,6 +80,8 @@ const MESSAGE_KEYS = [
   "deletedAt",
   "editedAt",
   "id",
+  "linkPreview",
+  "linkPreviewVersion",
   "mentions",
   "reactions",
   "reactionsVersion",
@@ -415,6 +417,8 @@ export function assertMessageSummary(response: ContractResponse, value: unknown)
     typeof record.clientMessageId !== "string" ||
     !isNullableString(record.rootMessageId) ||
     !isNonNegativeInteger(record.reactionsVersion) ||
+    !isNonNegativeInteger(record.linkPreviewVersion) ||
+    !(record.linkPreview === null || typeof record.linkPreview === "object") ||
     typeof record.threadParticipant !== "boolean" ||
     !isNonNegativeInteger(record.unreadReplyCount) ||
     !isNonEmptyString(record.createdAt) ||

@@ -34,6 +34,7 @@
 import { deriveAvatar } from "../../shared/avatar";
 import type {
   Attachment,
+  LinkPreview,
   Message,
   MessageAuthor,
   ChannelMention,
@@ -60,6 +61,7 @@ import {
   messageHasAttachments,
 } from "./attachments";
 import { isActiveAdmin, isActiveMember } from "./auth";
+import { readLinkPreviewsByMessage } from "./link-previews";
 import {
   checkConversationAccess,
   checkConversationChangeAccess,
@@ -109,6 +111,7 @@ export type MessageRow = {
   edited_at: string | null;
   deleted_at: string | null;
   reactions_version: number;
+  link_preview_version: number;
   channel_mention: ChannelMention | null;
   author_handle: string;
   author_display_name: string;
@@ -128,6 +131,7 @@ export const MESSAGE_COLUMNS = `
     m.edited_at,
     m.deleted_at,
     m.reactions_version,
+    m.link_preview_version,
     m.channel_mention,
     u.handle AS author_handle,
     u.display_name AS author_display_name,
@@ -355,6 +359,7 @@ function buildMessageDto(
   attachments: Attachment[],
   reactions: ReactionSummary[],
   mentions: MessageMention[],
+  linkPreview: LinkPreview | null,
   threadSummary: ThreadSummary | null,
   viewerThreadState: ThreadViewerState,
 ): Message {
@@ -372,6 +377,8 @@ function buildMessageDto(
     thread: row.root_message_id === null ? (threadSummary ?? EMPTY_THREAD_SUMMARY) : null,
     reactions: row.deleted_at === null ? reactions : [],
     reactionsVersion: Number(row.reactions_version),
+    linkPreview,
+    linkPreviewVersion: Number(row.link_preview_version),
     threadParticipant:
       row.root_message_id === null ? viewerThreadState.threadParticipant : false,
     unreadReplyCount:
@@ -413,6 +420,7 @@ export function toMessages(
   const attachmentsByMessage = listAttachmentsByMessage(sql, liveIds);
   const reactionsByMessage = readReactionsByMessage(sql, liveIds, viewerUserId);
   const mentionsByMessage = readMentionsByMessage(sql, liveIds);
+  const previewsByMessage = readLinkPreviewsByMessage(sql, liveIds);
   const threadSummaries = new Map<string, ThreadSummary>();
   const viewerStates = new Map<string, ThreadViewerState>();
   const rootsByConversation = new Map<string, string[]>();
@@ -446,6 +454,7 @@ export function toMessages(
       row.deleted_at === null ? (attachmentsByMessage.get(row.id) ?? []) : [],
       row.deleted_at === null ? (reactionsByMessage.get(row.id) ?? []) : [],
       row.deleted_at === null ? (mentionsByMessage.get(row.id) ?? []) : [],
+      previewsByMessage.get(row.id) ?? null,
       row.root_message_id === null ? (threadSummaries.get(row.id) ?? EMPTY_THREAD_SUMMARY) : null,
       viewerStates.get(row.id) ?? NO_THREAD_VIEWER_STATE,
     ),

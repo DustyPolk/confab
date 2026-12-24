@@ -335,6 +335,20 @@ export const addCustomEmoji = (name: string, image: Blob): Promise<CustomEmojiRe
     image.type,
   );
 
+/** Human-readable error for an action on a Message, without echoing Message bodies. */
+export function actionErrorMessage(error: unknown, fallback: string): string {
+  if (error instanceof ApiRequestError) {
+    return error.fields?.body ?? error.message;
+  }
+  return fallback;
+}
+
+/** DELETE /api/messages/:messageId/link-preview: for the author. */
+export const removeLinkPreview = (messageId: string): Promise<void> =>
+  requestJson<void>(`/api/messages/${encodeURIComponent(messageId)}/link-preview`, {
+    method: "DELETE",
+  });
+
 /** DELETE /api/custom-emoji/:emojiId: for whoever added it, or an Admin. */
 export function removeCustomEmoji(id: string): Promise<RemoveCustomEmojiResponse> {
   return requestJson<RemoveCustomEmojiResponse>(`${CUSTOM_EMOJI_PATH}/${encodeURIComponent(id)}`, {

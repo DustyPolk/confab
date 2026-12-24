@@ -6,7 +6,7 @@ import {
   buildMessageCreatedEvent,
   buildMessageDeletedEvent,
   buildMessageUpdatedEvent,
-  buildReactionUpdatedEvent,
+  buildMessageRefreshedEvent,
 } from "../../src/shared/realtime";
 import {
   createOpenedConversations,
@@ -41,6 +41,8 @@ function message(conversationId: string, sequence: number, changes: Partial<Mess
     thread: { replyCount: 0, lastReplyAt: null, lastReplyAuthor: null, version: 0 },
     reactions: [],
     reactionsVersion: 0,
+    linkPreview: null,
+    linkPreviewVersion: 0,
     threadParticipant: false,
     unreadReplyCount: 0,
     createdAt: "2026-12-22T12:00:00.000Z",
@@ -197,7 +199,7 @@ describe("going back to a Conversation", () => {
       ),
     );
     const reactions = [{ emoji: "👍", count: 1, reacted: false }] as unknown as Message["reactions"];
-    realtime.emit(buildReactionUpdatedEvent(message("one", 3, { reactions, reactionsVersion: 1 })));
+    realtime.emit(buildMessageRefreshedEvent("reaction.updated", message("one", 3, { reactions, reactionsVersion: 1 })));
 
     const { timeline } = tab.show("one");
     expect(bodies(tab, "one")).toEqual(["edited", "", "message 3", "message 4"]);

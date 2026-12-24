@@ -20,6 +20,8 @@ function makeMessage(overrides: Partial<Message> = {}): Message {
     clientMessageId: overrides.clientMessageId ?? "client-1",
     sequence: overrides.sequence ?? 1,
     reactionsVersion: overrides.reactionsVersion ?? 0,
+    linkPreview: overrides.linkPreview ?? null,
+    linkPreviewVersion: overrides.linkPreviewVersion ?? 0,
     author: overrides.author ?? {
       id: "user-1",
       handle: "ada",

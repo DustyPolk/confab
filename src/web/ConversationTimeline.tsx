@@ -378,9 +378,10 @@ export function ConversationTimeline({
 
   // Before the first frame: go back to the reading place, or to the bottom on the
   // initial load of a Conversation (when not anchored). Also to the bottom after
-  // clicking "Jump to latest", and when new messages arrive while near the
-  // bottom; never yank scroll when viewing history or an anchored window: what the
-  // Member reads stays where it is when Messages above it come, go, or change.
+  // clicking "Jump to latest", and while near the bottom, when new messages
+  // arrive or one of them grows, for example by a Link preview; never yank scroll
+  // when viewing history or an anchored window: what the Member reads stays where
+  // it is when Messages above it come, go, or change.
   useLayoutEffect(() => {
     const container = scrollRef.current;
     const placeBeforeUpdate = placeBeforeUpdateRef.current;
@@ -430,7 +431,7 @@ export function ConversationTimeline({
       return;
     }
 
-    if (conversationChanged || (newestChanged && pinnedToBottomRef.current)) {
+    if (conversationChanged || pinnedToBottomRef.current) {
       container.scrollTop = container.scrollHeight;
       distanceFromBottomRef.current = 0;
       pinnedToBottomRef.current = true;

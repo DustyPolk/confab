@@ -1338,6 +1338,91 @@ ul.markdown-list ul.markdown-list {
   color: var(--accent);
 }
 
+/* The page that a Message links to */
+
+.link-preview {
+  position: relative;
+  max-width: min(440px, 100%);
+  margin-top: var(--space-1);
+}
+
+.link-preview-link {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--canvas-bg);
+  color: var(--text-strong);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+  transition: border-color var(--motion-fast), background-color var(--motion-fast);
+}
+
+.link-preview-link:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-hover);
+}
+
+.link-preview--removable .link-preview-host {
+  padding-right: 32px;
+}
+
+.link-preview-host {
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+}
+
+.link-preview-title {
+  font-weight: var(--weight-medium);
+}
+
+.link-preview-title,
+.link-preview-description {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  font-size: var(--text-base);
+}
+
+.link-preview-description {
+  -webkit-line-clamp: 3;
+  color: var(--text-muted);
+}
+
+.link-preview-picture {
+  display: block;
+  max-width: 100%;
+  /* A photo that says it is turned has the other shape once it loads. */
+  object-fit: cover;
+  margin-top: var(--space-1);
+  border-radius: var(--radius-md);
+  background: var(--surface-muted);
+}
+
+.link-preview-remove {
+  appearance: none;
+  position: absolute;
+  top: 0;
+  right: 0;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: none;
+  color: var(--text-subtle);
+  cursor: pointer;
+}
+
+.link-preview-remove:hover {
+  color: var(--text-strong);
+}
+
 .attachment-image {
   margin: 0;
   display: flex;

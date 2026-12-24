@@ -35,6 +35,8 @@ function message(id: string, body: string, conversationId = CONVERSATION): Messa
     thread: { replyCount: 0, lastReplyAt: null, lastReplyAuthor: null, version: 0 },
     reactions: [],
     reactionsVersion: 0,
+    linkPreview: null,
+    linkPreviewVersion: 0,
     threadParticipant: false,
     unreadReplyCount: 0,
     createdAt: "2026-12-16T12:00:00.000Z",

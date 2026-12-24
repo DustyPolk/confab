@@ -10,9 +10,8 @@ import {
   completeFirstRunSetup,
   createChannel,
   joinViaInvite,
+  pollUntil,
   PROJECT_ROOT,
-  sendMessage,
-  sendReply,
   tinyPngBytes,
   uploadPendingAttachment,
   type HttpClient,
@@ -74,8 +73,11 @@ export interface World {
   secret: Record<string, string>;
 }
 
-/** A Workspace with one private Channel that holds one of everything, all marked with `mark`. */
-export async function buildWorld(app: RunningApp, mark: string): Promise<World> {
+/**
+ * A Workspace with one private Channel that holds one of everything, all marked with `mark`. A Link
+ * preview needs a page, so there is one only with `link`, in an app that may fetch it.
+ */
+export async function buildWorld(app: RunningApp, mark: string, link?: string): Promise<World> {
   const setup = await completeFirstRunSetup(app, { email: "admin@verify.test", handle: "vera" });
   const session = ok(setup.response, 201).json<AuthSessionResponse>();
   const admin: Person = { client: setup.client, id: session.user.id, ...setup.input };
@@ -85,9 +87,18 @@ export async function buildWorld(app: RunningApp, mark: string): Promise<World> 
 
   const channelId = (await createChannel(client, { slug: `${mark}-room`, visibility: "private" })).channel.id;
   const file = await uploadPendingAttachment(client, { filename: `${mark}.png`, contentType: "image/png", bytes: tinyPngBytes() });
-  const root = (await sendMessage(client, channelId, { body: `${mark} root @mallory`, attachmentIds: [file.attachment.id] })).message;
-  await sendReply(client, channelId, root.id, { body: `${mark} reply @mallory` });
+  // Not `sendMessage`, which knows only the answers of this source: the upgrade probe fills the release.
   const create = async (url: string, json: unknown): Promise<any> => ok(await client.post(url, { json }), 201).json();
+  const { message: root } = await create(`/api/conversations/${channelId}/messages`, {
+    body: `${mark} root @mallory ${link ?? ""}`,
+    attachmentIds: [file.attachment.id],
+    clientMessageId: randomUUID(),
+  });
+  const preview =
+    link === undefined
+      ? undefined
+      : await pollUntil(async () => (await allMessages(client, channelId)).find(({ id }) => id === root.id)?.linkPreview);
+  await create(`/api/conversations/${channelId}/threads/${root.id}/replies`, { body: `${mark} reply @mallory`, clientMessageId: randomUUID() });
   const { project } = await create(`/api/channels/${channelId}/projects`, { name: `${mark} project` });
   const { task } = await create(`/api/projects/${project.id}/tasks`, { title: `${mark} task` });
   const charted = await create(`/api/projects/${project.id}/charts`, { type: "column", groupBy: "due", splitBy: "priority" });
@@ -113,6 +124,7 @@ export async function buildWorld(app: RunningApp, mark: string): Promise<World> 
       whiteboardId: whiteboard.id,
       noteId: note.id,
       webhookId: webhook.id,
+      ...(preview === undefined ? {} : { previewId: preview.id }),
     },
   };
 }

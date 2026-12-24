@@ -132,7 +132,7 @@ export interface StorageQuotaReachedLogEvent {
   level: "warn";
   event: "storage";
   msg: "upload refused: workspace storage quota reached";
-  upload: "attachment" | "avatar" | "custom_emoji";
+  upload: "attachment" | "avatar" | "custom_emoji" | "link_preview";
   referencedBytes: number;
   waitingToBeDeletedBytes: number;
   quotaBytes: number;
@@ -210,6 +210,27 @@ export interface MailSendLogEvent {
   reason?: string;
 }
 
+/** What became of the preview of one link. Never the link, the site, or whose Message it was. */
+export type LinkPreviewOutcome =
+  | "added"
+  /** The Message changed while its page was fetched. */
+  | "not_wanted"
+  /** The page answered, but has nothing to show. */
+  | "no_preview"
+  | "unreachable"
+  /** Too many under way. */
+  | "busy"
+  /** Something went wrong in Confab. */
+  | "failed";
+
+export interface LinkPreviewLogEvent {
+  ts: string;
+  level: "info" | "warn";
+  event: "link_preview";
+  msg: "link preview";
+  outcome: LinkPreviewOutcome;
+}
+
 /** One round of push notifications. Never an endpoint, a Member, or any Message content. */
 export interface PushDeliveryLogEvent {
   ts: string;
@@ -256,6 +277,7 @@ export type AppLogEvent =
   | MailConfigInvalidLogEvent
   | MailSendLogEvent
   | PushDeliveryLogEvent
+  | LinkPreviewLogEvent
   | PasswordResetRequestLogEvent
   | StorageQuotaReachedLogEvent
   | R2DeleteGraceInvalidLogEvent
@@ -707,6 +729,22 @@ export function logPushDelivery(
     event.status = report.firstFailureStatus;
   }
   writeSafely(event, write);
+}
+
+export function logLinkPreview(
+  outcome: LinkPreviewOutcome,
+  write: LogWriter = defaultLogWriter,
+): void {
+  writeSafely(
+    {
+      ts: new Date().toISOString(),
+      level: outcome === "busy" || outcome === "failed" ? "warn" : "info",
+      event: "link_preview",
+      msg: "link preview",
+      outcome,
+    },
+    write,
+  );
 }
 
 export function logMailSend(

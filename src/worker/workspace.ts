@@ -383,6 +383,18 @@ import {
   type ChangeAlertSettingsResult,
 } from "./domain/alert-settings";
 import {
+  addLinkPreview as addLinkPreviewInTransaction,
+  removeLinkPreview as removeLinkPreviewInTransaction,
+  resolveLinkPreviewPicture as resolveLinkPreviewPictureInTransaction,
+  wantsLinkPreview as wantsLinkPreviewInTransaction,
+  type AddLinkPreviewInput,
+  type AddLinkPreviewResult,
+  type RemoveLinkPreviewResult,
+  type ResolveLinkPreviewPictureResult,
+  type WantsLinkPreviewInput,
+} from "./domain/link-previews";
+import { PREVIEW_PICTURE_MAX_BYTES } from "./link-preview/fetch";
+import {
   addCustomEmoji as addCustomEmojiInTransaction,
   beginCustomEmojiUpload as beginCustomEmojiUploadInTransaction,
   listCustomEmoji as listCustomEmojiInTransaction,
@@ -467,7 +479,11 @@ import {
   type WorkspacePostCommitEffects,
   type WorkspaceTransactionRunner,
 } from "./do-effects";
-import type { PictureReservationLimits } from "./domain/pictures";
+import {
+  reservePicture,
+  type PictureReservationLimits,
+  type ReservePictureResult,
+} from "./domain/pictures";
 import type { Env } from "./env";
 import {
   logHealthCheckFailure,
@@ -517,7 +533,7 @@ import {
   publishNotificationPreferenceUpdated,
   publishPinUpdated,
   publishChannelContentEvent,
-  publishReactionUpdated,
+  publishMessageRefreshed,
   publishReadStateUpdated,
   publishReplyCreated,
   publishTwoFactorUpdated,
@@ -926,7 +942,8 @@ export class Workspace extends DurableObject<Env> {
         this.wakeBots(effect.input.message.id);
         return;
       case "reaction.updated":
-        publishReactionUpdated(this.ctx, effect.conversationId, effect.messageId);
+      case "link-preview.updated":
+        publishMessageRefreshed(this.ctx, effect.kind, effect.conversationId, effect.messageId);
         return;
       case "conversation.updated":
         publishConversationUpdated(this.ctx, effect.conversationId, effect.affectedUserIds);
@@ -1937,6 +1954,86 @@ export class Workspace extends DurableObject<Env> {
             }
           : PRUNE_RATE_LIMIT_BUCKETS,
     );
+  }
+
+  /** Called by the Worker, before it fetches the page. */
+  async wantsLinkPreview(input: WantsLinkPreviewInput): Promise<boolean> {
+    return this.runner.run((sql) => wantsLinkPreviewInTransaction(sql, input));
+  }
+
+  /** Reserves the picture of a preview for the Message's author, before its bytes are written. */
+  async reserveLinkPreviewPicture(input: {
+    id: string;
+    userId: string;
+    objectKey: string;
+    byteSize: number;
+  }): Promise<ReservePictureResult> {
+    const { id: pictureId, ...picture } = input;
+    const result = await this.runner.run(
+      (sql, nowMs) =>
+        reservePicture(
+          sql,
+          { ...picture, pictureId, maxBytes: PREVIEW_PICTURE_MAX_BYTES },
+          this.pictureLimits(),
+          nowMs,
+        ),
+      () => ({ maintenance: "ensure_alarm" }),
+    );
+    if (result.status === "workspace_storage_quota_exceeded") {
+      this.logStorageQuotaReached("link_preview");
+    }
+    return result;
+  }
+
+  /** Adds a fetched preview, unless the Message changed meanwhile, and shows it to everyone in the Conversation. */
+  async addLinkPreview(input: AddLinkPreviewInput): Promise<AddLinkPreviewResult> {
+    return this.runner.run(
+      (sql, nowMs) => addLinkPreviewInTransaction(sql, input, nowMs),
+      (result) =>
+        result.status === "added"
+          ? {
+              publishRealtime: [
+                {
+                  kind: "link-preview.updated",
+                  conversationId: result.conversationId,
+                  messageId: input.messageId,
+                },
+              ],
+            }
+          : { maintenance: "run_maintenance" },
+    );
+  }
+
+  async removeLinkPreview(input: {
+    actingUserId: string;
+    messageId: string;
+  }): Promise<RemoveLinkPreviewResult | RateLimited> {
+    return this.runner.run(
+      (sql, nowMs) =>
+        this.limited(sql, "messageEdit", input.actingUserId, nowMs, () =>
+          removeLinkPreviewInTransaction(sql, input, nowMs),
+        ),
+      (result) =>
+        result.status === "removed"
+          ? {
+              publishRealtime: [
+                {
+                  kind: "link-preview.updated",
+                  conversationId: result.conversationId,
+                  messageId: input.messageId,
+                },
+              ],
+              maintenance: "run_maintenance",
+            }
+          : PRUNE_RATE_LIMIT_BUCKETS,
+    );
+  }
+
+  async resolveLinkPreviewPicture(input: {
+    actingUserId: string;
+    id: string;
+  }): Promise<ResolveLinkPreviewPictureResult> {
+    return this.runner.run((sql) => resolveLinkPreviewPictureInTransaction(sql, input));
   }
 
   /** Resolves an Avatar image for download by an authenticated active Member. */

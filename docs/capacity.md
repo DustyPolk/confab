@@ -70,7 +70,7 @@ Within the audience, every socket goes through the same check as before, in the 
 | `publishMessageEdited` | same rule | every socket | Conversation members | same |
 | `publishMessageDeleted` | same rule | every socket | Conversation members | same |
 | `publishReplyCreated`: the reply, the root's update, and read states | same rule | every socket | Conversation members | same |
-| `publishReactionUpdated` | same rule | every socket | Conversation members | same |
+| `publishMessageRefreshed` | same rule | every socket | Conversation members | same |
 | `publishPinUpdated` | same rule | every socket | Conversation members | same |
 | `publishConversationUpdated` with no affected Users | same rule | every socket | Conversation members | same |
 | `publishConversationUpdated` with affected Users | The affected Users' usable sockets. Members with access get the Conversation, the others a removal notice without content. | every socket | affected Users | same |

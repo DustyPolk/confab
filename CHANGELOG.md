@@ -9,6 +9,24 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- **Take and check a backup first. You can't go back by starting the older version.** The database
+  migrates from schema 46 to 47 (Migration 47: Link previews).
+- **Check out the new release before you upgrade, as the upgrade steps say.** Older backup scripts don't know the
+  pictures of Link previews. They refuse to back up the migrated database and say "Upgrade the backup scripts".
+
+### Added
+
+- **Link previews.** A Message with a link shows a card with the title, text, and picture of the page. The author can take it
+  off. Off by default, because the server fetches the pages: set `LINK_PREVIEWS=true` and turn on the
+  `compose.email.yaml` override. See ADR-0018.
+- A web address in a Message is a link, also when it is typed or pasted as it is.
+
+### Changed
+
+- A Conversation that shows its newest Message keeps showing it when a Reaction or a Link preview makes a Message taller.
+
 ## [0.8.0-beta.1] - 2026-12-23
 
 ### Upgrade notes

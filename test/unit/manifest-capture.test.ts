@@ -62,7 +62,7 @@ describe("an online capture", () => {
   it.each([
     ["a stop it never made", (c: Json) => (c.workerdStopped = true)],
     ["no contract version", (c: Json) => delete c.contractVersion],
-    ["a contract version this script does not know", (c: Json) => (c.contractVersion = 3)],
+    ["a contract version this script does not know", (c: Json) => (c.contractVersion = 4)],
     ["a zero grace", (c: Json) => (c.r2DeleteGraceSeconds = 0)],
     ["a live grace that is not a number", (c: Json) => (c.liveGraceSecondsAfterCopy = "21600")],
     ["a start that is not a timestamp", (c: Json) => (c.sqliteSnapshotStartedAt = "now")],

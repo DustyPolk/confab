@@ -32,6 +32,7 @@
  * code needs to know which relation tables exist.
  */
 import { removeMessageAttachments } from "./attachments";
+import { dropStaleLinkPreview } from "./link-previews";
 import {
   reconcileMentionsForBody,
   reconcileMentionThreadParticipation,
@@ -89,6 +90,7 @@ export function removeMessageRelations(
   context: MessageRelationContext,
 ): RemovedMessageRelations {
   removeMessageAttachments(sql, { messageId: context.messageId, at: context.at });
+  dropStaleLinkPreview(sql, { messageId: context.messageId, body: null, at: context.at });
   removeMessageFromSearchIndex(sql, context.messageId);
   // Reaction rows are keyed by Message; deleting them here leaves the
   // Tombstone content-free and inert for Reactions. `messages.reactions_version`
@@ -136,8 +138,8 @@ export function removeMessageRelations(
 
 /**
  * Reconciles relation rows after a Message body edit. Attachments are not
- * editable, so only structured Mention records and the Thread participation
- * they create change. Removed Mentions release mention-only participants,
+ * editable, so only the Link preview, structured Mention records, and the Thread
+ * participation they create change. Removed Mentions release mention-only participants,
  * added Mentions register participants immediately before this Message, and
  * unchanged participants keep their advanced read positions. Returns the
  * added/removed Mentioned User IDs for live delivery.
@@ -147,6 +149,7 @@ export function reconcileMessageRelations(
   context: MessageRelationContext,
   body: string,
 ): MentionReconciliationDelta {
+  dropStaleLinkPreview(sql, { messageId: context.messageId, body, at: context.at });
   updateMessageSearchIndex(sql, {
     messageId: context.messageId,
     conversationId: context.conversationId,

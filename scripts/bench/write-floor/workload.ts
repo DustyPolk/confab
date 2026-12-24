@@ -59,7 +59,7 @@ export type Publishers = Record<
   | "publishMessageCreated"
   | "publishMessageDeleted"
   | "publishMessageEdited"
-  | "publishReactionUpdated"
+  | "publishMessageRefreshed"
   | "publishReadStateUpdated"
   | "publishReplyCreated",
   (...args: any[]) => void
@@ -205,7 +205,7 @@ export function createWorkload(
         const result = tx(() => (operation === "reaction.add" ? addReaction : removeReaction)(sql, input, NO_LIMIT, nowMs));
         expect(result, "ok", operation);
         if (result.status === "ok" && result.changed) {
-          hub.publishReactionUpdated(state, result.message.conversationId, result.message.id);
+          hub.publishMessageRefreshed(state, "reaction.updated", result.message.conversationId, result.message.id);
         } else {
           throw new Error(`${operation} did not change a Reaction`);
         }

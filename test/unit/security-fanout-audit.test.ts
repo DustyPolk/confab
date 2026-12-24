@@ -39,7 +39,7 @@ const {
   publishMessageEdited,
   publishNotificationPreferenceUpdated,
   publishPinUpdated,
-  publishReactionUpdated,
+  publishMessageRefreshed,
   publishReadStateUpdated,
   publishReplyCreated,
   publishUserUpdated,
@@ -254,7 +254,7 @@ describe("security audit: realtime fanout authorization", () => {
             : removeReaction(sql, { actingUserId: actor, messageId: target.id, emoji: "👍" }, BIG_LIMIT, tick()),
         );
         if (result.status === "ok" && result.changed) {
-          publishReactionUpdated(harness.state, result.message.conversationId, result.message.id);
+          publishMessageRefreshed(harness.state, "reaction.updated", result.message.conversationId, result.message.id);
           expectations.push({ type: "reaction.updated", messageId: target.id, audience: hasAccess(target.conversationId) });
         } else if (result.status !== "ok") {
           deniedChecks += 1;

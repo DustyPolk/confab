@@ -14,7 +14,7 @@ import type {
   MessageCreatedEvent,
   MessageDeletedEvent,
   MessageUpdatedEvent,
-  ReactionUpdatedEvent,
+  MessageRefreshedEvent,
   ReadStateUpdatedEvent,
 } from "../../src/shared/realtime";
 import { createConversationSyncEngine, type MarkedUnread } from "../../src/web/conversation-sync";
@@ -82,6 +82,8 @@ function makeMessage(overrides: Partial<Message> = {}): Message {
       : { replyCount: 0, lastReplyAt: null, lastReplyAuthor: null, version: 0 },
     reactions: [],
     reactionsVersion: 0,
+    linkPreview: null,
+    linkPreviewVersion: 0,
     threadParticipant: false,
     unreadReplyCount: 0,
     createdAt: "2026-12-16T12:00:00.000Z",
@@ -164,7 +166,7 @@ function messageDeleted(
   };
 }
 
-function reactionUpdated(message: Message): ReactionUpdatedEvent {
+function reactionUpdated(message: Message): MessageRefreshedEvent {
   return {
     type: "reaction.updated",
     payload: {
