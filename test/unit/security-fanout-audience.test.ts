@@ -359,6 +359,13 @@ const CASES: readonly AudienceCase[] = [
     staleCandidates: [],
   },
   {
+    name: "publishScheduledMessagesUpdated",
+    publish: ({ harness, id }) =>
+      hub.publishScheduledMessagesUpdated(harness.state, id.bob, { waiting: 2, failed: 1 }),
+    audience: { "scheduled-messages.updated": ["bob"] },
+    staleCandidates: [],
+  },
+  {
     name: "publishAlertSettingsUpdated",
     publish: ({ harness, id }) =>
       hub.publishAlertSettingsUpdated(harness.state, id.bob, {

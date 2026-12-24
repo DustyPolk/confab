@@ -77,6 +77,7 @@ Within the audience, every socket goes through the same check as before, in the 
 | `publishReadStateUpdated` | The reader's own usable sockets | every socket | the reader | same |
 | `publishNotificationPreferenceUpdated` | The User's own usable sockets | every socket | that User | same |
 | `publishLaterUpdated` (added later, so it has no "before") | not applicable | not applicable | that User | The User's own usable sockets |
+| `publishScheduledMessagesUpdated` (added later) | not applicable | not applicable | that User | The User's own usable sockets |
 | `publishUserUpdated` | Every usable socket | every socket | every socket | same |
 | `presence.updated` on connect and on last disconnect | Every usable socket | every socket | every socket | same (unchanged code) |
 | `session.revoked` on sign-out or deactivation (`closeSocketsForSession`, `closeSocketsForUser`) | That session's or User's sockets | tag lookup | tag lookup | same (unchanged code) |

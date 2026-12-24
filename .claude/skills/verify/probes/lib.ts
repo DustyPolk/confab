@@ -105,6 +105,14 @@ export async function buildWorld(app: RunningApp, mark: string, link?: string): 
   const { whiteboard } = await create(`/api/channels/${channelId}/whiteboards`, { name: `${mark} board` });
   const { note } = await create(`/api/channels/${channelId}/notes`, { name: `${mark} note` });
   const { webhook } = await create(`/api/channels/${channelId}/webhooks`, { name: `${mark} hook` });
+  const scheduled = await client.post("/api/scheduled-messages", {
+    json: {
+      conversationId: channelId,
+      body: `${mark} scheduled`,
+      sendAt: new Date(Date.now() + 86_400_000).toISOString(),
+      clientMessageId: randomUUID(),
+    },
+  });
   await create(`/api/conversations/${channelId}/pins`, { messageId: root.id });
 
   return {
@@ -124,6 +132,8 @@ export async function buildWorld(app: RunningApp, mark: string, link?: string): 
       whiteboardId: whiteboard.id,
       noteId: note.id,
       webhookId: webhook.id,
+      // Releases up to 0.8.0-beta.1, which the upgrade starts from, don't have the route.
+      ...(scheduled.status === 404 ? {} : { scheduledMessageId: ok(scheduled, 201).json<any>().scheduledMessage.id }),
       ...(preview === undefined ? {} : { previewId: preview.id }),
     },
   };

@@ -13,7 +13,8 @@ const changing = [
       !isSafeHttpMethod(method) ||
       path.split("/").includes("search") ||
       path === "/api/threads" ||
-      path.startsWith("/api/later"),
+      path.startsWith("/api/later") ||
+      path.startsWith("/api/scheduled-messages"),
   ).map(({ method, path }) => `${method} ${path}`),
   // Handled ahead of the route table (`handleRequest` in src/worker/app.ts).
   `POST ${BACKUP_STATUS_POST_PATH}`,

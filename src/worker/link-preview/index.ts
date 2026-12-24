@@ -2,9 +2,9 @@
 import { previewedLink } from "../../shared/link-preview";
 import type { Message } from "../../shared/api";
 import type { Env } from "../env";
-import type { ApiAuthContext } from "../http";
 import { logLinkPreview } from "../logging";
 import { generateId } from "../security/tokens";
+import type { Workspace } from "../workspace";
 import { putAvatarBytes as putPictureBytes } from "../storage/attachments";
 import { areLinkPreviewsOn, fetchableAddress } from "./address";
 import { fetchPreview, type PreviewPicture } from "./fetch";
@@ -13,7 +13,18 @@ import { fetchPreview, type PreviewPicture } from "./fetch";
 const MAX_AT_ONCE = 8;
 let running = 0;
 
-type Context = { readonly env: Env } & Pick<ApiAuthContext, "ctx" | "workspace">;
+/** What a sender needs: a route handler has it, and so has the Workspace Durable Object itself. */
+interface Context {
+  readonly env: Env;
+  readonly ctx: Pick<ExecutionContext, "waitUntil">;
+  readonly workspace: Pick<
+    Workspace,
+    | "wantsLinkPreview"
+    | "addLinkPreview"
+    | "reserveLinkPreviewPicture"
+    | "discardPendingAvatar"
+  >;
+}
 
 /**
  * Adds the preview of a Message's link after the response is sent. One that is

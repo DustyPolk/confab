@@ -84,6 +84,18 @@ describe("Drafts", () => {
     expect(saved).toEqual([{ ...main("a"), body: "typed here" }]);
   });
 
+  it("removes what was sent, unless other text was written since", () => {
+    const listener = vi.fn();
+    drafts.set(thread("a"), "tomorrow");
+    drafts.subscribe(listener);
+    drafts.clearSent(thread("a"), "tomorrow");
+    expect(drafts.get(thread("a"))).toBe("");
+    expect(listener).toHaveBeenCalledWith({ ...thread("a"), body: "" });
+    drafts.set(thread("a"), "something new");
+    drafts.clearSent(thread("a"), "tomorrow");
+    expect(drafts.get(thread("a"))).toBe("something new");
+  });
+
   it("lets go of a Conversation that the Member lost, without saving what waited", () => {
     drafts.set(main("a"), "one");
     drafts.set(thread("a"), "two");

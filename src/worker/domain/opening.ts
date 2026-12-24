@@ -21,6 +21,7 @@ import { listDirectoryMembers } from "./members";
 import { listMessages } from "./messages";
 import { readAdminResetNotice } from "./password-resets";
 import { listConversationPins } from "./pins";
+import { readScheduledMessageCounts } from "./scheduled-messages";
 import type { DomainSqlStorage } from "./sql-storage";
 import { getThread } from "./threads";
 import { readTwoFactorState } from "./two-factor";
@@ -110,6 +111,7 @@ export function openConfab(
     twoFactor: readTwoFactorState(sql, { userId: actingUserId, sessionId: session.sessionId }, nowMs),
     conversations: { conversations },
     laterIds: { messageIds: later.messageIds, reminders: later.reminders },
+    scheduledMessageCounts: readScheduledMessageCounts(sql, actingUserId),
     customStatuses: { customStatuses: statuses.customStatuses },
     alertSettings: { alertSettings: readAlertSettings(sql, actingUserId) },
     customEmoji: { customEmoji: customEmoji.customEmoji },

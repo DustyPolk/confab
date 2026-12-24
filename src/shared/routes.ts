@@ -18,6 +18,7 @@ export const MENTIONS_PATH = "/mentions";
 /** The Threads that the Member takes part in. */
 export const THREADS_PATH = "/threads";
 export const LATER_PATH = "/later";
+export const SCHEDULED_PATH = "/scheduled";
 /** Everyone's Custom emoji, and where one is added. */
 export const CUSTOM_EMOJI_PATH = "/emoji";
 export const SEARCH_PATH = "/search";
@@ -73,6 +74,7 @@ export type AppRoute =
   | { kind: "mentions" }
   | { kind: "threads" }
   | { kind: "later" }
+  | { kind: "scheduled" }
   | { kind: "custom_emoji" }
   | { kind: "search"; query: string }
   | { kind: "channel_directory" }
@@ -411,6 +413,8 @@ export function parseAppRoute(pathname: string, search = ""): AppRoute {
       return { kind: "threads" };
     case LATER_PATH:
       return { kind: "later" };
+    case SCHEDULED_PATH:
+      return { kind: "scheduled" };
     case CUSTOM_EMOJI_PATH:
       return { kind: "custom_emoji" };
     case SEARCH_PATH:

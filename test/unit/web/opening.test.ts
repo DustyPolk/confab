@@ -44,6 +44,7 @@ const answer = {
   session: {},
   conversations: { conversations: [] },
   laterIds: { messageIds: [], reminders: [] },
+  scheduledMessageCounts: { waiting: 0, failed: 0 },
   customStatuses: { customStatuses: [] },
   channels: null,
   conversation: {

@@ -863,6 +863,8 @@ export interface InsertMessageInConversationInput {
   onlineUserIds?: ReadOnlineUserIds;
   /** The author is a webhook, which mentions nobody and takes part in no Thread. */
   fromWebhook?: boolean;
+  /** How far the author had read, when they wrote it earlier than now. */
+  seenSequence?: number;
 }
 
 export type InsertMessageInConversationResult =
@@ -974,7 +976,8 @@ export function insertMessageInConversation(
     );
   }
   const threadRootId = input.rootMessageId ?? input.messageId;
-  // A root or Reply author becomes a Thread participant at their own sequence;
+  // A root or Reply author becomes a Thread participant at their own sequence, or
+  // as far as they had read if they wrote it earlier;
   // existing participants keep their current read position and never move back.
   if (!input.fromWebhook) {
     registerThreadParticipant(sql, {
@@ -982,7 +985,7 @@ export function insertMessageInConversation(
       conversationId: input.conversationId,
       userId: input.actingUserId,
       source: input.rootMessageId === null ? "root_author" : "reply_author",
-      readSequence: sequence,
+      readSequence: input.seenSequence ?? sequence,
       nowMs,
     });
   }
@@ -1016,24 +1019,27 @@ export function insertMessageInConversation(
 export function sendMessage(
   sql: DomainSqlStorage,
   input: SendMessageInput,
-  rateLimit: RateLimitConfig,
+  /** Null for a Message whose sending was counted earlier. */
+  rateLimit: RateLimitConfig | null,
   nowMs: number = Date.now(),
   onlineUserIds: ReadOnlineUserIds = () => new Set(),
 ): SendMessageResult {
   if (!isActiveMember(sql, input.actingUserId)) {
     return { status: "forbidden" };
   }
-  const rate = consumeRateLimit(
-    sql,
-    {
-      bucket: messageSendRateLimitBucket(input.actingUserId),
-      maxAttempts: rateLimit.maxAttempts,
-      windowSeconds: rateLimit.windowSeconds,
-    },
-    nowMs,
-  );
-  if (!rate.allowed) {
-    return { status: "rate_limited", retryAfterSeconds: rate.retryAfterSeconds };
+  if (rateLimit !== null) {
+    const rate = consumeRateLimit(
+      sql,
+      {
+        bucket: messageSendRateLimitBucket(input.actingUserId),
+        maxAttempts: rateLimit.maxAttempts,
+        windowSeconds: rateLimit.windowSeconds,
+      },
+      nowMs,
+    );
+    if (!rate.allowed) {
+      return { status: "rate_limited", retryAfterSeconds: rate.retryAfterSeconds };
+    }
   }
 
   const access = checkConversationPostAccess(sql, input.conversationId, input.actingUserId);

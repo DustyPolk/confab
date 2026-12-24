@@ -39,6 +39,7 @@ import { DirectMessagePage } from "./DirectMessagePage";
 import {
   AtSignIcon,
   BookmarkIcon,
+  ClockIcon,
   BellIcon,
   BellOffIcon,
   ChevronDownIcon,
@@ -74,6 +75,7 @@ import {
   ChannelDirectoryPage,
   CustomEmojiPage,
   LaterListPage,
+  ScheduledMessagesPage,
   loadLaterScreens,
   MentionsPage,
   NewDirectMessagePage,
@@ -94,6 +96,7 @@ import {
   LaterNoticeRegion,
   useLaterListSource,
 } from "./later-list";
+import { ScheduledFailedBadge, useScheduledMessageCounts } from "./scheduled-messages";
 import { LeaveChannelConfirm } from "./LeaveChannelConfirm";
 import { DraftMark } from "./DraftMark";
 import type { Drafts } from "./drafts";
@@ -129,6 +132,7 @@ import {
   HOME_PATH,
   CUSTOM_EMOJI_PATH,
   LATER_PATH,
+  SCHEDULED_PATH,
   THREADS_PATH,
   MENTIONS_PATH,
   SEARCH_PATH,
@@ -232,7 +236,7 @@ const MENU_ERROR_VISIBLE_MS = 5000;
 
 /**
  * Two-column authenticated shell:
- * - Workspace sidebar: Workspace `<h1>`, Quick Switcher trigger, Message search, Threads, Mentions, Later,
+ * - Workspace sidebar: Workspace `<h1>`, Quick Switcher trigger, Message search, Threads, Mentions, Later, Scheduled,
  *   Channels, Direct messages, Admin links, and the Account and Theme footer.
  * - Main Conversation / view canvas (`<main className="shell-main">`).
  *
@@ -279,6 +283,7 @@ export function AppShell({
   const isMentionsView = route.kind === "mentions";
   const isThreadsView = route.kind === "threads";
   const isLaterView = route.kind === "later";
+  const isScheduledView = route.kind === "scheduled";
   const isEmojiView = route.kind === "custom_emoji";
   const isSearchView = route.kind === "search";
   const searchQuery = route.kind === "search" ? route.query : "";
@@ -292,6 +297,7 @@ export function AppShell({
     isThreadsView ||
     isMentionsView ||
     isLaterView ||
+    isScheduledView ||
     isEmojiView ||
     isSearchView ||
     isNewDmView;
@@ -415,6 +421,14 @@ export function AppShell({
     conversationsRefreshedAt === null ? null : conversations,
     onSignedOut,
     () => notifiesRef.current(),
+  );
+
+  const scheduledCounts = useScheduledMessageCounts(opened, onSignedOut, () =>
+    laterList.announce({
+      text: "A scheduled message could not be sent.",
+      failed: true,
+      path: SCHEDULED_PATH,
+    }),
   );
 
   const {
@@ -951,6 +965,8 @@ export function AppShell({
       title = `Threads · ${workspace.name} · Confab`;
     } else if (isLaterView) {
       title = `Later · ${workspace.name} · Confab`;
+    } else if (isScheduledView) {
+      title = `Scheduled · ${workspace.name} · Confab`;
     } else if (isEmojiView) {
       title = `Custom emoji · ${workspace.name} · Confab`;
     } else if (isSearchView) {
@@ -978,6 +994,7 @@ export function AppShell({
     isMentionsView,
     isThreadsView,
     isLaterView,
+    isScheduledView,
     isEmojiView,
     isSearchView,
     isNewDmView,
@@ -1318,6 +1335,24 @@ export function AppShell({
                     </a>
                     <LaterDueBadge />
                   </li>
+                  {isScheduledView || scheduledCounts.waiting + scheduledCounts.failed > 0 ? (
+                    <li
+                      className={`channel-item${isScheduledView ? " channel-item--active" : ""}`}
+                    >
+                      <a
+                        className="channel-link"
+                        href={SCHEDULED_PATH}
+                        aria-current={isScheduledView ? "page" : undefined}
+                        onClick={(event) => handleNavClick(event, SCHEDULED_PATH)}
+                      >
+                        <span className="channel-link-icon">
+                          <ClockIcon size={15} />
+                        </span>
+                        <span className="channel-link-label">Scheduled</span>
+                      </a>
+                      <ScheduledFailedBadge failed={scheduledCounts.failed} />
+                    </li>
+                  ) : null}
                 </ul>
               </nav>
 
@@ -1731,6 +1766,14 @@ export function AppShell({
                 />
               ) : isLaterView ? (
                 <LaterListPage
+                  session={session}
+                  conversations={conversationsRefreshedAt === null ? null : conversations}
+                  joinedChannels={joinedChannels}
+                  onNavigate={onNavigate}
+                  onSignedOut={onSignedOut}
+                />
+              ) : isScheduledView ? (
+                <ScheduledMessagesPage
                   session={session}
                   conversations={conversationsRefreshedAt === null ? null : conversations}
                   joinedChannels={joinedChannels}

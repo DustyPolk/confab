@@ -2493,6 +2493,39 @@ export const MIGRATIONS: readonly Migration[] = [
           FROM r2_delete_grace`,
     ],
   },
+  {
+    version: 48,
+    name: "scheduled_messages",
+    statements: [
+      // Messages that wait for their time. A row goes away in the transaction that
+      // sends its Message. failure says why the last try did not work; such a row
+      // waits for the Member, not for its time. seen_sequence is the newest Message of
+      // the Conversation when it was scheduled: what came later, its author may not have read.
+      `CREATE TABLE scheduled_messages (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id),
+        conversation_id TEXT NOT NULL REFERENCES conversations(id),
+        root_message_id TEXT REFERENCES messages(id),
+        body TEXT NOT NULL CHECK (body <> ''),
+        client_message_id TEXT NOT NULL,
+        send_at TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        seen_sequence INTEGER NOT NULL,
+        failure TEXT CHECK (
+          failure IN ('no_access', 'archived', 'no_recipient', 'thread_deleted', 'failed')
+        ),
+        UNIQUE (user_id, client_message_id)
+      )`,
+      `CREATE INDEX scheduled_messages_waiting_idx ON scheduled_messages(send_at)
+        WHERE failure IS NULL`,
+      `CREATE TRIGGER scheduled_messages_limit
+      BEFORE INSERT ON scheduled_messages
+      WHEN (SELECT COUNT(*) FROM scheduled_messages WHERE user_id = NEW.user_id) >= 100
+      BEGIN
+        SELECT RAISE(ABORT, 'a Member can have at most 100 scheduled Messages');
+      END`,
+    ],
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

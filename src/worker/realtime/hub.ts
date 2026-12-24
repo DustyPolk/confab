@@ -24,6 +24,7 @@ import type {
   MemberDirectoryEntry,
   Message,
   NotificationPreferenceLevel,
+  ScheduledMessageCounts,
   ThreadReadState,
   ThreadSummary,
 } from "../../shared/api";
@@ -59,6 +60,7 @@ import {
   type PresenceStatus,
   type RealtimeRevocationReason,
   type LaterUpdatedPayload,
+  type ScheduledMessagesUpdatedEvent,
 } from "../../shared/realtime";
 import { readSessionDevice } from "../auth/device";
 import { buildSessionCookie, readSessionToken } from "../auth/session";
@@ -1182,6 +1184,22 @@ export function publishAlertSettingsUpdated(
 export function publishCustomEmojiEvent(state: DurableObjectState, event: CustomEmojiEvent): void {
   const payload = JSON.stringify(event);
   deliverToAudience(state, { kind: "workspace" }, () => () => [payload]);
+}
+
+/** Publishes `scheduled-messages.updated` strictly to every active socket of the Member they belong to. */
+export function publishScheduledMessagesUpdated(
+  state: DurableObjectState,
+  userId: string,
+  { waiting, failed }: ScheduledMessageCounts,
+): void {
+  const event: ScheduledMessagesUpdatedEvent = {
+    type: "scheduled-messages.updated",
+    payload: { waiting, failed },
+  };
+  const payload = JSON.stringify(event);
+  deliverToAudience(state, { kind: "users", userIds: [userId] }, () => (candidateUserId) =>
+    candidateUserId === userId ? [payload] : [],
+  );
 }
 
 /** Publishes `later.updated` strictly to every active socket of the Member whose list changed. */

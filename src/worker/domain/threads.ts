@@ -205,6 +205,11 @@ export interface SendReplyInput {
   /** Ordered pending Attachment IDs to claim atomically with this Reply. */
   attachmentIds: string[];
   clientMessageId: string;
+  /**
+   * How far the author had read when they wrote it, if that was not just now.
+   * A new participant starts there, so that later Replies stay unread.
+   */
+  seenSequence?: number;
 }
 
 export type SendReplyResult =
@@ -234,23 +239,26 @@ export type SendReplyResult =
 export function sendReply(
   sql: DomainSqlStorage,
   input: SendReplyInput,
-  rateLimit: RateLimitConfig,
+  /** Null for a Message whose sending was counted earlier. */
+  rateLimit: RateLimitConfig | null,
   nowMs: number = Date.now(),
 ): SendReplyResult {
   if (!isActiveMember(sql, input.actingUserId)) {
     return { status: "forbidden" };
   }
-  const rate = consumeRateLimit(
-    sql,
-    {
-      bucket: messageSendRateLimitBucket(input.actingUserId),
-      maxAttempts: rateLimit.maxAttempts,
-      windowSeconds: rateLimit.windowSeconds,
-    },
-    nowMs,
-  );
-  if (!rate.allowed) {
-    return { status: "rate_limited", retryAfterSeconds: rate.retryAfterSeconds };
+  if (rateLimit !== null) {
+    const rate = consumeRateLimit(
+      sql,
+      {
+        bucket: messageSendRateLimitBucket(input.actingUserId),
+        maxAttempts: rateLimit.maxAttempts,
+        windowSeconds: rateLimit.windowSeconds,
+      },
+      nowMs,
+    );
+    if (!rate.allowed) {
+      return { status: "rate_limited", retryAfterSeconds: rate.retryAfterSeconds };
+    }
   }
 
   const access = checkConversationPostAccess(sql, input.conversationId, input.actingUserId);
@@ -273,6 +281,7 @@ export function sendReply(
       body: input.body,
       attachmentIds: input.attachmentIds,
       clientMessageId: input.clientMessageId,
+      seenSequence: input.seenSequence,
     },
     nowMs,
   );

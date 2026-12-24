@@ -374,7 +374,13 @@ import {
   type ThrottleBackupStatusInput,
 } from "./domain/backup-status";
 import type { BackupStatusPost } from "../shared/backup-status";
-import type { AdminResetNotice, AlertSettings, CustomStatus, Reminder } from "../shared/api";
+import type {
+  AdminResetNotice,
+  AlertSettings,
+  CustomStatus,
+  Reminder,
+  ScheduledMessageCounts,
+} from "../shared/api";
 import { alertsOffUntil } from "../shared/quiet-hours";
 import {
   changeAlertSettings as changeAlertSettingsInTransaction,
@@ -530,6 +536,7 @@ import {
   publishAlertSettingsUpdated,
   publishCustomEmojiEvent,
   publishLaterUpdated,
+  publishScheduledMessagesUpdated,
   publishNotificationPreferenceUpdated,
   publishPinUpdated,
   publishChannelContentEvent,
@@ -543,7 +550,29 @@ import {
 } from "./realtime/hub";
 import { BotWaits } from "./bot-waits";
 import { fireReminders, nextReminderAtMs } from "./domain/reminders";
-import { isPushEnabled, pushReminders } from "./push";
+import {
+  cancelScheduledMessage as cancelScheduledMessageInTransaction,
+  editScheduledMessage as editScheduledMessageInTransaction,
+  failScheduledMessage,
+  listDueScheduledMessages,
+  listScheduledMessages as listScheduledMessagesInTransaction,
+  nextScheduledMessageAtMs,
+  readScheduledMessageCounts,
+  scheduleMessage as scheduleMessageInTransaction,
+  sendDueScheduledMessage,
+  sendScheduledMessage as sendScheduledMessageInTransaction,
+  type CancelScheduledMessageResult,
+  type DeliveryContext,
+  type DueScheduledMessage,
+  type EditScheduledMessageInput,
+  type EditScheduledMessageResult,
+  type ListScheduledMessagesResult,
+  type ScheduleMessageInput,
+  type ScheduleMessageResult,
+  type SendScheduledMessageResult,
+} from "./domain/scheduled-messages";
+import { previewLinkOf } from "./link-preview";
+import { isPushEnabled, pushNewMessage, pushReminders } from "./push";
 import {
   confirmBotUpdates as confirmBotUpdatesInTransaction,
   listBotReaders,
@@ -600,7 +629,7 @@ import {
 import type { ChannelRefInput, ContentRefInput, RateLimited } from "./domain/channel-content";
 import { generateVapidKeys, type VapidKeys } from "./push/crypto";
 import type { PushTarget } from "./push/send";
-import { generateSetupToken, hashSetupToken } from "./security/tokens";
+import { generateId, generateSetupToken, hashSetupToken } from "./security/tokens";
 import { attachmentMaintenanceAt } from "../shared/attachments";
 import { REALTIME_CLOSE_REASONS, type ChannelContentEvent } from "../shared/realtime";
 
@@ -686,6 +715,49 @@ function laterEffects(
         ...PRUNE_RATE_LIMIT_BUCKETS,
       }
     : PRUNE_RATE_LIMIT_BUCKETS;
+}
+
+/** A change to a Member's Scheduled messages is told to that Member's own sockets, and nobody else's. */
+function scheduledMessagesUpdated(
+  userId: string,
+  counts: ScheduledMessageCounts,
+): RealtimePublishEffect {
+  return { kind: "scheduled-messages.updated", userId, counts };
+}
+
+/** After a change to one: tells the Member's tabs, and sets the alarm for its time. */
+function scheduledMessageEffects(
+  userId: string,
+  result: { status: string; counts?: ScheduledMessageCounts },
+): WorkspacePostCommitEffects {
+  return result.counts === undefined
+    ? PRUNE_RATE_LIMIT_BUCKETS
+    : {
+        publishRealtime: [scheduledMessagesUpdated(userId, result.counts)],
+        maintenance: "ensure_alarm",
+      };
+}
+
+/**
+ * What a Scheduled message that was sent changes: a new Message, like any other. Its author
+ * may not have seen the newest Replies of the Thread, so their tabs hear what is unread.
+ */
+function scheduledMessageSent(
+  sent: NonNullable<DueScheduledMessage["sent"]>,
+): RealtimePublishEffect[] {
+  if (sent.status !== "created") {
+    return [];
+  }
+  return "thread" in sent
+    ? [
+        { kind: "reply.created", input: { message: sent.message, rootThread: sent.thread } },
+        {
+          kind: "read-state.updated",
+          userId: sent.message.author.id,
+          readState: { conversationReadState: null, threadReadState: sent.threadState },
+        },
+      ]
+    : [{ kind: "message.created", input: { message: sent.message } }];
 }
 
 /** Tells every tab in the Workspace what a Member looks like now, Custom status included. */
@@ -849,6 +921,8 @@ function taskSavedEffects(result: TaskWriteResult): WorkspacePostCommitEffects {
  * is then set again for that time), and how long to wait after a failure.
  */
 const REMINDERS = { batch: 50, earlyMs: 1_000, retryMs: 30_000 } as const;
+/** The same for Scheduled messages, each of which is a whole Message to store and tell everyone about. */
+const SCHEDULED_MESSAGES = { batch: 20, earlyMs: 1_000, retryMs: 30_000 } as const;
 
 /**
  * The single Workspace Durable Object: the transaction boundary and single
@@ -863,6 +937,8 @@ export class Workspace extends DurableObject<Env> {
   private searchIndexRebuildLoggedAt = 0;
   /** After a failure to handle Reminders, when to try again. */
   private remindersRetryAt = 0;
+  /** The same for Scheduled messages. */
+  private scheduledMessagesRetryAt = 0;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -978,6 +1054,9 @@ export class Workspace extends DurableObject<Env> {
       case "later.updated":
         publishLaterUpdated(this.ctx, effect.userId, effect.change);
         return;
+      case "scheduled-messages.updated":
+        publishScheduledMessagesUpdated(this.ctx, effect.userId, effect.counts);
+        return;
       case "notification-preference.updated":
         publishNotificationPreferenceUpdated(
           this.ctx,
@@ -1064,7 +1143,8 @@ export class Workspace extends DurableObject<Env> {
   }
 
   /**
-   * Durable Object maintenance alarm: alerts Members whose Reminders came due,
+   * Durable Object maintenance alarm: sends the Scheduled messages whose time
+   * came, alerts Members whose Reminders came due,
    * runs one unit of an unfinished search
    * index rebuild, sweeps expired pending Attachments, prunes expired/revoked
    * sessions and expired rate-limit buckets, closes sockets whose session is
@@ -1072,9 +1152,80 @@ export class Workspace extends DurableObject<Env> {
    * deletions, then reschedules if work remains.
    */
   override async alarm(): Promise<void> {
+    await this.sendDueScheduledMessages();
     this.fireReminders();
     this.continueSearchIndexRebuild();
     await this.runMaintenance();
+  }
+
+  /**
+   * Sends one batch of the Scheduled messages whose time has come (ADR-0019),
+   * each in its own transaction, so that one that can't be sent holds up no
+   * other. What is left runs in the next alarm, which is set at once.
+   */
+  private async sendDueScheduledMessages(): Promise<void> {
+    if (Date.now() < this.scheduledMessagesRetryAt) {
+      return;
+    }
+    try {
+      const due = this.ctx.storage.transactionSync(() =>
+        listDueScheduledMessages(
+          this.ctx.storage.sql,
+          { limit: SCHEDULED_MESSAGES.batch },
+          Date.now() + SCHEDULED_MESSAGES.earlyMs,
+        ),
+      );
+      for (const id of due) {
+        await this.sendDueScheduledMessage(id);
+      }
+    } catch (error) {
+      this.scheduledMessagesRetryAt = Date.now() + SCHEDULED_MESSAGES.retryMs;
+      logWorkspaceError({ msg: "scheduled message failed", error });
+    }
+  }
+
+  private async sendDueScheduledMessage(id: string): Promise<void> {
+    let stored = false;
+    const effects = (due: DueScheduledMessage | null): WorkspacePostCommitEffects | undefined => {
+      stored = true;
+      return due === null
+        ? undefined
+        : {
+            publishRealtime: [
+              ...(due.sent === null ? [] : scheduledMessageSent(due.sent)),
+              scheduledMessagesUpdated(due.userId, due.counts),
+            ],
+          };
+    };
+    try {
+      const due = await this.runner.run(
+        (sql, nowMs) =>
+          sendDueScheduledMessage(sql, id, this.deliveryContext(sql, nowMs), {
+            dueBeforeMs: nowMs + SCHEDULED_MESSAGES.earlyMs,
+            nowMs,
+          }),
+        effects,
+      );
+      const sent = due?.sent;
+      if (sent?.status === "created") {
+        const context = { env: this.env, ctx: this.ctx, workspace: this };
+        pushNewMessage(context, sent.message.id);
+        previewLinkOf(context, sent.message);
+      }
+    } catch (error) {
+      if (stored) {
+        throw error;
+      }
+      logWorkspaceError({ msg: "scheduled message failed", error });
+      await this.runner.run((sql) => failScheduledMessage(sql, id, "failed"), effects);
+    }
+  }
+
+  private deliveryContext(sql: SqlStorage, nowMs: number): DeliveryContext {
+    return {
+      messageId: generateId("msg"),
+      onlineUserIds: () => readOnlineUserIds(this.ctx, sql, nowMs),
+    };
   }
 
   /**
@@ -1184,14 +1335,18 @@ export class Workspace extends DurableObject<Env> {
 
   /**
    * When the alarm has to run for work that can't wait for a sweep: the next
-   * Reminder or the next unit of a search index rebuild. Null for neither.
+   * Reminder, Scheduled message, or unit of a search index rebuild. Null for none.
    */
   private dueWorkAt(sql: SqlStorage, nowMs: number): number | null {
     const reminderAt = nextReminderAtMs(sql);
+    const scheduledAt = nextScheduledMessageAtMs(sql);
     const times = [
       this.searchIndexRebuildDueAt(sql, nowMs),
       // Never this very moment, for the reason below.
       reminderAt === null ? null : Math.max(nowMs + 1, reminderAt, this.remindersRetryAt),
+      scheduledAt === null
+        ? null
+        : Math.max(nowMs + 1, scheduledAt, this.scheduledMessagesRetryAt),
     ].filter((at): at is number => at !== null);
     return times.length === 0 ? null : Math.min(...times);
   }
@@ -1209,7 +1364,7 @@ export class Workspace extends DurableObject<Env> {
   }
 
   /**
-   * Ensures a maintenance alarm is scheduled while Reminders, pending Attachment/Avatar
+   * Ensures a maintenance alarm is scheduled while Reminders, Scheduled messages, pending Attachment/Avatar
    * expiry, queued R2 cleanup, sessions, or rate-limit buckets exist. Never
    * pushes an earlier existing alarm later.
    */
@@ -1293,7 +1448,7 @@ export class Workspace extends DurableObject<Env> {
     } catch (error) {
       logWorkspaceError({ msg: "attachment maintenance failed", error });
       try {
-        // Retry the sweep at its interval, but keep Reminders on time and an
+        // Retry the sweep at its interval, but keep Reminders and Scheduled messages on time and an
         // unfinished rebuild moving at its own pace.
         const nowMs = Date.now();
         const sweepAt = attachmentMaintenanceAt(nowMs, resolveAttachmentCleanupSweepSeconds(this.env));
@@ -2544,6 +2699,94 @@ export class Workspace extends DurableObject<Env> {
           removeFromLaterInTransaction(sql, input),
         ),
       (result) => laterEffects(input, result, false),
+    );
+  }
+
+  /** The acting Member's own Scheduled messages. */
+  async listScheduledMessages(
+    actingUserId: string,
+  ): Promise<ListScheduledMessagesResult | RateLimited> {
+    return this.runner.run(
+      (sql, nowMs) =>
+        this.limited(sql, "laterRead", actingUserId, nowMs, () =>
+          listScheduledMessagesInTransaction(sql, actingUserId),
+        ),
+      () => PRUNE_RATE_LIMIT_BUCKETS,
+    );
+  }
+
+  /** How many Scheduled messages the acting Member has. */
+  async countScheduledMessages(
+    actingUserId: string,
+  ): Promise<{ status: "ok"; counts: ScheduledMessageCounts } | RateLimited> {
+    return this.runner.run(
+      (sql, nowMs) =>
+        this.limited(sql, "laterRead", actingUserId, nowMs, () => ({
+          status: "ok" as const,
+          counts: readScheduledMessageCounts(sql, actingUserId),
+        })),
+      () => PRUNE_RATE_LIMIT_BUCKETS,
+    );
+  }
+
+  /** Schedules a Message. It counts as sent now for the rate limit, and not again at its time. */
+  async scheduleMessage(input: ScheduleMessageInput): Promise<ScheduleMessageResult | RateLimited> {
+    return this.runner.run(
+      (sql, nowMs) =>
+        this.limited(sql, "messageSend", input.actingUserId, nowMs, () =>
+          scheduleMessageInTransaction(sql, input, nowMs),
+        ),
+      (result) => scheduledMessageEffects(input.actingUserId, result),
+    );
+  }
+
+  /** Changes the text or the time of the acting Member's own Scheduled message. */
+  async editScheduledMessage(
+    input: EditScheduledMessageInput,
+  ): Promise<EditScheduledMessageResult | RateLimited> {
+    return this.runner.run(
+      (sql, nowMs) =>
+        this.limited(sql, "messageEdit", input.actingUserId, nowMs, () =>
+          editScheduledMessageInTransaction(sql, input, nowMs),
+        ),
+      (result) => scheduledMessageEffects(input.actingUserId, result),
+    );
+  }
+
+  /** Deletes the acting Member's own Scheduled message. */
+  async cancelScheduledMessage(input: {
+    actingUserId: string;
+    id: string;
+  }): Promise<CancelScheduledMessageResult | RateLimited> {
+    return this.runner.run(
+      (sql, nowMs) =>
+        this.limited(sql, "messageDelete", input.actingUserId, nowMs, () =>
+          cancelScheduledMessageInTransaction(sql, input),
+        ),
+      (result) => scheduledMessageEffects(input.actingUserId, result),
+    );
+  }
+
+  /** Sends the acting Member's own Scheduled message now. */
+  async sendScheduledMessage(input: {
+    actingUserId: string;
+    id: string;
+  }): Promise<SendScheduledMessageResult> {
+    return this.runner.run(
+      (sql, nowMs) =>
+        this.limited(sql, "messageSend", input.actingUserId, nowMs, () =>
+          sendScheduledMessageInTransaction(sql, input, this.deliveryContext(sql, nowMs), nowMs),
+        ),
+      (result) =>
+        result.status === "created" || result.status === "replayed"
+          ? {
+              publishRealtime: [
+                ...scheduledMessageSent(result),
+                scheduledMessagesUpdated(input.actingUserId, result.counts),
+              ],
+              ...PRUNE_RATE_LIMIT_BUCKETS,
+            }
+          : PRUNE_RATE_LIMIT_BUCKETS,
     );
   }
 

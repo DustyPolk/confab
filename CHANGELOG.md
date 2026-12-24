@@ -12,7 +12,7 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 ### Upgrade notes
 
 - **Take and check a backup first. You can't go back by starting the older version.** The database
-  migrates from schema 46 to 47 (Migration 47: Link previews).
+  migrates from schema 46 to 48 (Migration 47: Link previews; Migration 48: Scheduled messages).
 - **Check out the new release before you upgrade, as the upgrade steps say.** Older backup scripts don't know the
   pictures of Link previews. They refuse to back up the migrated database and say "Upgrade the backup scripts".
 
@@ -22,6 +22,10 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   off. Off by default, because the server fetches the pages: set `LINK_PREVIEWS=true` and turn on the
   `compose.email.yaml` override. See ADR-0018.
 - A web address in a Message is a link, also when it is typed or pasted as it is.
+- **Scheduled messages.** The clock beside the message box sends your text at a time you choose, up to a year ahead, also
+  while your app is closed. "Scheduled" in the sidebar lists what waits, where you can change it, send it now, or delete
+  it. Nobody else sees it before. One that can't be sent, for example because you left the Channel, stays there with the
+  reason. Text only: files can't be scheduled. See ADR-0019.
 
 ### Changed
 

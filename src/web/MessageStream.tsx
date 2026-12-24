@@ -20,7 +20,9 @@ import type {
   MessageAuthor,
 } from "../shared/api";
 import { extractMentions, requestedChannelMention } from "../shared/mentions";
+import type { ScheduleMessageValues } from "../shared/scheduled-messages";
 import { validateMessageComposition } from "../shared/validation";
+import { ApiRequestError, actionErrorMessage, scheduleMessage } from "./api";
 import { useConnection } from "./connection";
 import { AttachmentDraftList, AttachmentPickerButton } from "./AttachmentComposer";
 import {
@@ -44,7 +46,7 @@ import {
   type StreamNewerSnapshot,
   type StreamOlderSnapshot,
 } from "./conversation-sync";
-import type { DraftPlace } from "./drafts";
+import { isSamePlace, type DraftPlace } from "./drafts";
 import { useDrafts } from "./drafts-context";
 import {
   AtSignIcon,
@@ -61,6 +63,12 @@ import {
   StrikethroughIcon,
   TitleIcon,
 } from "./Icons";
+import { useLaterList } from "./later-list";
+import { ReminderDialog } from "./ReminderDialog";
+import { reminderText } from "./reminder-times";
+import { SCHEDULED_PATH } from "./router";
+import { ScheduleButton } from "./scheduled-messages";
+import { createClientMessageId } from "../shared/messages";
 import { asksBeforeAlerting, type ChannelAudience } from "./channel-alert";
 import { ChannelMentionDialog } from "./ChannelMentionDialog";
 import { MentionSuggestions, useMentionAutocomplete } from "./MentionAutocomplete";
@@ -220,6 +228,13 @@ export interface UseMessageComposerOptions {
   onSend: (input: SendMessageCommand) => Promise<void>;
 }
 
+const SCHEDULE_FAILED = "Could not schedule the message. Please try again.";
+/**
+ * The last one that got no yes. The server may have it all the same, so trying it again, also
+ * for another time or after coming back to the Conversation, must name the same one.
+ */
+let lastUnscheduled: ScheduleMessageValues | null = null;
+
 export interface MessageStreamComposerController {
   draft: string;
   /** Whether the text is kept when the composer goes away. */
@@ -232,8 +247,13 @@ export interface MessageStreamComposerController {
   attachmentDrafts: AttachmentDraftController;
   mention: ReturnType<typeof useMentionAutocomplete>;
   submit: () => void;
+  /** Sends the text at that time instead. Null where nothing can be scheduled. */
+  schedule: ((at: Date) => void) | null;
+  /** Whether the dialog that asks for a time to schedule at is open. */
+  pickingTime: boolean;
+  setPickingTime: (picking: boolean) => void;
   /** The Channel-wide Mention that waits for a yes before the Message is sent. */
-  channelAlert: { mention: ChannelMention; audience: ChannelAudience } | null;
+  channelAlert: { mention: ChannelMention; audience: ChannelAudience; scheduled: boolean } | null;
   confirmChannelAlert: () => void;
   cancelChannelAlert: () => void;
   applyFormat: (action: MarkdownFormatAction) => void;
@@ -274,7 +294,10 @@ export function useMessageComposer({
     [drafts],
   );
   const [bodyError, setBodyError] = useState<string | null>(null);
-  const [askedMention, setAskedMention] = useState<ChannelMention | null>(null);
+  const [asked, setAsked] = useState<{ mention: ChannelMention; at: Date | null } | null>(null);
+  const [scheduling, setScheduling] = useState(false);
+  const [pickingTime, setPickingTime] = useState(false);
+  const later = useLaterList();
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   /** Whether a send from this composer still has to give the focus back. */
   const returnFocusRef = useRef(false);
@@ -287,13 +310,14 @@ export function useMessageComposer({
   useEffect(() => {
     showDraft(savedDraft());
     setBodyError(null);
-    setAskedMention(null);
+    setAsked(null);
+    setPickingTime(false);
     returnFocusRef.current = false;
     // Leaving the composer is a pause in typing too.
     return () => drafts.save();
   }, [drafts, resetKey]);
   // The question is about the text it was asked for. Other text needs its own.
-  useEffect(() => setAskedMention(null), [draft]);
+  useEffect(() => setAsked(null), [draft]);
   // The Draft was sent, or changed, in another tab.
   useEffect(
     () =>
@@ -314,23 +338,71 @@ export function useMessageComposer({
   // gives it back. Somebody who focused something else in the meantime stays there, and a
   // phone's keyboard is left as it was.
   useEffect(() => {
-    if (sending || !returnFocusRef.current) {
+    if (sending || scheduling || !returnFocusRef.current) {
       return;
     }
     returnFocusRef.current = false;
     if (!isTouchPrimary() && (document.activeElement === null || document.activeElement === document.body)) {
       textareaRef.current?.focus({ preventScroll: true });
     }
-  }, [sending]);
+  }, [sending, scheduling]);
 
-  const composerDisabled = sending || disabled;
+  const composerDisabled = sending || scheduling || disabled;
   // Without the server, a Message can be written but not sent.
   const { serverReached } = useConnection();
   const sendDisabled = composerDisabled || !serverReached || attachmentDrafts.uploading || attachmentDrafts.hasFailed;
 
-  const handleSend = useCallback(async (confirmed = false): Promise<void> => {
-    setAskedMention(null);
+  const handleSchedule = useCallback(
+    async (place: DraftPlace, text: string, body: string, at: Date): Promise<void> => {
+      const { conversationId, threadRootId: rootMessageId } = place;
+      const sendAt = at.toISOString();
+      const tried = lastUnscheduled;
+      const input: ScheduleMessageValues =
+        tried !== null &&
+        tried.conversationId === conversationId &&
+        tried.rootMessageId === rootMessageId &&
+        tried.body === body
+          ? { ...tried, sendAt }
+          : { conversationId, rootMessageId, body, sendAt, clientMessageId: createClientMessageId() };
+      lastUnscheduled = input;
+      returnFocusRef.current = true;
+      setScheduling(true);
+      try {
+        await scheduleMessage(input);
+        lastUnscheduled = null;
+        // Kept until here: a Message that can't be scheduled must not be lost.
+        drafts.clearSent(place, text);
+        later?.announce({
+          text: `Scheduled for ${reminderText(sendAt)}.`,
+          failed: false,
+          path: SCHEDULED_PATH,
+        });
+      } catch (caught) {
+        if (caught instanceof ApiRequestError && caught.status === 401) {
+          onUnauthorized();
+          return;
+        }
+        const problem = actionErrorMessage(caught, SCHEDULE_FAILED);
+        if (textareaRef.current !== null && isSamePlace(draftPlaceRef.current, place)) {
+          setBodyError(problem);
+        } else {
+          // They went elsewhere, and must not believe that it will be sent.
+          later?.announce({ text: `Your message was not scheduled. ${problem}`, failed: true });
+        }
+      } finally {
+        setScheduling(false);
+      }
+    },
+    [drafts, later, onUnauthorized],
+  );
+
+  /** Sends now, or at `at`. */
+  const handleSend = useCallback(async (at: Date | null, confirmed = false): Promise<void> => {
+    setAsked(null);
     if (sendDisabled) {
+      if (at !== null) {
+        setBodyError(SCHEDULE_FAILED);
+      }
       return;
     }
     const uploadedAttachments = attachmentDrafts.attachments.flatMap((item) =>
@@ -346,15 +418,21 @@ export function useMessageComposer({
     if (!confirmed && channelAudience !== null && asksBeforeAlerting(channelAudience)) {
       const channelMention = requestedChannelMention(extractMentions(validation.value));
       if (channelMention !== null) {
-        setAskedMention(channelMention);
+        setAsked({ mention: channelMention, at });
         return;
       }
+    }
+    if (at !== null) {
+      if (draftPlaceRef.current !== null) {
+        await handleSchedule(draftPlaceRef.current, draft, validation.value, at);
+      }
+      return;
     }
     setDraft("");
     attachmentDrafts.clear();
     returnFocusRef.current = true;
     await onSend({ body: validation.value, attachments: uploadedAttachments });
-  }, [sendDisabled, attachmentDrafts, draft, setDraft, onSend, channelAudience]);
+  }, [sendDisabled, attachmentDrafts, draft, setDraft, onSend, channelAudience, handleSchedule]);
 
   const mention = useMentionAutocomplete({
     listboxId: mentionListboxId,
@@ -474,7 +552,7 @@ export function useMessageComposer({
         return;
       }
       event.preventDefault();
-      void handleSend();
+      void handleSend(null);
     },
     [mention, applyFormat, handleSend],
   );
@@ -495,13 +573,16 @@ export function useMessageComposer({
   );
 
   const submit = useCallback((): void => {
-    void handleSend();
+    void handleSend(null);
+  }, [handleSend]);
+  const schedule = useCallback((at: Date): void => {
+    void handleSend(at);
   }, [handleSend]);
 
   const confirmChannelAlert = useCallback((): void => {
-    void handleSend(true);
-  }, [handleSend]);
-  const cancelChannelAlert = useCallback((): void => setAskedMention(null), []);
+    void handleSend(asked?.at ?? null, true);
+  }, [handleSend, asked]);
+  const cancelChannelAlert = useCallback((): void => setAsked(null), []);
 
   return {
     draft,
@@ -514,10 +595,13 @@ export function useMessageComposer({
     attachmentDrafts,
     mention,
     submit,
+    schedule: draftPlace === null ? null : schedule,
+    pickingTime,
+    setPickingTime,
     channelAlert:
-      askedMention === null || channelAudience === null
+      asked === null || channelAudience === null
         ? null
-        : { mention: askedMention, audience: channelAudience },
+        : { mention: asked.mention, audience: channelAudience, scheduled: asked.at !== null },
     confirmChannelAlert,
     cancelChannelAlert,
     applyFormat,
@@ -660,6 +744,9 @@ export function MessageStreamComposer({
     attachmentDrafts,
     mention,
     submit,
+    schedule,
+    pickingTime,
+    setPickingTime,
     channelAlert,
     confirmChannelAlert,
     cancelChannelAlert,
@@ -762,6 +849,15 @@ export function MessageStreamComposer({
           {...channelAlert}
           onConfirm={confirmChannelAlert}
           onCancel={cancelChannelAlert}
+        />
+      ) : null}
+      {pickingTime && schedule !== null ? (
+        <ReminderDialog
+          current={null}
+          title="Schedule message"
+          submitLabel="Schedule"
+          onChoose={schedule}
+          onClose={() => setPickingTime(false)}
         />
       ) : null}
       <form
@@ -966,6 +1062,22 @@ export function MessageStreamComposer({
               >
                 <AtSignIcon size={16} />
               </button>
+              {schedule !== null ? (
+                <ScheduleButton
+                  disabled={
+                    sendDisabled ||
+                    draft.trim() === "" ||
+                    attachmentDrafts.attachments.length > 0
+                  }
+                  title={
+                    attachmentDrafts.attachments.length > 0
+                      ? "Files can’t be scheduled"
+                      : "Schedule message"
+                  }
+                  onSchedule={schedule}
+                  onPickTime={() => setPickingTime(true)}
+                />
+              ) : null}
             </div>
             <button
               className="composer-send-btn"

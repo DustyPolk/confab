@@ -15,11 +15,16 @@ export interface DraftPlace {
   readonly threadRootId: string | null;
 }
 
+export const isSamePlace = (left: DraftPlace | null, right: DraftPlace | null): boolean =>
+  left?.conversationId === right?.conversationId && left?.threadRootId === right?.threadRootId;
+
 export interface Drafts {
   /** The text at this place, or "" when there is none. */
   get(place: DraftPlace): string;
   /** Text without a visible character removes the Draft. */
   set(place: DraftPlace, body: string): void;
+  /** What was written there is on its way. A composer that is open there shows no text any more. */
+  clearSent(place: DraftPlace, body: string): void;
   /** Whether the Conversation's own composer has a Draft. Those of its Threads don't count. */
   has(conversationId: string): boolean;
   /** Tells when what `has` answers changed, and with the Draft when another tab changed one. */
@@ -93,27 +98,36 @@ export function createDrafts(options: {
     }
   }
 
+  function set({ conversationId, threadRootId }: DraftPlace, body: string): void {
+    const draft = { conversationId, threadRootId, body: body.trim().length === 0 ? "" : body };
+    const key = keyOf(draft);
+    const before = drafts.get(key)?.body ?? "";
+    if (draft.body === before) {
+      return;
+    }
+    unsaved.set(key, draft);
+    if (draft.body === "") {
+      drafts.delete(key);
+      // At once: a sent Message must not come back as a Draft.
+      save();
+    } else {
+      drafts.set(key, draft);
+      stopTimer();
+      timer = setTimeout(save, SAVE_DELAY_MS);
+    }
+    if (threadRootId === null && (before === "") !== (draft.body === "")) {
+      notify();
+    }
+  }
+
   return {
     get: (place) => drafts.get(keyOf(place))?.body ?? "",
-    set({ conversationId, threadRootId }, body) {
-      const draft = { conversationId, threadRootId, body: body.trim().length === 0 ? "" : body };
-      const key = keyOf(draft);
-      const before = drafts.get(key)?.body ?? "";
-      if (draft.body === before) {
-        return;
-      }
-      unsaved.set(key, draft);
-      if (draft.body === "") {
-        drafts.delete(key);
-        // At once: a sent Message must not come back as a Draft.
-        save();
-      } else {
-        drafts.set(key, draft);
-        stopTimer();
-        timer = setTimeout(save, SAVE_DELAY_MS);
-      }
-      if (threadRootId === null && (before === "") !== (draft.body === "")) {
-        notify();
+    set,
+    clearSent(place, body) {
+      // Other text was written since then, and stays.
+      if (drafts.get(keyOf(place))?.body === body) {
+        set(place, "");
+        notify({ ...place, body: "" });
       }
     },
     has: (conversationId) => drafts.has(keyOf({ conversationId, threadRootId: null })),

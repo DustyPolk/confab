@@ -1,9 +1,8 @@
 /** Entry point for the route handlers and the alarm that send push notifications. */
 import type { ConfigEnv } from "../config";
-import type { Env } from "../env";
-import type { ApiAuthContext } from "../http";
 import { logPushDelivery } from "../logging";
 import type { VapidKeys } from "./crypto";
+import type { Workspace } from "../workspace";
 import { deliverPush, type PushMessage } from "./send";
 
 /**
@@ -11,6 +10,13 @@ import { deliverPush, type PushMessage } from "./send";
  * the Conversation marks it read within this time, and their phone stays quiet.
  */
 export const PUSH_GRACE_MS = 3_000;
+
+/** What a sender needs: a route handler has it, and so has the Workspace Durable Object itself. */
+interface PushContext {
+  readonly env: ConfigEnv;
+  readonly ctx: Pick<ExecutionContext, "waitUntil">;
+  readonly workspace: Pick<Workspace, "planMessagePush" | "forgetPushEndpoints">;
+}
 
 /** Whether this deployment sends push notifications (`PUSH_NOTIFICATIONS=true`). */
 export function isPushEnabled(env: ConfigEnv): boolean {
@@ -23,7 +29,7 @@ export function isPushEnabled(env: ConfigEnv): boolean {
  * lost, as email is (ADR 0008); the Message itself is already stored.
  */
 export function pushNewMessage(
-  context: { readonly env: Env } & Pick<ApiAuthContext, "ctx" | "workspace">,
+  context: PushContext,
   messageId: string,
 ): void {
   const { ctx, env, workspace } = context;

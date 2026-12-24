@@ -1399,6 +1399,20 @@ describe("user.updated events", () => {
     }
   });
 
+  it("parses scheduled-messages.updated events and rejects malformed payloads", () => {
+    const event = { type: "scheduled-messages.updated", payload: { waiting: 2, failed: 0 } };
+    expect(parseRealtimeEvent(event)).toEqual(event);
+    for (const payload of [
+      {},
+      { waiting: 1 },
+      { waiting: -1, failed: 0 },
+      { waiting: "1", failed: 0 },
+      { waiting: 1, failed: 0, body: "Hi" },
+    ]) {
+      expect(parseRealtimeEvent({ type: event.type, payload }), JSON.stringify(payload)).toBeNull();
+    }
+  });
+
   it("builds and parses notification-preference.updated events and rejects malformed payloads", () => {
     for (const level of ["all", "mentions", "muted"] as const) {
       const event = buildNotificationPreferenceUpdatedEvent("cnv_room", level);

@@ -2,7 +2,7 @@ import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 
 import { expect } from "vitest";
 
-import type { AdminResetNotice, AlertSettings, MemberDirectoryEntry, Message, NotificationPreferenceLevel, ThreadSummary } from "../../src/shared/api";
+import type { AdminResetNotice, AlertSettings, MemberDirectoryEntry, Message, NotificationPreferenceLevel, ScheduledMessageCounts, ThreadSummary } from "../../src/shared/api";
 import type {
   CustomEmojiEvent,
   NoteUpdatedEvent,
@@ -60,6 +60,7 @@ export interface HubApi {
     alertSettings: AlertSettings,
   ): void;
   publishCustomEmojiEvent(state: FakeState, event: CustomEmojiEvent): void;
+  publishScheduledMessagesUpdated(state: FakeState, userId: string, counts: ScheduledMessageCounts): void;
   publishLaterUpdated(state: FakeState, userId: string, change: LaterUpdatedPayload): void;
   publishPinUpdated(state: FakeState, payload: PinUpdatedPayload): void;
   publishChannelContentEvent(state: FakeState, event: ProjectUpdatedEvent | TaskUpdatedEvent | WhiteboardUpdatedEvent | NoteUpdatedEvent): void;

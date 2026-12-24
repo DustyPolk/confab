@@ -222,6 +222,22 @@ export const WRITE_ROUTES: Readonly<Record<string, WriteRoute>> = {
   "PUT /api/later/:messageId": { json: {} },
   "DELETE /api/later/:messageId": {},
 
+  // Scheduled messages. Their reads count too.
+  "GET /api/scheduled-messages": {},
+  "GET /api/scheduled-messages/counts": {},
+  "POST /api/scheduled-messages": {
+    json: {
+      conversationId: "cnv_unknown",
+      rootMessageId: null,
+      body: "Hello",
+      sendAt: "2027-01-01T09:00:00.000Z",
+      clientMessageId: "limits",
+    },
+  },
+  "PATCH /api/scheduled-messages/:scheduledMessageId": { json: { body: "Hello" } },
+  "DELETE /api/scheduled-messages/:scheduledMessageId": {},
+  "POST /api/scheduled-messages/:scheduledMessageId/send": {},
+
   // The host's backup status. A refusal looks like a route that doesn't exist.
   "POST /api/internal/backup-status": {
     json: {
