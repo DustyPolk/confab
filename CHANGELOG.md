@@ -9,6 +9,14 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 
 ## [Unreleased]
 
+### Changed
+
+- A photo or video sent as an Attachment no longer says where and when it was taken, or with what camera. The browser
+  takes that out before the upload, from JPEG, PNG, WebP, HEIC, AVIF, MP4, and MOV files. The picture is not compressed
+  again. Extras that some phones add, such as HDR brightness and the short video of a motion photo, go too. Files
+  that were sent before, those that bots send, and the subtitles in which some drones write their route, stay
+  as they are.
+
 ## [0.8.2-beta.1] - 2026-12-24
 
 ### Upgrade notes
