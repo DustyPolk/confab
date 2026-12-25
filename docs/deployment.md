@@ -3813,7 +3813,10 @@ The operational test (`scripts/test-backup-restore.mjs`) drives the real `script
 Docker + Compose and free loopback ports 80/443, uses a unique Compose project
 `confab-backup-test-*`, builds the pinned production image (set `BACKUP_TEST_SKIP_BUILD=1` to
 reuse an image already built), and runs the stack with Caddy on plain HTTP at
-`http://127.0.0.1` (no public DNS or TLS needed). It verifies:
+`http://127.0.0.1` (no public DNS or TLS needed). While you work on one phase, name it in
+`BACKUP_TEST_ONLY` (for example `BACKUP_TEST_ONLY=crash-matrix`; an unknown name lists them all): the
+test then takes one snapshot, restores it, and runs only that phase. Run it without
+`BACKUP_TEST_ONLY` before you call the change done. The full test verifies:
 
 1. **Seeded state through the public boundary:** first-run setup; an Admin invite accepted by a
    second Member (auto-joined to `#general`) with a fresh session; two root Messages in `#general`

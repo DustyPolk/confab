@@ -47,6 +47,10 @@
 // Usage: pnpm test:backup-restore
 //        BACKUP_TEST_KEEP=1 pnpm test:backup-restore   # leave stack for debugging
 //        BACKUP_TEST_SKIP_BUILD=1 pnpm test:backup-restore  # reuse the image already built
+//        BACKUP_TEST_ONLY=crash-matrix pnpm test:backup-restore
+//          # while you work on one phase: takes one snapshot instead of testing
+//          # retention, then runs only the named phases (comma-separated; an
+//          # unknown name lists them all). It does not replace the full run.
 import { spawn, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -86,6 +90,7 @@ const LOCAL_HOST = "127.0.0.1";
 const HEALTH_URL = `http://${LOCAL_HOST}/api/health`;
 const KEEP = process.env.BACKUP_TEST_KEEP === "1";
 const SKIP_BUILD = process.env.BACKUP_TEST_SKIP_BUILD === "1";
+const ONLY = (process.env.BACKUP_TEST_ONLY ?? "").split(",").map((name) => name.trim()).filter((name) => name !== "");
 
 // Injected backup dates: five Sundays (weekly promotion) plus six other days.
 // Final retention is expected to keep 2026-12-07..13 nightly and W47..W50
@@ -1016,22 +1021,39 @@ async function assertWorkerdHealthyAfterBackup(label) {
 // committed snapshot, writes status.json, and a failing destination makes the
 // run exit non-zero while the local snapshot stays committed. Runs on an
 // existing date, so the retention result above is unchanged.
-async function runDestinationPhase() {
+/** Makes the local-path destination that later phases restore from, and sets `nasEnv`. */
+function initNasDestination() {
   const nasDir = path.join(tmpDir, "nas-repo");
   fs.mkdirSync(nasDir, { mode: 0o700 });
   const passwordFile = path.join(tmpDir, "nas.password");
-  const destinationEnv = {
+  nasEnv = {
     CONFAB_DESTINATIONS: "NAS",
     CONFAB_DEST_NAS_REPOSITORY: nasDir,
     CONFAB_DEST_NAS_PASSWORD_FILE: passwordFile,
     CONFAB_DEST_NAS_VERIFY_PERCENT: "100",
   };
+  const init = runNodeScript("backup-init-destination.mjs", ["NAS"], nasEnv);
+  assert(init.status === 0, `backup:init-destination failed:\n${truncate(`${init.stdout}\n${init.stderr}`)}`);
+  return { nasDir, passwordFile, init };
+}
+
+/**
+ * What BACKUP_TEST_ONLY runs in place of the retention and destination phases: the snapshot that the
+ * other phases restore, and its upload. The last backup has no destination, as after those phases.
+ */
+function prepareSnapshotForSelectedPhases() {
+  initNasDestination();
+  for (const destinationEnv of [nasEnv, {}]) {
+    const backup = runBackupForDate(BACKUP_DATES[BACKUP_DATES.length - 1], destinationEnv);
+    assert(backup.status === 0, `the backup for the selected phases failed:\n${truncate(combinedOutput(backup))}`);
+  }
+}
+
+async function runDestinationPhase() {
+  const { nasDir, passwordFile, init } = initNasDestination();
+  const destinationEnv = nasEnv;
   const date = BACKUP_DATES[BACKUP_DATES.length - 1];
   const nightlyId = `nightly-${date}`;
-  nasEnv = destinationEnv;
-
-  const init = runNodeScript("backup-init-destination.mjs", ["NAS"], destinationEnv);
-  assert(init.status === 0, `backup:init-destination failed:\n${truncate(`${init.stdout}\n${init.stderr}`)}`);
   const password = fs.readFileSync(passwordFile, "utf8").trim();
   assert(!`${init.stdout}${init.stderr}`.includes(password), "init printed the repository password");
 
@@ -3510,7 +3532,59 @@ async function cleanup() {
 // Main
 // ---------------------------------------------------------------------------
 
+/** The phases after the first restore, in order. Each leaves a healthy stack or says what it leaves. */
+const PHASE_GROUPS = [
+  { title: "Verifying failed restore rolls back data, configuration, and stack", phases: [{ name: "rollback", run: runRollbackFailurePhase }] },
+  { title: "Verifying corrupt snapshot is rejected before touching live state", phases: [{ name: "corrupt-snapshot", run: runCorruptSnapshotPreflightPhase }] },
+  { title: "Verifying pinned image mismatch is rejected before touching live state", phases: [{ name: "image-mismatch", run: runImageMismatchPreflightPhase }] },
+  { title: "Verifying tampered snapshots are rejected before disk write", phases: [{ name: "tampered-snapshot", run: runTamperedSnapshotPreflightPhase }] },
+  { title: "Verifying a restore from a hostile or damaged destination is refused before any live change", phases: [{ name: "hostile-destination", run: runRemoteHostilePhase }] },
+  {
+    title: "Running the restore drill, and stopping a restore and a drill with each signal",
+    phases: [
+      { name: "drill", run: runRestoreDrillPhase },
+      { name: "download-signals", run: runRemoteSignalPhase },
+      { name: "drill-gives-way", run: runDrillGivesWayPhase },
+      { name: "restic-ownership", run: runResticOwnershipAndLockPhase },
+      { name: "preflight-signal", run: runRemotePreflightSignalPhase },
+    ],
+  },
+  { title: "Sending SIGINT and SIGTERM to the restore's process group inside its live transaction", phases: [{ name: "live-signals", run: runLiveSignalPhase }] },
+  {
+    title: "A restore killed with SIGKILL, its safety copy, every crash point of the data helpers, and their limits",
+    phases: [
+      { name: "crash-matrix", run: runRestoreCrashMatrixPhase },
+      { name: "killed-restore", run: runInterruptedRestorePhase },
+      { name: "safety-copy-commands", run: runSafetyCopyCommandsPhase },
+      { name: "snapshot-with-safety-copy", run: runSnapshotWithSafetyCopyPhase },
+      { name: "data-helper-limits", run: runDataHelperBoundsPhase },
+    ],
+  },
+  {
+    title: "Verifying a failed restore on a fresh host deletes the env file it created, and restoring onto a size-limited /data",
+    phases: [
+      {
+        name: "fresh-host",
+        // One phase: the second leaves the size-limited volume that the third fills.
+        run: async () => {
+          await runFreshHostRollbackPhase();
+          await runFreshHostSwapFailsPhase();
+          await runSmallDataVolumePhase();
+        },
+      },
+    ],
+  },
+  { title: "Restoring from a local-path destination on a host with no stack and no local snapshots", phases: [{ name: "new-host-from-destination", run: runRemoteRestorePhase }] },
+];
+
+function assertKnownPhases() {
+  const names = PHASE_GROUPS.flatMap(({ phases }) => phases.map(({ name }) => name));
+  const unknown = ONLY.filter((name) => !names.includes(name));
+  assert(unknown.length === 0, `BACKUP_TEST_ONLY names no such phase: ${unknown.join(", ")}. The phases are: ${names.join(", ")}`);
+}
+
 async function run() {
+  assertKnownPhases();
   step("Preparing isolated test project and configuration");
   originalEnvContent = Buffer.from(
     [
@@ -3577,59 +3651,41 @@ async function run() {
   step("Seeding Workspace, second Member, Messages, Thread Reply, Attachment, read state, Reaction, and Mention through the public boundary");
   seeded = await seedState();
 
-  step("Running injected-date backups: 7 nightly / 4 weekly retention + copy-failure injection");
-  const retention = await runRetentionPhase();
+  let retention = null;
+  if (ONLY.length === 0) {
+    step("Running injected-date backups: 7 nightly / 4 weekly retention + copy-failure injection");
+    retention = await runRetentionPhase();
 
-  step("Uploading a backup to a local-path destination and recording status.json");
-  await runDestinationPhase();
+    step("Uploading a backup to a local-path destination and recording status.json");
+    await runDestinationPhase();
+  } else {
+    step("Taking the one snapshot that the selected phases restore, and uploading it to a local-path destination");
+    prepareSnapshotForSelectedPhases();
+  }
 
   step("Wiping live data and restoring from the latest nightly snapshot");
   const restored = await runRestoreSuccessPhase();
 
-  step("Verifying failed restore rolls back data, configuration, and stack");
-  await runRollbackFailurePhase(restored);
+  for (const { title, phases } of PHASE_GROUPS) {
+    const selected = phases.filter(({ name }) => ONLY.length === 0 || ONLY.includes(name));
+    if (selected.length === 0) {
+      continue;
+    }
+    step(title);
+    for (const { name, run: runPhase } of selected) {
+      if (ONLY.length > 0) {
+        note(`phase ${name}`);
+      }
+      await runPhase(restored);
+    }
+  }
 
-  step("Verifying corrupt snapshot is rejected before touching live state");
-  await runCorruptSnapshotPreflightPhase(restored);
-
-  step("Verifying pinned image mismatch is rejected before touching live state");
-  await runImageMismatchPreflightPhase(restored);
-
-  step("Verifying tampered snapshots are rejected before disk write");
-  await runTamperedSnapshotPreflightPhase(restored);
-
-  step("Verifying a restore from a hostile or damaged destination is refused before any live change");
-  await runRemoteHostilePhase();
-
-  step("Running the restore drill, and stopping a restore and a drill with each signal");
-  await runRestoreDrillPhase();
-  await runRemoteSignalPhase();
-  await runDrillGivesWayPhase();
-  await runResticOwnershipAndLockPhase();
-  await runRemotePreflightSignalPhase();
-
-  step("Sending SIGINT and SIGTERM to the restore's process group inside its live transaction");
-  await runLiveSignalPhase();
-
-  step("A restore killed with SIGKILL, its safety copy, every crash point of the data helpers, and their limits");
-  await runRestoreCrashMatrixPhase();
-  await runInterruptedRestorePhase();
-  await runSafetyCopyCommandsPhase();
-  await runSnapshotWithSafetyCopyPhase();
-  await runDataHelperBoundsPhase();
-
-  step("Verifying a failed restore on a fresh host deletes the env file it created");
-  await runFreshHostRollbackPhase();
-  await runFreshHostSwapFailsPhase();
-
-  step("Restoring onto a size-limited /data: refused for space, and rolled back when the copy runs out of it");
-  await runSmallDataVolumePhase();
-
-  step("Restoring from a local-path destination on a host with no stack and no local snapshots");
-  await runRemoteRestorePhase();
-
-  step("Operational backup/restore test passed");
-  note(`retained snapshot data total: ${retention.totalBytes} bytes across ${EXPECTED_KEPT_NIGHTLY.length + EXPECTED_KEPT_WEEKLY.length} snapshots`);
+  if (retention === null) {
+    step(`Selected phases passed: ${ONLY.join(", ")}. The others did not run`);
+  } else {
+    step("Operational backup/restore test passed");
+    note(`retained snapshot data total: ${retention.totalBytes} bytes across ${EXPECTED_KEPT_NIGHTLY.length + EXPECTED_KEPT_WEEKLY.length} snapshots`);
+  }
   for (const summary of checkSummaries) {
     note(`✓ ${summary}`);
   }
