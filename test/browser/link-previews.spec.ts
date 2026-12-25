@@ -5,6 +5,9 @@ import { completeFirstRunSetup, joinViaInvite, sendMessage, uniquePassword } fro
 import { htmlPage, solidPng, startFakeSite, type FakeSite } from "../harness/fake-site";
 import { monitorPage, signInThroughUi, waitForRealtimeConnected, withApp } from "./support";
 
+// The tests share what beforeAll starts, so they run in one worker.
+test.describe.configure({ mode: "default" });
+
 /** Set to a directory to keep pictures of the cards. */
 const SHOTS = process.env.CONFAB_LINK_PREVIEW_SHOTS;
 

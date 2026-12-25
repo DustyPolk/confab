@@ -95,9 +95,11 @@ jobs:
       - name: Unit tests
         run: pnpm test:unit --maxWorkers=4 --shard=${{ matrix.shard }}/2
 
-  # A shard is a share of the test files. Vitest and Playwright divide them, so
-  # a new file needs no change here. To add a runner, extend the shard list and
-  # the total in the command.
+  # A shard is a share of the test files, or of the single tests in a browser.
+  # Vitest and Playwright divide them, so a new one needs no change here. To add a
+  # runner, extend the shard list and the total in the command. A spec file whose
+  # tests share an app from `beforeAll` must set `mode: "default"`, or
+  # `--fully-parallel` starts that app once for every worker.
   integration:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -138,7 +140,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6]
     env:
       CONFAB_SKIP_BUILD: "1"
     steps:
@@ -166,7 +168,7 @@ jobs:
           fi
 
       - name: End-to-end tests
-        run: pnpm test:e2e --project=chromium --shard=${{ matrix.shard }}/4
+        run: pnpm test:e2e --project=chromium --fully-parallel --workers=3 --shard=${{ matrix.shard }}/6
 
       - name: Upload Playwright report
         if: failure()
@@ -185,6 +187,10 @@ jobs:
   e2e-webkit:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     env:
       CONFAB_SKIP_BUILD: "1"
     steps:
@@ -209,13 +215,13 @@ jobs:
           node=$(dirname "$(dirname "$(command -v node)")")
           docker run --rm --init --ipc=host --user "$(id -u):$(id -g)" -e CI -e CONFAB_SKIP_BUILD -e HOME=/tmp \
             -v "$node:$node:ro" -v "$PWD:$PWD" -w "$PWD" "mcr.microsoft.com/playwright:v$version-noble" \
-            "$node/bin/node" node_modules/@playwright/test/cli.js test --project=phone
+            "$node/bin/node" node_modules/@playwright/test/cli.js test --project=phone --fully-parallel --shard=${{ matrix.shard }}/3
 
       - name: Upload Playwright report
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: playwright-results-webkit
+          name: playwright-results-webkit-${{ matrix.shard }}
           path: |
             test-results/
             playwright-report/

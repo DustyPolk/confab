@@ -5,6 +5,9 @@ import { SMTP_PASSWORD, startMailFixtures, type MailFixtures } from "../harness/
 import { linkInMail, mailTo, waitForMailTo } from "../harness/received-mail";
 import { horizontalOverflow, monitorPage, signInThroughUi } from "./support";
 
+// The tests share what beforeAll starts, so they run in one worker.
+test.describe.configure({ mode: "default" });
+
 const ADMIN = {
   workspaceName: "Mailroom",
   email: "mail-admin@example.test",
