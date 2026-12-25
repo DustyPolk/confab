@@ -49,8 +49,9 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      # The headless build is enough here. The end-to-end tests also need the full one, for push notifications.
       - name: Install Chromium
-        run: pnpm exec playwright install --with-deps chromium
+        run: pnpm exec playwright install --with-deps --only-shell chromium
 
       - name: Speed check
         run: pnpm check:speed
@@ -115,12 +116,18 @@ jobs:
         run: pnpm exec vitest run test/integration/search-rebuild.test.ts
 
   e2e:
+    name: e2e (${{ matrix.name }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
       fail-fast: false
+      # The phone tests run in WebKit, which takes longer to install than Chromium. Only their runner installs it.
       matrix:
-        shard: [1, 2, 3, 4]
+        include:
+          - { name: "1", browser: chromium, tests: --project=chromium --shard=1/3 }
+          - { name: "2", browser: chromium, tests: --project=chromium --shard=2/3 }
+          - { name: "3", browser: chromium, tests: --project=chromium --shard=3/3 }
+          - { name: phone, browser: webkit, tests: --project=phone }
     env:
       CONFAB_SKIP_BUILD: "1"
     steps:
@@ -139,17 +146,17 @@ jobs:
       - name: Build
         run: pnpm build
 
-      - name: Install Chromium and WebKit
-        run: pnpm exec playwright install --with-deps chromium webkit
+      - name: Install the browser
+        run: pnpm exec playwright install --with-deps ${{ matrix.browser }}
 
       - name: End-to-end tests
-        run: pnpm test:e2e --shard=${{ matrix.shard }}/4
+        run: pnpm test:e2e ${{ matrix.tests }}
 
       - name: Upload Playwright report
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: playwright-results-${{ matrix.shard }}
+          name: playwright-results-${{ matrix.name }}
           path: |
             test-results/
             playwright-report/
