@@ -21,7 +21,8 @@ import { openPhoneHome, signInThroughUi, signOutThroughUi, waitForRealtimeConnec
  */
 
 test.use({ serviceWorkers: "allow" });
-test.describe.configure({ timeout: 60_000 });
+// Every test starts its own app. One after another they are by far the longest file.
+test.describe.configure({ timeout: 60_000, mode: "parallel" });
 
 const ADA = {
   workspaceName: "Device copy",

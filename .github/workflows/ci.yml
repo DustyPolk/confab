@@ -49,8 +49,15 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      # The runner has every library Chromium needs. `--with-deps` would fetch
+      # packages from an Ubuntu mirror that sometimes takes minutes, so that is
+      # only for when a library is missing. This check needs no more than the shell.
       - name: Install Chromium
-        run: pnpm exec playwright install --with-deps chromium
+        run: |
+          pnpm exec playwright install --only-shell chromium
+          if ldd ~/.cache/ms-playwright/chromium_headless_shell-*/*/chrome-headless-shell | grep 'not found'; then
+            pnpm exec playwright install-deps chromium
+          fi
 
       - name: Speed check
         run: pnpm check:speed
@@ -147,17 +154,65 @@ jobs:
       - name: Build
         run: pnpm build
 
-      - name: Install Chromium and WebKit
-        run: pnpm exec playwright install --with-deps chromium webkit
+      # See the speed job. The push tests need the whole browser, not just the shell.
+      - name: Install Chromium
+        run: |
+          pnpm exec playwright install chromium
+          if ldd ~/.cache/ms-playwright/chromium*/*/chrome{,-headless-shell} 2>/dev/null | grep 'not found'; then
+            pnpm exec playwright install-deps chromium
+          fi
 
       - name: End-to-end tests
-        run: pnpm test:e2e --shard=${{ matrix.shard }}/4
+        run: pnpm test:e2e --project=chromium --shard=${{ matrix.shard }}/4
 
       - name: Upload Playwright report
         if: failure()
         uses: actions/upload-artifact@v7
         with:
           name: playwright-results-${{ matrix.shard }}
+          path: |
+            test-results/
+            playwright-report/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # The tests in Safari's engine. WebKit needs about 130 packages that the runner
+  # lacks, so these run in Playwright's own image, which has them. Its tag follows
+  # the installed Playwright, and Node comes from the runner.
+  e2e-webkit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CONFAB_SKIP_BUILD: "1"
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26.12.1
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build
+        run: pnpm build
+
+      - name: End-to-end tests in WebKit
+        run: |
+          version=$(node -p 'require("@playwright/test/package.json").version')
+          node=$(dirname "$(dirname "$(command -v node)")")
+          docker run --rm --init --ipc=host --user "$(id -u):$(id -g)" -e CI -e CONFAB_SKIP_BUILD -e HOME=/tmp \
+            -v "$node:$node:ro" -v "$PWD:$PWD" -w "$PWD" "mcr.microsoft.com/playwright:v$version-noble" \
+            "$node/bin/node" node_modules/@playwright/test/cli.js test --project=phone
+
+      - name: Upload Playwright report
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-results-webkit
           path: |
             test-results/
             playwright-report/
