@@ -66,14 +66,21 @@ jobs:
         run: pnpm check:speed --grep 'on the ${{ matrix.device }}$'
 
   # The unit tests need no build and no browser. A shard is a share of the test
-  # files, so the slowest file sets the least time this can take.
+  # files, so the slowest file sets the least time this can take. test/shards.ts
+  # knows the slow ones and spreads them.
+  #
+  # Here and in the jobs below, the tests keep their data in memory: workerd waits
+  # for the disk on every commit, and a runner's disk is slow. The speed job keeps
+  # the disk, because its limits were measured with it.
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3]
+    env:
+      TMPDIR: /dev/shm
     steps:
       - uses: actions/checkout@v7
 
@@ -93,13 +100,13 @@ jobs:
         run: pnpm typecheck && pnpm check:contrast
 
       - name: Unit tests
-        run: pnpm test:unit --maxWorkers=4 --shard=${{ matrix.shard }}/2
+        run: pnpm test:unit --maxWorkers=4 --shard=${{ matrix.shard }}/3
 
   # A shard is a share of the test files, or of the single tests in a browser.
   # Vitest and Playwright divide them, so a new one needs no change here. To add a
-  # runner, extend the shard list and the total in the command. A spec file whose
-  # tests share an app from `beforeAll` must set `mode: "default"`, or
-  # `--fully-parallel` starts that app once for every worker.
+  # runner, extend the shard list and the total in the command, and for a browser
+  # its weights. A spec file whose tests share an app from `beforeAll` must set
+  # `mode: "default"`, or `--fully-parallel` starts that app once for every worker.
   integration:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -109,6 +116,7 @@ jobs:
         shard: [1, 2, 3, 4]
     env:
       CONFAB_SKIP_BUILD: "1"
+      TMPDIR: /dev/shm
     steps:
       - uses: actions/checkout@v7
 
@@ -125,9 +133,10 @@ jobs:
       - name: Build
         run: pnpm build
 
-      # These mostly wait on workerd, so four at once fit on one runner.
-      - name: Integration tests
-        run: pnpm test:integration --maxWorkers=4 --shard=${{ matrix.shard }}/4 --exclude '**/search-rebuild.test.ts'
+      # These mostly wait on workerd, so four at once fit on one runner. The tests of
+      # the harness itself start the built app too, so they run here.
+      - name: Integration and harness tests
+        run: pnpm test:integration test/harness --maxWorkers=4 --shard=${{ matrix.shard }}/4 --exclude '**/search-rebuild.test.ts'
 
       # Watches commits as they land and misses some under load, so it runs alone.
       - name: Search rebuild test
@@ -143,6 +152,11 @@ jobs:
         shard: [1, 2, 3, 4, 5, 6]
     env:
       CONFAB_SKIP_BUILD: "1"
+      TMPDIR: /dev/shm
+      # Playwright gives each shard the next tests by name, and as many as the others.
+      # These are how many each gets instead, so that all take the same time. Without
+      # them, shard 2 gets the slow Device copy tests and takes half as long again.
+      PWTEST_SHARD_WEIGHTS: "45:29:41:45:46:41"
     steps:
       - uses: actions/checkout@v7
 
@@ -193,8 +207,17 @@ jobs:
         shard: [1, 2, 3]
     env:
       CONFAB_SKIP_BUILD: "1"
+      # See the e2e job.
+      PWTEST_SHARD_WEIGHTS: "14:11:17"
     steps:
       - uses: actions/checkout@v7
+
+      # Takes longer than all steps before the tests, so it starts now and runs beside
+      # them. `docker run` waits for what is still missing.
+      - name: Start to fetch Playwright's image
+        run: |
+          version=$(jq -r '.devDependencies["@playwright/test"]' package.json)
+          nohup docker pull --quiet "mcr.microsoft.com/playwright:v$version-noble" > /dev/null 2>&1 &
 
       - uses: pnpm/action-setup@v6
 
@@ -213,9 +236,9 @@ jobs:
         run: |
           version=$(node -p 'require("@playwright/test/package.json").version')
           node=$(dirname "$(dirname "$(command -v node)")")
-          docker run --rm --init --ipc=host --user "$(id -u):$(id -g)" -e CI -e CONFAB_SKIP_BUILD -e HOME=/tmp \
+          docker run --rm --init --ipc=host --user "$(id -u):$(id -g)" -e CI -e CONFAB_SKIP_BUILD -e PWTEST_SHARD_WEIGHTS -e HOME=/tmp --tmpfs /tmp \
             -v "$node:$node:ro" -v "$PWD:$PWD" -w "$PWD" "mcr.microsoft.com/playwright:v$version-noble" \
-            "$node/bin/node" node_modules/@playwright/test/cli.js test --project=phone --fully-parallel --shard=${{ matrix.shard }}/3
+            "$node/bin/node" node_modules/@playwright/test/cli.js test --project=phone --fully-parallel --workers=3 --shard=${{ matrix.shard }}/3
 
       - name: Upload Playwright report
         if: failure()

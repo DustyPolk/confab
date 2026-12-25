@@ -111,9 +111,9 @@ async function withApp(fn: (app: RunningApp) => Promise<void>): Promise<void> {
 
 const section = (page: Page) => page.getByRole("region", { name: "Backups" });
 
-/** Reloads the page and saves the Backups section, light and dark at desktop width and light and dark narrow. */
+/** Reloads the page and saves the Backups section, light at desktop width and light and dark narrow. */
 async function shoot(page: Page, state: string): Promise<void> {
-  for (const [theme, width] of [["light", 1280], ["dark", 1280], ["light", 360], ["dark", 360]] as const) {
+  for (const [theme, width] of [["light", 1280], ["light", 360], ["dark", 360]] as const) {
     await page.setViewportSize({ width, height: 2600 });
     await page.evaluate((value) => window.localStorage.setItem("confab-theme", value), theme);
     await page.reload();

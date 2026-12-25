@@ -64,6 +64,26 @@ function fakeDocker(script: string) {
   return ((_command: string, _args: readonly string[], options: object) => spawn(process.execPath, ["-e", script], options)) as unknown as typeof spawn;
 }
 
+/**
+ * The same, for a process that is sent a signal: returns once the script has set its handler and so can take one.
+ * On a busy machine Node needs longer to start than any time a test could give it. The timeout only starts afterwards.
+ */
+function readyDocker(script: string) {
+  return ((command: string, args: readonly string[], options: object) => {
+    const ready = path.join(tmp, "ready");
+    const child = fakeDocker(`${script}; require("node:fs").writeFileSync(${JSON.stringify(ready)}, "");`)(command, args, options);
+    const deadline = Date.now() + 20_000;
+    while (!fs.existsSync(ready)) {
+      if (Date.now() > deadline) throw new Error("the fake docker did not start");
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+    }
+    return child;
+  }) as unknown as typeof spawn;
+}
+
+const EXITS_ON_SIGTERM = `process.on("SIGTERM", () => process.exit(130)); setInterval(() => {}, 1000)`;
+const IGNORES_SIGTERM = `process.on("SIGTERM", () => {}); setInterval(() => {}, 1000)`;
+
 function run(script: string, extra: Partial<Parameters<typeof runRestic>[0]> = {}) {
   const removed: string[] = [];
   const lines: string[] = [];
@@ -101,7 +121,7 @@ describe("runRestic process handling", () => {
   });
 
   it("stops a run at its timeout with SIGTERM and removes its container by name", async () => {
-    const { result, removed, elapsedMs } = await run(`process.on("SIGTERM", () => process.exit(130)); setInterval(() => {}, 1000);`, { timeoutMs: 200 });
+    const { result, removed, elapsedMs } = await run("", { timeoutMs: 200, spawnProcess: readyDocker(EXITS_ON_SIGTERM) });
     expect(result).toMatchObject({ exitCode: 130, stoppedBy: "timeout" });
     expect(removed).toHaveLength(1);
     expect(removed[0]).toMatch(/^confab-restic-[0-9a-f]{12}$/);
@@ -110,8 +130,8 @@ describe("runRestic process handling", () => {
 
   it("stops a run when its signal aborts", async () => {
     const controller = new AbortController();
-    setTimeout(() => controller.abort("SIGTERM"), 100);
-    const { result, removed } = await run(`process.on("SIGTERM", () => process.exit(130)); setInterval(() => {}, 1000);`, { signal: controller.signal });
+    setTimeout(() => controller.abort("SIGTERM"), 10);
+    const { result, removed } = await run("", { signal: controller.signal, spawnProcess: readyDocker(EXITS_ON_SIGTERM) });
     expect(result).toMatchObject({ exitCode: 130, stoppedBy: "signal" });
     expect(removed).toHaveLength(1);
   });
@@ -149,7 +169,7 @@ describe("runRestic process handling", () => {
   });
 
   it("removes the container and kills the client when SIGTERM is not enough", async () => {
-    const { result, removed, elapsedMs } = await run(`process.on("SIGTERM", () => {}); setInterval(() => {}, 1000);`, { timeoutMs: 100 });
+    const { result, removed, elapsedMs } = await run("", { timeoutMs: 100, spawnProcess: readyDocker(IGNORES_SIGTERM) });
     expect(result).toMatchObject({ exitCode: null, stoppedBy: "timeout" });
     expect(removed.length).toBeGreaterThanOrEqual(1);
     expect(elapsedMs).toBeLessThan(5_000);
@@ -187,9 +207,11 @@ describe("withBackupLock", () => {
     expect(STOP_SIGNALS.map((name) => signalExitCode(name))).toEqual([130, 143, 129, 131]);
   });
 
-  it.each(["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"] as const)("turns %s into an abort and releases the lock", async (name) => {
+  it.each(["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"] as const)("holds the lock, turns %s into an abort and releases the lock", async (name) => {
     const before = process.listenerCount(name);
-    const outcome = await withBackupLock({ backupDir: tmp, purpose: "test", logger }, async ({ signal }) => {
+    const outcome = await withBackupLock({ backupDir: tmp, purpose: "test", logger }, async ({ lock, signal }) => {
+      expect(fs.existsSync(path.join(tmp, ".backup.lock"))).toBe(true);
+      expect(lock.held).toBe(true);
       expect(process.listenerCount(name)).toBe(before + 1);
       process.emit(name, name);
       expect(signal.aborted).toBe(true);
@@ -217,21 +239,6 @@ describe("withBackupLock", () => {
       process.off = off;
     }
     expect(lockPresentAtOff).toEqual(STOP_SIGNALS.map((name) => [name, false]));
-  });
-
-  it("holds the lock for the body, turns SIGTERM into an abort, and lets go of every handler afterwards", async () => {
-    const before = { int: process.listenerCount("SIGINT"), term: process.listenerCount("SIGTERM") };
-    const lockFile = path.join(tmp, ".backup.lock");
-    const outcome = await withBackupLock({ backupDir: tmp, purpose: "test", logger }, async ({ lock, signal }) => {
-      expect(fs.existsSync(lockFile)).toBe(true);
-      expect(lock.held).toBe(true);
-      process.emit("SIGTERM", "SIGTERM");
-      expect(signal.aborted).toBe(true);
-      return "done";
-    });
-    expect(outcome).toEqual({ value: "done", interruptedBy: "SIGTERM" });
-    expect(fs.existsSync(lockFile)).toBe(false);
-    expect({ int: process.listenerCount("SIGINT"), term: process.listenerCount("SIGTERM") }).toEqual(before);
   });
 
   it("releases the lock when the body throws", async () => {

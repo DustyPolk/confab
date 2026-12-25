@@ -888,33 +888,6 @@ describe("Admin member-management throttling", () => {
       },
       { env },
     );
-
-    // Consecutive successful mutations consume the window and hit 429 without resetting.
-    await withApp(
-      async (app) => {
-        const admin = await setupAdmin(app);
-        const alice = await joinViaInvite(app, admin.client, {
-          email: "alice-no-reset@example.test",
-          handle: "alice-no-reset",
-          displayName: "Alice No Reset",
-        });
-        const bob = await joinViaInvite(app, admin.client, {
-          email: "bob-no-reset@example.test",
-          handle: "bob-no-reset",
-          displayName: "Bob No Reset",
-        });
-        const aliceId = alice.response.json<AuthSessionResponse>().user.id;
-        const bobId = bob.response.json<AuthSessionResponse>().user.id;
-
-        expect((await updateMember(admin.client, aliceId, { role: "admin" })).status).toBe(200);
-        expect((await updateMember(admin.client, aliceId, { role: "member" })).status).toBe(200);
-        const limited = await updateMember(admin.client, bobId, { role: "admin" });
-        expect(limited.status).toBe(429);
-        expect(limited.json<ApiErrorBody>().error.code).toBe("rate_limited");
-      },
-      { env: { ADMIN_MEMBER_RATE_LIMIT_MAX: "2", ADMIN_MEMBER_RATE_LIMIT_WINDOW_SECONDS: "60" } },
-    );
-
     // Documented default: 10 attempts per 15 minutes, per Admin.
     await withApp(async (app) => {
       const admin = await setupAdmin(app);

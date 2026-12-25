@@ -14,6 +14,8 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 - Scheduled messages for the same time are listed in the order in which they were scheduled, and always go out in that
   order. The list showed them in a random order. Two that were scheduled within the same millisecond could also be sent
   the wrong way round.
+- A Thread or Conversation that you marked unread and opened again at once is read, also on a slow connection. Before, it
+  could stay unread until you left it and came back.
 
 ## [0.8.3-beta.1] - 2026-12-24
 

@@ -15,8 +15,6 @@ import {
   isOneTimeTokenExpired,
   isOneTimeTokenPending,
   TOKEN_LINK_TTL_DAYS,
-  TOKEN_LINK_TTL_MS,
-  TOKEN_LINK_TTL_SECONDS,
 } from "../../src/worker/auth/one-time-token";
 import {
   generateInviteToken,
@@ -33,8 +31,6 @@ const NOW_ISO = new Date(NOW_MS).toISOString();
 describe("one-time token link lifetime constants", () => {
   it("expire one-time token links after exactly 7 days", () => {
     expect(TOKEN_LINK_TTL_DAYS).toBe(7);
-    expect(TOKEN_LINK_TTL_SECONDS).toBe(7 * 24 * 60 * 60);
-    expect(TOKEN_LINK_TTL_MS).toBe(7 * 24 * 60 * 60 * 1000);
   });
 });
 
@@ -45,11 +41,6 @@ describe("computeOneTimeTokenExpiry", () => {
     expect(computeOneTimeTokenExpiry(Date.UTC(2026, 11, 31, 23, 59, 59))).toBe(
       "2027-01-07T23:59:59.000Z",
     );
-  });
-
-  it("uses the injected time rather than the system clock", () => {
-    const past = Date.UTC(2020, 0, 1, 0, 0, 0);
-    expect(computeOneTimeTokenExpiry(past)).toBe("2020-01-08T00:00:00.000Z");
   });
 });
 

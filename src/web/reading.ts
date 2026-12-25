@@ -38,6 +38,11 @@ export const NOTHING_READ: Reading = {
   visit: 0,
 };
 
+/** Whether what is on screen may be marked read by itself. Not before a marking is answered, or it would undo it. */
+export function mayMarkRead(reading: Reading): boolean {
+  return !reading.held && !reading.marking;
+}
+
 /** The Member opened it, first or again. The line stays for this visit when something was marked. */
 export function openAgain(reading: Reading): Reading {
   if (!reading.held && reading.newAfter === null) {
@@ -91,6 +96,10 @@ export function hear(
   }
   const next = { ...reading, revision: readRevision };
   if (markedUnread) {
+    if (reading.marking && reading.opening) {
+      // The answer to this tab's own marking, and the Member opened it again before that came.
+      return { ...next, readSequence };
+    }
     return onOpening && reading.opening
       ? { ...next, readSequence, newAfter: readSequence }
       : {

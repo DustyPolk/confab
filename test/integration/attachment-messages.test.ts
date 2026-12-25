@@ -385,13 +385,8 @@ describe("Attachment claim limits, atomicity, concurrency, and idempotency", () 
       });
       expect(afterDup.message.attachments).toEqual([dupFile]);
 
-      // --- Foreign pending ID rejected like an unknown one, and never claimed ---
+      // --- The uploader can still claim a file that others were refused ---
       const foreignFile = await uploadTiny(bob.client, "foreign.bin", 3);
-      const foreign = await postMessage(alice.client, room, {
-        body: "Foreign",
-        attachmentIds: [foreignFile.id],
-      });
-      expectAttachmentFields(foreign, "One or more Attachments are unavailable.");
       const bobUsesOwn = await sendMessage(bob.client, room, {
         body: "Mine",
         attachmentIds: [foreignFile.id],

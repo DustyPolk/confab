@@ -361,16 +361,37 @@ export function legacySearchPage(db: DatabaseSync, actingUserId: string, q: stri
  * and walks of 2, 4, 8, 16, and 2 entries, which often fill the page in a
  * later step.
  */
-export const ROUTINGS: ReadonlyArray<readonly [string, SearchRouting]> = [
-  ["production", SEARCH_ROUTING],
-  ["always named", { ...SEARCH_ROUTING, alwaysNameUpTo: 1_000_000, neverNameAbove: 1_000_000 }],
-  ["never named", { ...SEARCH_ROUTING, alwaysNameUpTo: 0, neverNameAbove: 0 }],
+const PRODUCTION = ["production", SEARCH_ROUTING] as const;
+const ALWAYS_NAMED = ["always named", { ...SEARCH_ROUTING, alwaysNameUpTo: 1_000_000, neverNameAbove: 1_000_000 }] as const;
+const NEVER_NAMED = ["never named", { ...SEARCH_ROUTING, alwaysNameUpTo: 0, neverNameAbove: 0 }] as const;
+const TEXT_ROUTINGS: ReadonlyArray<readonly [string, SearchRouting]> = [
+  PRODUCTION,
+  ALWAYS_NAMED,
+  NEVER_NAMED,
   ["probe, then named", { ...SEARCH_ROUTING, alwaysNameUpTo: 0, neverNameAbove: 1_000_000, probeMatchesPerConversation: 1 }],
+];
+const CHANNEL_ROUTINGS: ReadonlyArray<readonly [string, SearchRouting]> = [PRODUCTION, ALWAYS_NAMED, NEVER_NAMED];
+const FILTER_ROUTINGS: ReadonlyArray<readonly [string, SearchRouting]> = [
+  ...CHANNEL_ROUTINGS,
   ["filters by their index", { ...SEARCH_ROUTING, sparseFilterBelow: 1_000_000 }],
   ["filters by index walk", { ...SEARCH_ROUTING, sparseFilterBelow: 0, filterProbeEntries: 1_000_000 }],
   ["filter walk, then Messages", { ...SEARCH_ROUTING, sparseFilterBelow: 0, filterProbeEntries: 1 }],
   ["filter walk in two steps", { ...SEARCH_ROUTING, sparseFilterBelow: 0, filterProbeEntries: 32 }],
 ];
+
+/**
+ * The routings that can read this query differently. Search with text never
+ * looks at the limits for filters, Search without text never looks at the
+ * probe's, and only `from:` and `has:` start a walk. The others would run the
+ * same SQL again.
+ */
+export function routingsFor(q: string): ReadonlyArray<readonly [string, SearchRouting]> {
+  const parsed = parseSearchQuery(q);
+  if (!parsed.ok) return [PRODUCTION];
+  const { ftsQuery, filters } = parsed.value;
+  if (ftsQuery !== null) return TEXT_ROUTINGS;
+  return filters.fromHandle !== null || filters.hasAttachment ? FILTER_ROUTINGS : CHANNEL_ROUTINGS;
+}
 
 export function currentSearchPage(
   sql: DomainSqlStorage,
@@ -417,7 +438,7 @@ export function expectIdenticalPagination(seedNumbers: readonly number[]): void 
             const expected = paginate((before) => legacySearchPage(legacy, user, q, before, limit));
             const label = `seed ${seedNumber} ${user} ${JSON.stringify(q)} limit ${limit}`;
             expect(paginate((before) => currentSearchPage(migratedSql, user, q, before, limit)), `migrated: ${label}`).toEqual(expected);
-            for (const [name, routing] of ROUTINGS) {
+            for (const [name, routing] of routingsFor(q)) {
               expect(
                 paginate((before) => currentSearchPage(writtenSql, user, q, before, limit, routing)),
                 `written, ${name}: ${label}`,

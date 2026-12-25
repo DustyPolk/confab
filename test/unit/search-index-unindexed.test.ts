@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest";
 import {
   BASE_MS,
   CHANNELS,
-  ROUTINGS,
   USERS,
   buildLegacy,
   buildWritten,
@@ -11,7 +10,9 @@ import {
   legacySearchPage,
   migrate,
   paginate,
+  routingsFor,
   wrap,
+  type Page,
   type Seed,
   type SeedMessage,
 } from "./search-index-fixture";
@@ -62,14 +63,22 @@ describe("Messages with no search key", () => {
         expect(listed.n).toBeGreaterThan(200);
         expect(db.prepare("SELECT count(*) AS n FROM messages WHERE search_key IS NULL AND deleted_at IS NULL").get()).toEqual(listed);
       }
+      // Both databases must give the same pages, so the old search is asked once.
+      const expectedPages = new Map<string, Page[]>();
+      const legacyPages = (user: string, q: string, limit: number): Page[] => {
+        const key = JSON.stringify([user, q, limit]);
+        const pages = expectedPages.get(key) ?? paginate((before) => legacySearchPage(legacy, user, q, before, limit));
+        expectedPages.set(key, pages);
+        return pages;
+      };
       const filters = ["in:#general", "from:@usr1", "in:#ops from:@usr0", "has:attachment", "in:#general has:attachment"];
       for (const [label, db] of [["migrated", migrated], ["written", written]] as const) {
         const sql = wrap(db);
         for (const user of ["usr_0", "usr_1"]) {
           for (const q of filters) {
             for (const limit of [50, 333]) {
-              const expected = paginate((before) => legacySearchPage(legacy, user, q, before, limit));
-              for (const [name, routing] of ROUTINGS) {
+              const expected = legacyPages(user, q, limit);
+              for (const [name, routing] of routingsFor(q)) {
                 expect(
                   paginate((before) => currentSearchPage(sql, user, q, before, limit, routing)),
                   `${label}, ${name}: ${user} ${JSON.stringify(q)} limit ${limit}`,
@@ -79,7 +88,7 @@ describe("Messages with no search key", () => {
           }
           // Text Search cannot find a Message with no key, on any route.
           const text = paginate((before) => currentSearchPage(sql, user, "status", before, 50));
-          for (const [name, routing] of ROUTINGS) {
+          for (const [name, routing] of routingsFor("status")) {
             expect(paginate((before) => currentSearchPage(sql, user, "status", before, 50, routing)), `${label}, ${name}: text`).toEqual(text);
           }
           expect(text.flatMap((page) => page.ids)).not.toContain("msg_garbled");

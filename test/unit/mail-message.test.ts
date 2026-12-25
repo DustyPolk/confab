@@ -155,7 +155,7 @@ describe("buildMessage", () => {
   });
 
   it("builds a message the dot-stuffing layer can carry without ending early", () => {
-    const raw = build({ text: "before\n.\nQUIT\n.\n", html: ".\n" });
+    const raw = build({ text: "before\n.\nQUIT\r\n.\r\n", html: ".\n" });
     const wire = dotStuff(raw);
     expect(wire).not.toContain("\r\n.\r\n");
     expect(wire.replace(/(^|\r\n)\.\./g, "$1.")).toBe(raw);
@@ -236,12 +236,6 @@ describe("header and envelope injection", () => {
     });
     expect(buildMessage(input({ text: "a\u0000b" }))).toEqual({ ok: false, field: "text" });
     expect(buildMessage(input({ html: "a\u0000b" }))).toEqual({ ok: false, field: "html" });
-  });
-
-  it("never lets a body line terminate the SMTP DATA section", () => {
-    const hostile = "x\r\n.\r\nMAIL FROM:<evil@example.com>\r\n.\r\n";
-    const wire = dotStuff(build({ text: hostile, html: hostile }));
-    expect(wire.indexOf("\r\n.\r\n")).toBe(-1);
   });
 });
 

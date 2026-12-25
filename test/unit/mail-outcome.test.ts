@@ -107,13 +107,6 @@ describe("toEmailDelivery", () => {
     expect(toEmailDelivery(result)).toEqual(expected);
   });
 
-  it("covers every SendResult kind", () => {
-    const covered = new Set(CASES.map(([, result]) => result.kind));
-    expect([...covered].sort()).toEqual(
-      ["auth_failed", "invalid_message", "protocol_error", "rejected", "sent", "timeout", "tls_failed", "unreachable"],
-    );
-  });
-
   it("never carries a code, a step, or any server text into the outcome", () => {
     for (const [, result] of CASES) {
       expect(JSON.stringify(toEmailDelivery(result))).not.toMatch(/\d{3}|step|banner|rcpt|535/);

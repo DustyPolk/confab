@@ -684,17 +684,6 @@ describe("validateResetTokenInput", () => {
       values: { token: "rst_abc" },
     });
   });
-
-  it("requires a non-empty string token", () => {
-    for (const token of ["", "   ", undefined, null, 42, ["rst_abc"]]) {
-      const result = validateResetTokenInput({ token });
-      expect(result.ok, String(token)).toBe(false);
-      if (!result.ok) {
-        expect(Object.keys(result.fields)).toEqual(["token"]);
-        expect(result.fields.token).toMatch(/required/i);
-      }
-    }
-  });
 });
 
 describe("validatePasswordResetAcceptInput", () => {

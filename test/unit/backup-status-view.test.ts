@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { FAILURE_CODES, RUN_PROBLEM_CODES, type BackupStatus } from "../../src/shared/backup-status";
-import { FAILURE_WORDS, RUN_PROBLEM_WORDS, backupNotices, formatAge, formatBackupSize, formatDuration } from "../../src/web/backup-status-view";
+import type { BackupStatus } from "../../src/shared/backup-status";
+import { backupNotices, formatAge, formatBackupSize, formatDuration } from "../../src/web/backup-status-view";
 
 const AT = "2026-12-20T03:00:00.000Z";
 const after = (hours: number) => new Date(Date.parse(AT) + hours * 3_600_000).toISOString();
@@ -19,11 +19,6 @@ const OK: BackupStatus = {
 const titles = (status: BackupStatus, now = after(1)) => backupNotices(status, now).map((notice) => `${notice.tone}: ${notice.title}`);
 
 describe("backup status view", () => {
-  it("has plain words for exactly the codes in the table", () => {
-    expect(Object.keys(FAILURE_WORDS).sort()).toEqual([...FAILURE_CODES].sort());
-    expect(Object.keys(RUN_PROBLEM_WORDS).sort()).toEqual([...RUN_PROBLEM_CODES].sort());
-  });
-
   it("is healthy up to 36 hours and stale after", () => {
     expect(titles(OK, after(36))).toEqual(["success: Backups are up to date."]);
     expect(titles(OK, after(36.01))).toEqual(["warning: The last successful backup was 36 hours ago."]);

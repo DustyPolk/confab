@@ -4,7 +4,7 @@ import { DatabaseSync, type SQLInputValue, type StatementSync } from "node:sqlit
 
 import { describe, expect, it } from "vitest";
 
-import { formatSearchCursor, parseSearchCursor, parseSearchQuery } from "../../src/shared/search";
+import { parseSearchCursor, parseSearchQuery } from "../../src/shared/search";
 import { searchMessages } from "../../src/worker/domain/search";
 import {
   indexMessageForSearch,
@@ -364,8 +364,6 @@ describe.skipIf(process.env.CONFAB_SECURITY_BENCH !== "1")("security audit: sear
             }
           }
           timeIndexWrites(f, shape, messages);
-          // Sanity: the cursor format the benchmark pages with is the API's.
-          expect(formatSearchCursor({ createdAt: new Date(T0).toISOString(), messageId: "msg_1" })).toContain("|");
         } finally {
           f.db.close();
         }

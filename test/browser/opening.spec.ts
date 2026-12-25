@@ -4,6 +4,8 @@ import {
   completeFirstRunSetup,
   createChannel,
   joinViaInvite,
+  markConversationRead,
+  markThreadRead,
   sendDirectMessage,
   sendMessage,
   sendReply,
@@ -44,6 +46,12 @@ test("every address of a Conversation opens with one request, and misses nothing
     await sendReply(admin, channel.id, root.id, { body: "a reply to the plan" });
     const dm = await sendDirectMessage(admin, bob.response.json<AuthSessionResponse>().user.id, { body: "hello Bob" });
     await sendMessage(admin, generalId, { body: "hello everyone" });
+    // All of it is read. Otherwise each page saves a read mark, and one that arrives while the next page
+    // opens is a change since its opening answer, so that page is right to load everything again.
+    for (const id of [generalId, channel.id, dm.conversation.id]) {
+      await markConversationRead(admin, id);
+    }
+    await markThreadRead(admin, channel.id, root.id);
 
     const reads = recordReads(page);
     await signInThroughUi(page, app, ADMIN.email, ADMIN.password);

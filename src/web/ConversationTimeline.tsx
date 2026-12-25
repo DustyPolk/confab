@@ -41,6 +41,7 @@ import {
 } from "./MessageStream";
 import { ThreadPanel } from "./ThreadPanel";
 import type { ReadingPlace } from "./opened-conversations";
+import { mayMarkRead } from "./reading";
 import { findPlace, scrollToPlace } from "./reading-place";
 import type { LocalEntry } from "./timeline-state";
 import { useReadMarker } from "./use-read-marker";
@@ -230,7 +231,7 @@ export function ConversationTimeline({
 
   useReadMarker({
     resetKey: `${resetKey}:${timeline.reading.visit}`,
-    enabled: conversationId !== null && !timeline.reading.held,
+    enabled: conversationId !== null && mayMarkRead(timeline.reading),
     newestSequence: timeline.newestReadableSequence,
     knownReadSequence: timeline.reading.readSequence,
     advance: engine.markConversationRead,

@@ -20,6 +20,7 @@ import {
   MessageStreamOlderPagination,
   useMessageComposer,
 } from "./MessageStream";
+import { mayMarkRead } from "./reading";
 import type { LocalEntry } from "./timeline-state";
 import { useReadMarker } from "./use-read-marker";
 import { useUserIdentity } from "./user-identity";
@@ -152,7 +153,7 @@ export function ThreadPanel({
 
   useReadMarker({
     resetKey: `${resetKey}:${thread.reading.visit}`,
-    enabled: thread.root !== null && !thread.reading.held,
+    enabled: thread.root !== null && mayMarkRead(thread.reading),
     newestSequence: thread.newestReadableSequence,
     knownReadSequence: thread.reading.readSequence,
     advance: engine.markThreadRead,

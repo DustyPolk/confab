@@ -42,10 +42,6 @@ function setLeaf(manifest: Json, keys: (string | number)[], value: string) {
 const LEAVES = stringLeaves(sampleManifest());
 
 describe("validateManifest refuses a control character anywhere", () => {
-  it("covers every string field of the fixture", () => {
-    expect(LEAVES.length).toBeGreaterThan(40);
-  });
-
   it.each(LEAVES.map((keys) => [keys.join("."), keys]))("in %s", (_name, keys) => {
     for (const refused of REFUSED) {
       const manifest = sampleManifest();

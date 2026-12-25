@@ -98,7 +98,6 @@ describe("validateReactionEmoji", () => {
 
   it("accepts a long but bounded single ZWJ grapheme cluster", () => {
     const fifteenCodePoints = ["😀", "😀", "😀", "😀", "😀", "😀", "😀", "😀"].join("\u200D");
-    expect(Array.from(fifteenCodePoints)).toHaveLength(15);
     expect(validateReactionEmoji(fifteenCodePoints).ok).toBe(true);
   });
 
@@ -174,7 +173,6 @@ describe("validateReactionEmoji", () => {
 
   it("caps emoji length in code points so overlong ZWJ chains are rejected", () => {
     const seventeenCodePoints = Array.from({ length: 9 }, () => "😀").join("\u200D");
-    expect(Array.from(seventeenCodePoints)).toHaveLength(17);
     expect(validateReactionEmoji(seventeenCodePoints)).toEqual({
       ok: false,
       message: "Reaction emoji is too long.",

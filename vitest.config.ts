@@ -1,6 +1,8 @@
 import { availableParallelism } from "node:os";
 import { defineConfig } from "vitest/config";
 
+import { EvenShards } from "./test/shards.ts";
+
 // Several sessions often test on one machine, and by default each takes every core. More than 8 workers don't make a
 // suite faster, because its longest files decide when it ends, but each worker holds a Node process and often a
 // workerd. VITEST_MAX_WORKERS and --maxWorkers still win.
@@ -15,6 +17,7 @@ export default defineConfig({
       "test/integration/**/*.test.ts",
       "test/harness/**/*.test.ts",
     ],
+    sequence: { sequencer: EvenShards },
     globalSetup: ["./test/global-setup.ts"],
     testTimeout: 30_000,
     hookTimeout: 60_000,

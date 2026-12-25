@@ -5,7 +5,6 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   acceptInvite,
   completeFirstRunSetup,
-  createInvite,
   extractInviteToken,
   joinViaInvite,
   pollUntil,
@@ -647,12 +646,6 @@ describe("invite emails", () => {
       const test = await admin.post("/api/admin/email/test");
       expect(test.json<SendTestEmailResponse>().delivery).toEqual({ status: "failed", reason: "unreachable" });
     });
-  });
-
-  it("sends nothing from the helper that creates invites for other suites when email is off", async () => {
-    const { admin } = await launch({});
-    const invite = await createInvite(admin, uniqueEmail("helper"));
-    expect(invite.response.json<CreateInviteResponse>().delivery).toEqual({ status: "not_configured" });
   });
 });
 

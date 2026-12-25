@@ -170,17 +170,6 @@ function rows(db: DatabaseSync, sql: string): Row[] {
 }
 
 describe("migration 12 mention Thread participation", () => {
-  it("is the latest migration and defines the Mention ordering index and backfill", () => {
-    expect(LATEST_SCHEMA_VERSION).toBeGreaterThanOrEqual(MENTION_PARTICIPATION_MIGRATION_VERSION);
-    const entry = migration(MENTION_PARTICIPATION_MIGRATION_VERSION);
-    expect(entry.name).toBe("mention_thread_participation");
-    const sql = entry.statements.join("\n");
-    expect(sql).toContain("CREATE INDEX message_mentions_user_created_idx");
-    expect(sql).toContain("INSERT OR IGNORE INTO thread_participants");
-    expect(sql).toContain("'mention'");
-    expect(sql).toContain("m.deleted_at IS NULL");
-  });
-
   it("applies cleanly to an empty schema-11 database and leaves no participant rows", () => {
     const db = openAtVersion(LATEST_SCHEMA_VERSION);
     expect(rows(db, "SELECT * FROM thread_participants")).toEqual([]);

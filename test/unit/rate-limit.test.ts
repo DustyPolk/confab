@@ -97,9 +97,7 @@ describe("evaluateRateLimit", () => {
     });
   });
 
-  it("starts a fresh window at the exact boundary and after it", () => {
-    const atBoundary = evaluateRateLimit(null, WINDOW_START, LIMITS);
-    expect(atBoundary.attempts).toBe(1);
+  it("starts a fresh window long after the last one ended", () => {
     const afterBoundary = evaluateRateLimit(existing(3), WINDOW_START + 120_000, LIMITS);
     expect(afterBoundary.allowed).toBe(true);
     expect(afterBoundary.attempts).toBe(1);

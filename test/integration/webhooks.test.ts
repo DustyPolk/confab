@@ -15,6 +15,7 @@ import {
   joinViaInvite,
   pollUntil,
   postDirectMessage,
+  retryEarlyClose,
   startApp,
   uniquePassword,
   type HttpClient,
@@ -184,7 +185,7 @@ describe("incoming webhooks", () => {
       ["", 400],
       [JSON.stringify({ text: "x".repeat(1024 * 1024) }), 413],
     ] as const) {
-      expect((await post(address, body)).status, body.slice(0, 20)).toBe(status);
+      expect((await retryEarlyClose(() => post(address, body))).status, body.slice(0, 20)).toBe(status);
     }
     expect(await messages(alice, channelId)).toHaveLength(1);
   });

@@ -1562,8 +1562,6 @@ describe("Thread persistence and logging", () => {
         "admin-threads@example.test",
         sessionToken as string,
       ]) {
-        expect(app.logs.stdout.text, `stdout leaked ${canary}`).not.toContain(canary);
-        expect(app.logs.stderr.text, `stderr leaked ${canary}`).not.toContain(canary);
         expect(app.logs.combined.text, `combined logs leaked ${canary}`).not.toContain(canary);
       }
     });

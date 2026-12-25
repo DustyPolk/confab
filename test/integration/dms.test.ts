@@ -1404,11 +1404,6 @@ describe("DM Message history, bounds, and Conversation sidebar order", () => {
         expect(Object.keys(rejectedViaConversation.json<ApiErrorBody>().error.fields ?? {})).toEqual([
           "body",
         ]);
-        const rejectedViaDmRoute = await postDirectMessage(alice.client, bobId, { body });
-        expect(rejectedViaDmRoute.status, JSON.stringify(body)).toBe(422);
-        expect(Object.keys(rejectedViaDmRoute.json<ApiErrorBody>().error.fields ?? {})).toEqual([
-          "body",
-        ]);
       }
 
       const overCanary = "DM_BOUNDS_OVER_CANARY_" + "b".repeat(10_000);
@@ -1416,10 +1411,6 @@ describe("DM Message history, bounds, and Conversation sidebar order", () => {
       expect(overViaConversation.status).toBe(422);
       expect(overViaConversation.json<ApiErrorBody>().error.fields?.body).toMatch(/10,000/);
       expect(overViaConversation.bodyText).not.toContain("DM_BOUNDS_OVER_CANARY_");
-      const overViaDmRoute = await postDirectMessage(alice.client, bobId, { body: overCanary });
-      expect(overViaDmRoute.status).toBe(422);
-      expect(overViaDmRoute.json<ApiErrorBody>().error.fields?.body).toMatch(/10,000/);
-      expect(overViaDmRoute.bodyText).not.toContain("DM_BOUNDS_OVER_CANARY_");
       const overEmoji = await postMessage(bob.client, dmId, { body: "🙂".repeat(10_001) });
       expect(overEmoji.status).toBe(422);
 

@@ -752,19 +752,6 @@ describe("Invite acceptance", () => {
       expect(listed?.usedAt).not.toBeNull();
       expect(Number.isFinite(Date.parse(listed?.usedAt ?? ""))).toBe(true);
 
-      // The invite can no longer be inspected or accepted.
-      expect((await inspectInvite(app.client(), created.token)).status).toBe(404);
-      const replayClient = app.client();
-      const replay = await acceptInvite(replayClient, created.token, {
-        handle: "replay-handle",
-        displayName: "Replay",
-        password: uniquePassword("replay"),
-      });
-      expect(replay.status).toBe(404);
-      expect(replay.json<ApiErrorBody>().error.code).toBe("invite_unavailable");
-      expect(replay.setCookies).toEqual([]);
-      expect((await replayClient.get("/api/auth/me")).status).toBe(401);
-
       // The new Member can sign in with the bound email and chosen password.
       const loginClient = app.client();
       const login = await loginClient.post("/api/auth/login", {

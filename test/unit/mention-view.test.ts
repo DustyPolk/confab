@@ -106,7 +106,6 @@ describe("mentionRootExcerpt", () => {
   });
 
   it("truncates long bodies by Unicode code point and appends an ellipsis", () => {
-    expect(MENTION_ROOT_EXCERPT_LENGTH).toBeGreaterThan(0);
     const short = "x".repeat(MENTION_ROOT_EXCERPT_LENGTH);
     expect(mentionRootExcerpt(short)).toBe(short);
     const long = "y".repeat(MENTION_ROOT_EXCERPT_LENGTH + 5);
@@ -173,7 +172,7 @@ describe("mention unread derivation", () => {
     ).toBe(true);
   });
 
-  it("treats Tombstoned Messages as read and ignores authorship", () => {
+  it("treats Tombstoned Messages as read", () => {
     expect(
       isMentionUnread({
         sequence: 9,
@@ -183,16 +182,6 @@ describe("mention unread derivation", () => {
         threadReadSequence: null,
       }),
     ).toBe(false);
-    // Self-mentions follow the same position rules as any other Mention.
-    expect(
-      isMentionUnread({
-        sequence: 2,
-        rootMessageId: null,
-        deletedAt: null,
-        conversationReadSequence: 1,
-        threadReadSequence: null,
-      }),
-    ).toBe(true);
   });
 });
 

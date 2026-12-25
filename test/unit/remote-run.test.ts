@@ -53,9 +53,9 @@ describe("runForDestination", () => {
       new Promise<boolean>((resolve) => {
         pullSignal = signal;
         signal.addEventListener("abort", () => resolve(false), { once: true });
+        setImmediate(() => stop.abort("yield"));
       });
     let ran = false;
-    setTimeout(() => stop.abort("yield"), 50);
     const { value, interruptedBy } = await run("NAS", async () => ((ran = true), "ran"), { stop: stop.signal, deps: deps({ ensureImage }) });
     expect(pullSignal!.aborted).toBe(true);
     expect(value).toMatchObject({ ok: false, code: "interrupted" });
