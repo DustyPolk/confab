@@ -51,6 +51,8 @@
 //          # while you work on one phase: takes one snapshot instead of testing
 //          # retention, then runs only the named phases (comma-separated; an
 //          # unknown name lists them all). It does not replace the full run.
+//        BACKUP_TEST_PART=3/6 pnpm test:backup-restore
+//          # one of the parts that CI runs side by side: together they are the full run
 import { spawn, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -91,6 +93,7 @@ const HEALTH_URL = `http://${LOCAL_HOST}/api/health`;
 const KEEP = process.env.BACKUP_TEST_KEEP === "1";
 const SKIP_BUILD = process.env.BACKUP_TEST_SKIP_BUILD === "1";
 const ONLY = (process.env.BACKUP_TEST_ONLY ?? "").split(",").map((name) => name.trim()).filter((name) => name !== "");
+const PART = process.env.BACKUP_TEST_PART || null;
 
 // Injected backup dates: five Sundays (weekly promotion) plus six other days.
 // Final retention is expected to keep 2026-12-07..13 nightly and W47..W50
@@ -3532,32 +3535,39 @@ async function cleanup() {
 // Main
 // ---------------------------------------------------------------------------
 
-/** The phases after the first restore, in order. Each leaves a healthy stack or says what it leaves. */
+/** The parts of BACKUP_TEST_PART that take the backups. The other parts prepare the one snapshot they restore. */
+const RETENTION_PART = 1;
+const DESTINATION_PART = 2;
+
+/**
+ * The phases after the first restore, in order. Each leaves a healthy stack or says what it leaves.
+ * `part` is the BACKUP_TEST_PART that runs it. Part 1 has no local-path destination.
+ */
 const PHASE_GROUPS = [
-  { title: "Verifying failed restore rolls back data, configuration, and stack", phases: [{ name: "rollback", run: runRollbackFailurePhase }] },
-  { title: "Verifying corrupt snapshot is rejected before touching live state", phases: [{ name: "corrupt-snapshot", run: runCorruptSnapshotPreflightPhase }] },
-  { title: "Verifying pinned image mismatch is rejected before touching live state", phases: [{ name: "image-mismatch", run: runImageMismatchPreflightPhase }] },
-  { title: "Verifying tampered snapshots are rejected before disk write", phases: [{ name: "tampered-snapshot", run: runTamperedSnapshotPreflightPhase }] },
-  { title: "Verifying a restore from a hostile or damaged destination is refused before any live change", phases: [{ name: "hostile-destination", run: runRemoteHostilePhase }] },
+  { title: "Verifying failed restore rolls back data, configuration, and stack", phases: [{ name: "rollback", part: 1, run: runRollbackFailurePhase }] },
+  { title: "Verifying corrupt snapshot is rejected before touching live state", phases: [{ name: "corrupt-snapshot", part: 1, run: runCorruptSnapshotPreflightPhase }] },
+  { title: "Verifying pinned image mismatch is rejected before touching live state", phases: [{ name: "image-mismatch", part: 1, run: runImageMismatchPreflightPhase }] },
+  { title: "Verifying tampered snapshots are rejected before disk write", phases: [{ name: "tampered-snapshot", part: 1, run: runTamperedSnapshotPreflightPhase }] },
+  { title: "Verifying a restore from a hostile or damaged destination is refused before any live change", phases: [{ name: "hostile-destination", part: 3, run: runRemoteHostilePhase }] },
   {
     title: "Running the restore drill, and stopping a restore and a drill with each signal",
     phases: [
-      { name: "drill", run: runRestoreDrillPhase },
-      { name: "download-signals", run: runRemoteSignalPhase },
-      { name: "drill-gives-way", run: runDrillGivesWayPhase },
-      { name: "restic-ownership", run: runResticOwnershipAndLockPhase },
-      { name: "preflight-signal", run: runRemotePreflightSignalPhase },
+      { name: "drill", part: 4, run: runRestoreDrillPhase },
+      { name: "download-signals", part: 4, run: runRemoteSignalPhase },
+      { name: "drill-gives-way", part: 4, run: runDrillGivesWayPhase },
+      { name: "restic-ownership", part: 4, run: runResticOwnershipAndLockPhase },
+      { name: "preflight-signal", part: 6, run: runRemotePreflightSignalPhase },
     ],
   },
-  { title: "Sending SIGINT and SIGTERM to the restore's process group inside its live transaction", phases: [{ name: "live-signals", run: runLiveSignalPhase }] },
+  { title: "Sending SIGINT and SIGTERM to the restore's process group inside its live transaction", phases: [{ name: "live-signals", part: 5, run: runLiveSignalPhase }] },
   {
     title: "A restore killed with SIGKILL, its safety copy, every crash point of the data helpers, and their limits",
     phases: [
-      { name: "crash-matrix", run: runRestoreCrashMatrixPhase },
-      { name: "killed-restore", run: runInterruptedRestorePhase },
-      { name: "safety-copy-commands", run: runSafetyCopyCommandsPhase },
-      { name: "snapshot-with-safety-copy", run: runSnapshotWithSafetyCopyPhase },
-      { name: "data-helper-limits", run: runDataHelperBoundsPhase },
+      { name: "crash-matrix", part: 6, run: runRestoreCrashMatrixPhase },
+      { name: "killed-restore", part: 6, run: runInterruptedRestorePhase },
+      { name: "safety-copy-commands", part: 6, run: runSafetyCopyCommandsPhase },
+      { name: "snapshot-with-safety-copy", part: 6, run: runSnapshotWithSafetyCopyPhase },
+      { name: "data-helper-limits", part: 6, run: runDataHelperBoundsPhase },
     ],
   },
   {
@@ -3565,6 +3575,7 @@ const PHASE_GROUPS = [
     phases: [
       {
         name: "fresh-host",
+        part: 1,
         // One phase: the second leaves the size-limited volume that the third fills.
         run: async () => {
           await runFreshHostRollbackPhase();
@@ -3574,8 +3585,23 @@ const PHASE_GROUPS = [
       },
     ],
   },
-  { title: "Restoring from a local-path destination on a host with no stack and no local snapshots", phases: [{ name: "new-host-from-destination", run: runRemoteRestorePhase }] },
+  { title: "Restoring from a local-path destination on a host with no stack and no local snapshots", phases: [{ name: "new-host-from-destination", part: 2, run: runRemoteRestorePhase }] },
 ];
+
+/** The part that BACKUP_TEST_PART names, or null. A total other than the number of parts would leave phases out, so it is refused. */
+function selectedPart() {
+  if (PART === null) {
+    return null;
+  }
+  assert(ONLY.length === 0, "set BACKUP_TEST_PART or BACKUP_TEST_ONLY, not both");
+  const parts = Math.max(...PHASE_GROUPS.flatMap(({ phases }) => phases.map(({ part }) => part)));
+  const [, number, total] = /^(\d+)\/(\d+)$/.exec(PART) ?? [];
+  assert(
+    Number(total) === parts && Number(number) >= 1 && Number(number) <= parts,
+    `BACKUP_TEST_PART is ${JSON.stringify(PART)}; expected 1/${parts} to ${parts}/${parts}`,
+  );
+  return Number(number);
+}
 
 function assertKnownPhases() {
   const names = PHASE_GROUPS.flatMap(({ phases }) => phases.map(({ name }) => name));
@@ -3585,6 +3611,8 @@ function assertKnownPhases() {
 
 async function run() {
   assertKnownPhases();
+  const part = selectedPart();
+  const everyPhase = part === null && ONLY.length === 0;
   step("Preparing isolated test project and configuration");
   originalEnvContent = Buffer.from(
     [
@@ -3652,13 +3680,15 @@ async function run() {
   seeded = await seedState();
 
   let retention = null;
-  if (ONLY.length === 0) {
+  if (everyPhase || part === RETENTION_PART) {
     step("Running injected-date backups: 7 nightly / 4 weekly retention + copy-failure injection");
     retention = await runRetentionPhase();
-
+  }
+  if (everyPhase || part === DESTINATION_PART) {
     step("Uploading a backup to a local-path destination and recording status.json");
     await runDestinationPhase();
-  } else {
+  }
+  if (!everyPhase && part !== RETENTION_PART && part !== DESTINATION_PART) {
     step("Taking the one snapshot that the selected phases restore, and uploading it to a local-path destination");
     prepareSnapshotForSelectedPhases();
   }
@@ -3667,23 +3697,27 @@ async function run() {
   const restored = await runRestoreSuccessPhase();
 
   for (const { title, phases } of PHASE_GROUPS) {
-    const selected = phases.filter(({ name }) => ONLY.length === 0 || ONLY.includes(name));
+    const selected = phases.filter((phase) => everyPhase || phase.part === part || ONLY.includes(phase.name));
     if (selected.length === 0) {
       continue;
     }
     step(title);
     for (const { name, run: runPhase } of selected) {
-      if (ONLY.length > 0) {
+      if (!everyPhase) {
         note(`phase ${name}`);
       }
       await runPhase(restored);
     }
   }
 
-  if (retention === null) {
-    step(`Selected phases passed: ${ONLY.join(", ")}. The others did not run`);
-  } else {
+  if (part !== null) {
+    step(`Part ${PART} of the operational backup/restore test passed`);
+  } else if (everyPhase) {
     step("Operational backup/restore test passed");
+  } else {
+    step(`Selected phases passed: ${ONLY.join(", ")}. The others did not run`);
+  }
+  if (retention !== null) {
     note(`retained snapshot data total: ${retention.totalBytes} bytes across ${EXPECTED_KEPT_NIGHTLY.length + EXPECTED_KEPT_WEEKLY.length} snapshots`);
   }
   for (const summary of checkSummaries) {

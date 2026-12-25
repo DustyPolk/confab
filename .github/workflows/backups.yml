@@ -55,9 +55,15 @@ jobs:
   # restic destination, the restore drill, and signals at each step. It builds
   # confab:production from docker/production.Dockerfile and pulls the other
   # pinned images, and uses only Node built-ins, the Docker CLI, and Compose.
+  # Its phases need ports 80 and 443 to themselves, so each part gets a runner.
+  # Each phase in the script names its part, and the script refuses a wrong total.
   backup-restore:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@v7
 
@@ -67,14 +73,20 @@ jobs:
 
       - name: Backups and restores against the production stack
         run: node scripts/test-backup-restore.mjs
+        env:
+          BACKUP_TEST_PART: ${{ matrix.part }}/6
 
   # The online snapshot in Docker: snapshots taken while a writer sends
   # Messages, uploads and deletes Attachments, and changes an Avatar, each
   # restored into a fresh stack and checked; the guards that make it fall back.
-  # Separate from backup-restore so neither run grows past its time limit.
+  # The two values of `only` together are the whole test.
   backup-online:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        only: [load, guards]
     steps:
       - uses: actions/checkout@v7
 
@@ -84,3 +96,5 @@ jobs:
 
       - name: Online backups against the production stack
         run: node scripts/test-backup-online.mjs
+        env:
+          ONLINE_TEST_ONLY: ${{ matrix.only }}
