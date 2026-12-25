@@ -10,6 +10,9 @@
  *   repeated alarm neither loses a Message nor sends it twice.
  * - One that could not be sent stays, with the reason, until its author sends
  *   it, gives it a new time, or deletes it.
+ * - Messages for the same time go out in the order in which they were scheduled.
+ *   `rowid` has that order. IDs are random, and several fit into one millisecond
+ *   of `created_at`.
  *
  * The caller counts the rate limit and runs these inside one transaction.
  */
@@ -92,7 +95,7 @@ function readScheduledMessages(
          JOIN conversations c ON c.id = s.conversation_id
          LEFT JOIN channels ch ON ch.conversation_id = c.id
         WHERE s.user_id = ?${id === null ? "" : " AND s.id = ?"}
-        ORDER BY s.failure IS NULL, s.send_at, s.id`,
+        ORDER BY s.failure IS NULL, s.send_at, s.rowid`,
       userId,
       ...(id === null ? [] : [id]),
     )
@@ -431,7 +434,7 @@ export function listDueScheduledMessages(
     .exec<{ id: string }>(
       `SELECT id FROM scheduled_messages
         WHERE failure IS NULL AND send_at <= ?
-        ORDER BY send_at, created_at, id LIMIT ?`,
+        ORDER BY send_at, rowid LIMIT ?`,
       new Date(nowMs).toISOString(),
       limit,
     )
