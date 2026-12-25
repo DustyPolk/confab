@@ -41,7 +41,9 @@ const received = (device: FakePushDevice, count: number): Promise<unknown> =>
 
 const quiet = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, QUIET_MS));
 
-describe("push notifications", () => {
+// Most of these tests wait to see that no push arrives. Each has its own Members
+// and devices, so they wait at the same time.
+describe("push notifications", { concurrent: true }, () => {
   let push: FakePushService;
   let app: RunningApp;
   let admin: HttpClient;
@@ -70,7 +72,8 @@ describe("push notifications", () => {
     return { ...joined, userId: joined.response.json<AuthSessionResponse>().user.id, device, password };
   }
 
-  it("delivers a direct message, readable only by the device", async () => {
+  // Reads the app's log, which counts every push of a batch, so nothing else may send meanwhile.
+  it("delivers a direct message, readable only by the device", { concurrent: false }, async () => {
     const bob = await member("bob");
     const { conversation, message } = await sendDirectMessage(admin, bob.userId, { body: "Lunch?" });
     await received(bob.device, 1);
