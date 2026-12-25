@@ -1,4 +1,4 @@
-import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+import { DatabaseSync, type SQLInputValue, type StatementSync } from "node:sqlite";
 
 import { expect } from "vitest";
 
@@ -138,12 +138,18 @@ export function createHarness(userCount: number): Harness {
   let depth = 0;
   let transactionCount = 0;
   let allowOutside = true;
+  // The publishers run the same few queries for every User. Compiling one costs far more than running it.
+  const statements = new Map<string, StatementSync>();
   const sql: DomainSqlStorage = {
     exec<T extends Record<string, DomainSqlValue>>(query: string, ...bindings: unknown[]) {
       if (depth === 0 && !allowOutside) {
         throw new Error(`SQL ran outside transactionSync: ${query.slice(0, 60)}`);
       }
-      const statement = db.prepare(query);
+      let statement = statements.get(query);
+      if (statement === undefined) {
+        statement = db.prepare(query);
+        statements.set(query, statement);
+      }
       const rows = (statement.columns().length > 0
         ? statement.all(...(bindings as SQLInputValue[]))
         : (statement.run(...(bindings as SQLInputValue[])), [])) as T[];

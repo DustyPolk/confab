@@ -7,7 +7,7 @@ import { PassThrough } from "node:stream";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { buildStatus } from "../../scripts/lib/backup-status.mjs";
 import { stopBoundMs, stopTimeoutWarnings } from "../../scripts/lib/destination-config.mjs";
@@ -183,31 +183,45 @@ describe("postBackupStatus", () => {
     }
   });
 
-  it("removes a container that does not finish, and reports it", { timeout: STATUS_POST_RUN_TIMEOUT_MS + 10_000 }, async () => {
-    const docker = fakeDocker({ hang: true });
-    const started = Date.now();
-    expect(await post(docker)).toBe("failed");
-    expect(Date.now() - started).toBeGreaterThanOrEqual(STATUS_POST_RUN_TIMEOUT_MS - 100);
-    expect(docker.removed[0]).toMatch(/^confab-status-post-[0-9a-f]{12}$/);
-    expect(logs.join("\n")).toMatch(/did not finish in time/);
-  });
+  describe("with a container that does not finish", () => {
+    // Only the limit's timer and the clock are faked, so the test need not wait out the real limit.
+    beforeEach(() => void vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] }));
+    afterEach(() => void vi.useRealTimers());
 
-  it("ends at its limit although removing the container does not end the docker client", { timeout: STATUS_POST_RUN_TIMEOUT_MS + 10_000 }, async () => {
-    const killed: string[] = [];
-    const spawnProcess = () => {
-      const child = Object.assign(new EventEmitter(), {
-        stdin: new PassThrough(),
-        stdout: new PassThrough(),
-        stderr: new PassThrough(),
-        kill: (signal: string) => {
-          killed.push(signal);
-          setImmediate(() => child.emit("close", null));
-        },
-      });
-      return child;
-    };
-    expect(await post(fakeDocker(), { spawnProcess, removeContainerNamed: () => {} })).toBe("failed");
-    expect(killed).toEqual(["SIGKILL"]);
+    /** Runs a post up to its limit, checks that it has not given up before then, and returns its result. */
+    async function postUntilLimit(posting: Promise<string>, stopped: () => number) {
+      await vi.advanceTimersByTimeAsync(STATUS_POST_RUN_TIMEOUT_MS - 1);
+      expect(vi.getTimerCount()).toBe(1);
+      expect(stopped()).toBe(0);
+      await vi.advanceTimersByTimeAsync(1);
+      return posting;
+    }
+
+    it("removes it, and reports it", async () => {
+      const docker = fakeDocker({ hang: true });
+      expect(await postUntilLimit(post(docker), () => docker.removed.length)).toBe("failed");
+      expect(docker.removed[0]).toMatch(/^confab-status-post-[0-9a-f]{12}$/);
+      expect(logs.join("\n")).toMatch(/did not finish in time/);
+    });
+
+    it("ends at its limit although removing the container does not end the docker client", async () => {
+      const killed: string[] = [];
+      const spawnProcess = () => {
+        const child = Object.assign(new EventEmitter(), {
+          stdin: new PassThrough(),
+          stdout: new PassThrough(),
+          stderr: new PassThrough(),
+          kill: (signal: string) => {
+            killed.push(signal);
+            setImmediate(() => child.emit("close", null));
+          },
+        });
+        return child;
+      };
+      const posting = post(fakeDocker(), { spawnProcess, removeContainerNamed: () => {} });
+      expect(await postUntilLimit(posting, () => killed.length)).toBe("failed");
+      expect(killed).toEqual(["SIGKILL"]);
+    });
   });
 
   it("still posts when a signal lands while the image is checked", async () => {
