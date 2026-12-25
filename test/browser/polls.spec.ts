@@ -61,6 +61,8 @@ test("a Poll is made from the message box, and everyone sees the votes until it 
     await expect(choice(page, "Pizza 1 vote")).toHaveAttribute("aria-pressed", "false");
     await expect(choice(bob, "Pizza 1 vote")).toHaveAttribute("aria-pressed", "true");
     await choice(bob, "Soup").click();
+    // Voters show in the order they voted, so Ada waits until Bob's vote is in.
+    await expect(choice(page, "Soup 1 vote")).toBeVisible();
     await choice(page, "Soup").click();
     for (const view of [page, bob]) {
       await expect(choice(view, "Pizza 0 votes")).toBeVisible();
