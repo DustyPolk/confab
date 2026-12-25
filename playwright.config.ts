@@ -22,7 +22,9 @@ export default defineConfig({
   use: {
     browserName: "chromium",
     headless: true,
-    trace: "retain-on-failure",
+    // Every test is traced, also those that pass, so what a trace records is paid for each time. The film of the
+    // page took a quarter of the suite's CPU. A trace still has the page at every step, the network, and the console.
+    trace: { mode: "retain-on-failure", screenshots: false },
     screenshot: "only-on-failure",
     // Playwright can miss a page's requests while the service worker takes the page over, and then
     // `page.route` doesn't see them. Tests that need the worker allow it.
