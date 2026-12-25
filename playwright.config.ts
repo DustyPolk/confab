@@ -1,3 +1,5 @@
+import { availableParallelism } from "node:os";
+
 import { defineConfig, devices } from "@playwright/test";
 
 const PHONE_TESTS = /phone\.spec\.ts$/;
@@ -8,8 +10,10 @@ const BOTH_ENGINES = /(device-copy|photo-previews|two-factor)\.spec\.ts$/;
 export default defineConfig({
   testDir: "./test/browser",
   fullyParallel: false,
-  // Each spec file starts its own app on its own port, so files can run side by side.
-  workers: 2,
+  // Each spec file starts its own app on its own port, so files can run side by side. A CI runner has
+  // few cores. Elsewhere, half the cores, because each worker runs a browser and a server, and 8 at
+  // most, for memory.
+  workers: process.env.CI ? 2 : Math.min(8, Math.max(2, Math.floor(availableParallelism() / 2))),
   retries: 0,
   timeout: 30_000,
   expect: { timeout: 5_000 },
