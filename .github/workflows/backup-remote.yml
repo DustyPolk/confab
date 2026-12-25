@@ -1,0 +1,37 @@
+name: Backup destinations
+
+# Separate from backups.yml because this test never starts Confab: it uploads made-up snapshots with the backup
+# scripts. App code, migrations, and the production image can't change its result, so they don't start it.
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/backup-remote.yml"
+      - "scripts/test-backup-remote.mjs"
+      - "scripts/backup-init-destination.mjs"
+      - "scripts/lib/**"
+  schedule:
+    - cron: "17 9 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backup-remote-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Real restic and a pinned S3 test server in Docker. The script uses only Node
+  # built-ins and the Docker CLI, so it needs no dependency install.
+  backup-remote:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26.12.1
+
+      - name: Backup destinations against a pinned S3 test server
+        run: node scripts/test-backup-remote.mjs
