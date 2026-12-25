@@ -3542,7 +3542,8 @@ describe("ephemeral online Presence", () => {
         }
       }
 
-      const second = await startApp({ dataDir });
+      // The data directory goes away with this app, so stop() needn't wait for a clean flush.
+      const second = await startApp({ dataDir, stopTimeoutMs: 500 });
       try {
         const adminClient = second.client();
         expect(
