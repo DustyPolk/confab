@@ -2,7 +2,7 @@ name: Backups
 
 # Slow Docker tests, so they run only when a pull request touches backup,
 # deployment, or stored-data code. The weekly run on main catches what the path
-# list misses.
+# list misses. The backup destinations have a workflow of their own, backup-remote.yml.
 on:
   pull_request:
     paths:
@@ -35,21 +35,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Real restic and a pinned S3 test server in Docker. The script uses only Node
-  # built-ins and the Docker CLI, so it needs no dependency install.
-  backup-remote:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 26.12.1
-
-      - name: Backup destinations against a pinned S3 test server
-        run: node scripts/test-backup-remote.mjs
-
   # The production stack on loopback in Docker: nightly backups and retention,
   # restores with their rollbacks, hostile snapshots, restores from a local-path
   # restic destination, the restore drill, and signals at each step. It builds
