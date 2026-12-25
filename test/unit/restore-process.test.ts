@@ -1539,6 +1539,12 @@ describe("Compose output that can quote the env file", () => {
   });
 });
 
+/**
+ * A shell script whose process ends by `signal`. The shell becomes another
+ * program first, because bash, which is /bin/sh on some systems, ignores SIGQUIT.
+ */
+const endedBy = (signal: string) => `(while kill -${signal.slice(3)} $$ 2>/dev/null; do sleep 0.01; done) > /dev/null 3>&- & exec sleep 30`;
+
 describe("a command run in a session of its own", () => {
   /** Runs `body` in a process whose commands get their own session, and returns what it printed as JSON. */
   function inOwnSession(body: string) {
@@ -1579,7 +1585,7 @@ const input = "x".repeat(4 * 1024 * 1024);
 `;
 
   it.each(["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"])("starts again, with all its input, when a %s ends it before it runs while its input is being written", (signal) => {
-    const result = inOwnSession(`${firstChild(`kill -${signal.slice(3)} $$`)}
+    const result = inOwnSession(`${firstChild(endedBy(signal))}
 const { status, stdout } = ops.run("wc", ["-c"], { input });
 return { status, bytes: Number(stdout), starts };`);
     expect(result.starts).toEqual([[signal, "EPIPE", ""], [null, null, "s"]]);
@@ -1823,7 +1829,7 @@ childProcess.spawnSync = (file, args, options) => {
   if (left === 0 || !args.some((arg) => arg.includes("restore-data-ok"))) return real(file, args, options);
   left -= 1;
   process.kill(0, ${JSON.stringify(signal)});
-  return real("/bin/sh", ["-c", ${JSON.stringify(`kill -${signal.slice(3)} $$`)}], options);
+  return real("/bin/sh", ["-c", ${JSON.stringify(endedBy(signal))}], options);
 };
 syncBuiltinESMExports();
 `;
