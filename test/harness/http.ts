@@ -321,10 +321,7 @@ export class HttpClient {
  * the broken pipe instead of the response that was already sent. Both outcomes
  * mean the upload was refused, so the request is sent again to read the answer.
  */
-export async function retryEarlyClose(
-  send: () => Promise<HttpResponse>,
-  attempts = 5,
-): Promise<HttpResponse> {
+export async function retryEarlyClose<Answer>(send: () => Promise<Answer>, attempts = 5): Promise<Answer> {
   for (let attempt = 1; ; attempt += 1) {
     try {
       return await send();
