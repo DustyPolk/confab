@@ -2794,10 +2794,12 @@ code is `src/worker/domain/scheduled-messages.ts`.
 - **Limits:** text only, in a Channel, DM, or Thread that exists, at most 366 days ahead, and at most 100 for each Member
   (`422 too_many_scheduled_messages`), including those that could not be sent. Bots can't schedule.
 - **Somebody else's:** answers `404 scheduled_message_not_found`, as one that doesn't exist does, also to an Admin.
-- **When the time comes:** the Durable Object's alarm sends up to 20 in one go, each in a transaction that also deletes the
-  Scheduled message. It checks access again. Mentions, unread counts, push notifications, and Link previews follow as for any
-  Message. The Message has the time at which it was sent. An author who was not in the Thread yet starts there at what was
-  the newest Message when they scheduled the Reply, so later Replies stay unread for them. Those that came due while the server was off are sent when it starts.
+- **When the time comes:** the Durable Object's alarm sends up to 20 in one go, each in a transaction that also deletes
+  the Scheduled message. Those for the same time go out in the order in which they were scheduled. It checks access
+  again. Mentions, unread counts, push notifications, and Link previews follow as for any Message. The Message has the
+  time at which it was sent. An author who was not in the Thread yet starts there at what was the newest Message when
+  they scheduled the Reply, so later Replies stay unread for them. Those that came due while the server was off are sent
+  when it starts.
 - **One that can't be sent** stays with a `failure`: `no_access`, `archived`, `no_recipient` (the other person of a DM is
   deactivated), `thread_deleted`, or `failed`. It is not tried again until its author sends it or gives it a new time.
   `conversation` is `null` while the author can't open the Conversation, so its name is not told.

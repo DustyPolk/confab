@@ -295,6 +295,9 @@ describe("a Scheduled message", () => {
     for (let index = 0; index < 50; index += 1) {
       await schedule(bob, generalId, `Item ${index}`, sendAt);
     }
+    expect((await listOf(bob)).map(({ body }) => body)).toEqual(
+      Array.from({ length: 50 }, (_, index) => `Item ${index}`),
+    );
     await pollUntil(async () => (await countsOf(bob)).waiting === 0, { timeoutMs: 20_000 });
     expect(await bodiesIn(admin, generalId)).toEqual(
       Array.from({ length: 50 }, (_, index) => `Item ${49 - index}`),
