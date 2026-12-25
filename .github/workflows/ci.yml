@@ -78,7 +78,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3]
     env:
       TMPDIR: /dev/shm
     steps:
@@ -100,13 +100,13 @@ jobs:
         run: pnpm typecheck && pnpm check:contrast
 
       - name: Unit tests
-        run: pnpm test:unit --maxWorkers=4 --shard=${{ matrix.shard }}/2
+        run: pnpm test:unit --maxWorkers=4 --shard=${{ matrix.shard }}/3
 
   # A shard is a share of the test files, or of the single tests in a browser.
   # Vitest and Playwright divide them, so a new one needs no change here. To add a
-  # runner, extend the shard list and the total in the command. A spec file whose
-  # tests share an app from `beforeAll` must set `mode: "default"`, or
-  # `--fully-parallel` starts that app once for every worker.
+  # runner, extend the shard list and the total in the command, and for a browser
+  # its weights. A spec file whose tests share an app from `beforeAll` must set
+  # `mode: "default"`, or `--fully-parallel` starts that app once for every worker.
   integration:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -152,6 +152,10 @@ jobs:
     env:
       CONFAB_SKIP_BUILD: "1"
       TMPDIR: /dev/shm
+      # Playwright gives each shard the next tests by name, and as many as the others.
+      # These are how many each gets instead, so that all take the same time. Without
+      # them, shard 2 gets the slow Device copy tests and takes half as long again.
+      PWTEST_SHARD_WEIGHTS: "46:29:43:50:45:34"
     steps:
       - uses: actions/checkout@v7
 
@@ -202,6 +206,8 @@ jobs:
         shard: [1, 2, 3]
     env:
       CONFAB_SKIP_BUILD: "1"
+      # See the e2e job.
+      PWTEST_SHARD_WEIGHTS: "14:11:17"
     steps:
       - uses: actions/checkout@v7
 
@@ -229,9 +235,9 @@ jobs:
         run: |
           version=$(node -p 'require("@playwright/test/package.json").version')
           node=$(dirname "$(dirname "$(command -v node)")")
-          docker run --rm --init --ipc=host --user "$(id -u):$(id -g)" -e CI -e CONFAB_SKIP_BUILD -e HOME=/tmp --tmpfs /tmp \
+          docker run --rm --init --ipc=host --user "$(id -u):$(id -g)" -e CI -e CONFAB_SKIP_BUILD -e PWTEST_SHARD_WEIGHTS -e HOME=/tmp --tmpfs /tmp \
             -v "$node:$node:ro" -v "$PWD:$PWD" -w "$PWD" "mcr.microsoft.com/playwright:v$version-noble" \
-            "$node/bin/node" node_modules/@playwright/test/cli.js test --project=phone --fully-parallel --shard=${{ matrix.shard }}/3
+            "$node/bin/node" node_modules/@playwright/test/cli.js test --project=phone --fully-parallel --workers=3 --shard=${{ matrix.shard }}/3
 
       - name: Upload Playwright report
         if: failure()

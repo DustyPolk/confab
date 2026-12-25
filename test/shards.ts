@@ -3,56 +3,59 @@ import path from "node:path";
 import { BaseSequencer, type TestSpecification } from "vitest/node";
 
 /**
- * Seconds that each test file of 8 s or more takes on a CI runner. Vitest gives
+ * Seconds that each test file of 6 s or more takes on a CI runner. Vitest gives
  * every shard the same number of files, so without this one shard can get most
  * of the slow ones, and every pull request waits for it. A wrong or missing
  * number only makes the shards less even.
  */
 export const SLOW_FILES: Readonly<Record<string, number>> = {
-  "test/unit/restore-process.test.ts": 52,
-  "test/integration/password-reset-email.test.ts": 43,
-  "test/integration/password-reset-timing-login-refused.test.ts": 36,
-  "test/integration/password-reset-timing.test.ts": 36,
-  "test/integration/scheduled-messages.test.ts": 35,
-  "test/integration/realtime.test.ts": 34,
-  "test/unit/security-fanout-audit.test.ts": 34,
+  "test/unit/restore-process.test.ts": 59,
+  "test/unit/security-fanout-audit.test.ts": 50,
+  "test/integration/password-reset-email.test.ts": 40,
+  "test/integration/password-reset-timing-login-refused.test.ts": 34,
+  "test/integration/password-reset-timing.test.ts": 34,
+  "test/integration/scheduled-messages.test.ts": 34,
   "test/integration/reminders.test.ts": 32,
-  "test/integration/invite-email.test.ts": 31,
-  "test/integration/password-reset-timing-unreachable.test.ts": 31,
-  "test/integration/sessions.test.ts": 27,
+  "test/unit/search-index-differential-1.test.ts": 32,
+  "test/integration/password-reset-timing-unreachable.test.ts": 30,
+  "test/integration/realtime.test.ts": 27,
+  "test/integration/invite-email.test.ts": 26,
+  "test/integration/sessions.test.ts": 26,
+  "test/unit/search-index-differential-2.test.ts": 26,
   "test/unit/search-index-differential-3.test.ts": 26,
-  "test/unit/search-index-differential-1.test.ts": 25,
-  "test/unit/search-index-differential-2.test.ts": 24,
+  "test/unit/search-index-unindexed.test.ts": 24,
   "test/integration/mail-config.test.ts": 23,
   "test/integration/push.test.ts": 23,
-  "test/integration/attachments.test.ts": 22,
-  "test/integration/bot-examples.test.ts": 22,
   "test/integration/backup-contract.test.ts": 21,
+  "test/integration/bot-examples.test.ts": 21,
   "test/integration/security-setup-token-rotation.test.ts": 20,
-  "test/integration/security-auth-audit.test.ts": 18,
-  "test/integration/auth.test.ts": 17,
-  "test/integration/invites.test.ts": 17,
-  "test/unit/thread-lookups.test.ts": 17,
-  "test/unit/search-index-authorization.test.ts": 16,
-  "test/unit/search-index-unindexed.test.ts": 15,
-  "test/integration/avatars.test.ts": 14,
-  "test/integration/messages.test.ts": 13,
-  "test/integration/reactions.test.ts": 13,
-  "test/integration/dms.test.ts": 12,
-  "test/integration/link-previews.test.ts": 12,
-  "test/integration/password-resets.test.ts": 12,
-  "test/integration/profile.test.ts": 11,
-  "test/integration/threads.test.ts": 11,
-  "test/integration/bots.test.ts": 10,
-  "test/integration/two-factor.test.ts": 10,
-  "test/integration/channels.test.ts": 9,
-  "test/integration/edits-and-deletes.test.ts": 9,
-  "test/unit/fanout-reads.test.ts": 9,
-  "test/unit/security-fanout-audience.test.ts": 9,
+  "test/unit/search-index-authorization.test.ts": 20,
+  "test/integration/attachments.test.ts": 18,
+  "test/integration/auth.test.ts": 13,
+  "test/integration/security-auth-audit.test.ts": 13,
+  "test/integration/avatars.test.ts": 12,
+  "test/integration/invites.test.ts": 11,
+  "test/integration/link-previews.test.ts": 11,
+  "test/integration/two-factor.test.ts": 11,
+  "test/unit/security-fanout-audience.test.ts": 11,
+  "test/unit/thread-lookups.test.ts": 10,
+  "test/integration/password-resets.test.ts": 9,
+  "test/unit/note-merge.test.ts": 9,
+  "test/integration/bots.test.ts": 8,
+  "test/integration/reactions.test.ts": 8,
+  "test/unit/fanout-reads.test.ts": 8,
+  "test/integration/channels.test.ts": 7,
+  "test/integration/dms.test.ts": 7,
+  "test/integration/messages.test.ts": 7,
+  "test/integration/member-administration.test.ts": 6,
+  "test/integration/profile.test.ts": 6,
+  "test/integration/security-authz-audit.test.ts": 6,
+  "test/integration/setup.test.ts": 6,
+  "test/integration/threads.test.ts": 6,
 };
 
 /** For a file that is not listed, what those take on average. */
-const secondsOf = (file: string): number => SLOW_FILES[file] ?? (file.startsWith("test/unit/") ? 0.4 : 3);
+const secondsOf = (file: string): number => SLOW_FILES[file] ?? (file.startsWith("test/unit/") ? 0.4 : 2.4);
 
 /** The slowest files first, and by name when they are as slow, so every runner gets the same order. */
 const slowestFirst = (left: string, right: string): number =>
