@@ -55,9 +55,15 @@ jobs:
       - name: Speed check
         run: pnpm check:speed
 
+  # The unit tests need no build and no browser. A shard is a share of the test
+  # files, so the slowest file sets the least time this can take.
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@v7
 
@@ -72,10 +78,12 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Typecheck, contrast check, and unit tests
-        run: pnpm check
-        env:
-          VITEST_MAX_WORKERS: "2"
+      - name: Typecheck and contrast check
+        if: matrix.shard == 1
+        run: pnpm typecheck && pnpm check:contrast
+
+      - name: Unit tests
+        run: pnpm test:unit --maxWorkers=4 --shard=${{ matrix.shard }}/2
 
   # A shard is a share of the test files. Vitest and Playwright divide them, so
   # a new file needs no change here. To add a runner, extend the shard list and
