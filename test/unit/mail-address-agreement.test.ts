@@ -65,13 +65,4 @@ describe("one email definition for accounts, invites and mail", () => {
     expect(validateEmail(address).ok, "validateEmail").toBe(accepted);
     expect(isAddrSpec(normalized), "isAddrSpec").toBe(accepted);
   });
-
-  it("never accepts an address for an account that the mail module would refuse to send to", () => {
-    for (const [address] of TABLE) {
-      const result = validateEmail(address);
-      if (result.ok) {
-        expect(isAddrSpec(result.value), address).toBe(true);
-      }
-    }
-  });
 });

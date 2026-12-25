@@ -308,7 +308,7 @@ describe("Slack import", () => {
   });
 
   it("is for Admins only, and refuses what isn't a part of an export", async () => {
-    const { app, ada, bob, at } = await setUp();
+    const { ada, bob, at } = await setUp();
     const { user } = (await bob.get("/api/auth/me")).json<AuthSessionResponse>();
     expect(user.handle).toBe("bob");
     for (const response of [
@@ -345,7 +345,6 @@ describe("Slack import", () => {
         ).status,
       ).toBe(404);
     }
-    expect(app).toBeDefined();
   });
 
   it("tells an Admin at most 10 names of private Channels in 15 minutes", async () => {

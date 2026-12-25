@@ -10,6 +10,7 @@ import {
   completeFirstRunSetup,
   createInvite,
   createPasswordReset,
+  extractInviteToken,
   joinViaInvite,
   startApp,
   uniqueEmail,
@@ -18,7 +19,7 @@ import {
   type RunningApp,
   type StartAppOptions,
 } from "../harness";
-import type { AuthSessionResponse } from "../../src/shared/api";
+import type { AuthSessionResponse, CreateInviteResponse } from "../../src/shared/api";
 
 async function withApp<T>(fn: (app: RunningApp) => Promise<T>, options?: StartAppOptions): Promise<T> {
   const app = await startApp(options);
@@ -277,11 +278,15 @@ describe("security audit: authentication", () => {
       expect(body.user.email).toBe(email);
 
       const withRole = await setup.client.post("/api/admin/invites", {
-        json: { email: uniqueEmail("r"), role: "admin" },
+        json: { email: uniqueEmail("role"), role: "admin" },
       });
-      // eslint-disable-next-line no-console
-      console.log(`[audit] invite create with role field -> ${withRole.status}`);
-      expect([201, 422]).toContain(withRole.status);
+      expect(withRole.status).toBe(201);
+      const invited = await acceptInvite(app.client(), extractInviteToken(withRole.json<CreateInviteResponse>().inviteUrl), {
+        handle: uniqueHandle("role"),
+        displayName: "Role",
+        password: "plain-member-password",
+      });
+      expect(invited.json<AuthSessionResponse>().membership.role).toBe("member");
     });
   });
 });

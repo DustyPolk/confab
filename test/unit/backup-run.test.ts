@@ -187,9 +187,11 @@ describe("withBackupLock", () => {
     expect(STOP_SIGNALS.map((name) => signalExitCode(name))).toEqual([130, 143, 129, 131]);
   });
 
-  it.each(["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"] as const)("turns %s into an abort and releases the lock", async (name) => {
+  it.each(["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"] as const)("holds the lock, turns %s into an abort and releases the lock", async (name) => {
     const before = process.listenerCount(name);
-    const outcome = await withBackupLock({ backupDir: tmp, purpose: "test", logger }, async ({ signal }) => {
+    const outcome = await withBackupLock({ backupDir: tmp, purpose: "test", logger }, async ({ lock, signal }) => {
+      expect(fs.existsSync(path.join(tmp, ".backup.lock"))).toBe(true);
+      expect(lock.held).toBe(true);
       expect(process.listenerCount(name)).toBe(before + 1);
       process.emit(name, name);
       expect(signal.aborted).toBe(true);
@@ -217,21 +219,6 @@ describe("withBackupLock", () => {
       process.off = off;
     }
     expect(lockPresentAtOff).toEqual(STOP_SIGNALS.map((name) => [name, false]));
-  });
-
-  it("holds the lock for the body, turns SIGTERM into an abort, and lets go of every handler afterwards", async () => {
-    const before = { int: process.listenerCount("SIGINT"), term: process.listenerCount("SIGTERM") };
-    const lockFile = path.join(tmp, ".backup.lock");
-    const outcome = await withBackupLock({ backupDir: tmp, purpose: "test", logger }, async ({ lock, signal }) => {
-      expect(fs.existsSync(lockFile)).toBe(true);
-      expect(lock.held).toBe(true);
-      process.emit("SIGTERM", "SIGTERM");
-      expect(signal.aborted).toBe(true);
-      return "done";
-    });
-    expect(outcome).toEqual({ value: "done", interruptedBy: "SIGTERM" });
-    expect(fs.existsSync(lockFile)).toBe(false);
-    expect({ int: process.listenerCount("SIGINT"), term: process.listenerCount("SIGTERM") }).toEqual(before);
   });
 
   it("releases the lock when the body throws", async () => {

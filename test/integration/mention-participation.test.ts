@@ -1033,7 +1033,6 @@ describe("unread mention counts and read derivation", () => {
       const bobAfterThreadRead = await conversationSummaryFor(bob.client, room.channel.id);
       expect(bobAfterThreadRead.unreadCount).toBe(0);
       expect(bobAfterThreadRead.unreadMentionCount).toBe(0);
-      expect(bobAfterThreadRead.unreadCount).toBe(0);
       // Thread reads never advance the Conversation read position.
       const bobConversationState = await markConversationRead(bob.client, room.channel.id, {
         sequence: 2,

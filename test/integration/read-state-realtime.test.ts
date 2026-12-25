@@ -848,7 +848,6 @@ describe("read-state.updated realtime delivery", () => {
           json: { email: ADMIN_INPUT.email, password: ADMIN_INPUT.password },
         });
         expect(adminSignIn.status).toBe(200);
-        const adminSession = adminSignIn.json<AuthSessionResponse>();
 
         // Admin's Conversation read position (2) and Thread read position (4)
         // survived the restart; the Thread's own Reply is not unread.
@@ -903,7 +902,6 @@ describe("read-state.updated realtime delivery", () => {
             unreadCount: 0,
             unreadMentionCount: 0,
           });
-          expect(adminSession.user.id).toBeTruthy();
         } finally {
           await adminSocket.close();
         }

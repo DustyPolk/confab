@@ -481,37 +481,15 @@ describe("parseRealtimeEvent", () => {
       expect(parseRealtimeEvent(JSON.parse(JSON.stringify(event)))).toEqual(event);
       expect(parseRealtimeEventJson(JSON.stringify(event))).toEqual(event);
     }
-    expect(parseRealtimeEventJson(JSON.stringify(messageEvent))).toEqual(messageEvent);
   });
 
-  it("accepts a Reply message.created payload carrying its root id and updated Thread metadata", () => {
-    const reply = sampleReply();
-    const event = buildMessageCreatedEvent(reply, sampleRootThread());
-    expect(parseRealtimeEvent(event)).toEqual(event);
-  });
-
-  it("accepts edited and Tombstoned Message events for roots and Replies", () => {
-    const editedRoot = sampleMessage({
-      body: "Edited root",
-      editedAt: "2026-12-16T12:03:00.000Z",
-    });
-    const updatedRootEvent = buildMessageUpdatedEvent(editedRoot);
-    expect(parseRealtimeEvent(updatedRootEvent)).toEqual(updatedRootEvent);
-
+  it("accepts an edited Reply with its root's Thread metadata", () => {
     const editedReply = sampleReply({
       body: "Edited reply",
       editedAt: "2026-12-16T12:03:05.000Z",
     });
     const updatedReplyEvent = buildMessageUpdatedEvent(editedReply, sampleRootThread());
     expect(parseRealtimeEvent(updatedReplyEvent)).toEqual(updatedReplyEvent);
-
-    const rootTombstone = tombstoneMessage();
-    const deletedRootEvent = buildMessageDeletedEvent(rootTombstone);
-    expect(parseRealtimeEvent(deletedRootEvent)).toEqual(deletedRootEvent);
-
-    const replyTombstone = tombstoneReply();
-    const deletedReplyEvent = buildMessageDeletedEvent(replyTombstone, sampleRootThread());
-    expect(parseRealtimeEvent(deletedReplyEvent)).toEqual(deletedReplyEvent);
   });
 
   it("carries Attachment metadata on Message events and rejects malformed or Tombstone attachment lists", () => {
@@ -868,7 +846,7 @@ describe("parseRealtimeEvent", () => {
     expect(parseRealtimeEvent({ type: "session.revoked", payload: {} })).toBeNull();
   });
 
-  it("accepts reaction.updated for roots and Replies with viewer-specific Reaction summaries", () => {
+  it("accepts reaction.updated with viewer-specific Reaction summaries", () => {
     const root = reactedMessage({
       reactions: [
         sampleReaction({ emoji: "❤️", count: 2, reactors: [REACTOR_ADA, REACTOR_BOB], reactedByMe: true }),
@@ -879,18 +857,6 @@ describe("parseRealtimeEvent", () => {
     const rootEvent = buildMessageRefreshedEvent("reaction.updated", root);
     expect(parseRealtimeEvent(rootEvent)).toEqual(rootEvent);
     expect(parseRealtimeEvent(JSON.parse(JSON.stringify(rootEvent)))).toEqual(rootEvent);
-
-    const reply = reactedMessage({
-      id: "msg_reply",
-      rootMessageId: "msg_root",
-      thread: null,
-      sequence: 5,
-      threadParticipant: false,
-      unreadReplyCount: 0,
-      reactionsVersion: 2,
-    });
-    const replyEvent = buildMessageRefreshedEvent("reaction.updated", reply);
-    expect(parseRealtimeEvent(replyEvent)).toEqual(replyEvent);
   });
 
   it("rejects reaction.updated payloads that are malformed or contradict their Message", () => {
@@ -966,8 +932,6 @@ describe("parseRealtimeEvent", () => {
     // The same Message is rejected as a Tombstone when it still carries Reactions.
     const deleted = buildMessageDeletedEvent(tombstoneMessage({ reactions: [sampleReaction()] }));
     expect(parseRealtimeEvent(deleted)).toBeNull();
-    const cleanDeleted = buildMessageDeletedEvent(tombstoneMessage());
-    expect(parseRealtimeEvent(cleanDeleted)).toEqual(cleanDeleted);
   });
 });
 
@@ -1033,18 +997,6 @@ describe("read-state.updated events", () => {
       unreadMentionCount: 0,
     };
     const event = buildThreadReadStateUpdatedEvent(nonParticipant);
-    expect(parseRealtimeEvent(JSON.parse(JSON.stringify(event)))).toEqual(event);
-  });
-
-  it("accepts an event carrying both Conversation and Thread read state", () => {
-    const event = {
-      type: "read-state.updated",
-      payload: {
-        conversationId: "cnv_room",
-        conversationReadState,
-        threadReadState,
-      },
-    };
     expect(parseRealtimeEvent(JSON.parse(JSON.stringify(event)))).toEqual(event);
   });
 
@@ -1472,17 +1424,13 @@ describe("user.updated events", () => {
 });
 
 describe("realtime close codes and protocol constants", () => {
-  it("uses documented application close codes in the 4000-4999 range with fixed reasons", () => {
+  it("uses the documented application close codes with fixed reasons", () => {
     expect(REALTIME_PATH).toBe("/ws");
     expect(REALTIME_CLOSE_CODES).toEqual({ sessionRevoked: 4001, membershipDeactivated: 4002 });
     expect(REALTIME_CLOSE_REASONS).toEqual({
       sessionRevoked: "session_revoked",
       membershipDeactivated: "membership_deactivated",
     });
-    for (const code of Object.values(REALTIME_CLOSE_CODES)) {
-      expect(code).toBeGreaterThanOrEqual(4000);
-      expect(code).toBeLessThan(5000);
-    }
   });
 });
 

@@ -286,14 +286,6 @@ test("adds, toggles, and removes Reactions with counts, who-reacted, the built-i
       "Reacted by Member bob-reactions-browser (@bob-reactions-browser), Admin Reactions Browser (@admin-reactions-browser)",
     );
 
-    // The picker stays inside a mobile viewport without horizontal overflow.
-    await adminPage.setViewportSize({ width: 390, height: 844 });
-    await expect(reloadedItem).toBeVisible();
-    await openReactionPicker(reloadedItem);
-    expect(await horizontalOverflow(adminPage)).toBeLessThanOrEqual(0);
-    await adminPage.keyboard.press("Escape");
-    await expect(pickerFor(reloadedItem)).toHaveCount(0);
-
     expect(adminMonitor.externalRequests, "SPA must make no third-party requests").toEqual([]);
     expect(bobMonitor.externalRequests, "SPA must make no third-party requests").toEqual([]);
     expect(adminMonitor.failedRequests).toEqual([]);

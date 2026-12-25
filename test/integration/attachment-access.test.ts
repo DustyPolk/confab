@@ -220,7 +220,7 @@ describe("Attachment download access follows Conversation membership", () => {
         contentType: "text/plain",
         bytes,
       });
-      const sent = await sendDirectMessage(bob.client, alice.userId, {
+      await sendDirectMessage(bob.client, alice.userId, {
         body: "DM before deactivation",
         attachmentIds: [uploaded.attachment.id],
       });
@@ -262,7 +262,6 @@ describe("Attachment download access follows Conversation membership", () => {
       const bobAgain = await downloadAttachment(freshBob, uploaded.attachment.id);
       expect(bobAgain.status).toBe(200);
       expect(Array.from(bobAgain.body)).toEqual(Array.from(bytes));
-      expect(sent.conversation.id).toBeTruthy();
     });
   });
 });

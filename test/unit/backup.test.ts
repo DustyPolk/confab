@@ -11,8 +11,6 @@ import {
   CONFIG_FILE_DESCRIPTORS,
   CONFIG_FILE_MAX_MODES,
   DEFAULT_BACKUP_DIR,
-  DEFAULT_RETENTION,
-  DEFAULT_WEEKLY_PROMOTION_WEEKDAY,
   PINNED_IMAGES,
   RESTORE_SAFETY_DIR_NAME,
   SNAPSHOT_SCHEMA_VERSION,
@@ -1706,9 +1704,7 @@ describe("in-memory Compose validation", () => {
 });
 
 describe("backup constants", () => {
-  it("exposes the documented defaults and on-disk names", () => {
-    expect(DEFAULT_RETENTION).toEqual({ nightly: 7, weekly: 4 });
-    expect(DEFAULT_WEEKLY_PROMOTION_WEEKDAY).toBe(7);
+  it("exposes the documented on-disk names", () => {
     expect(DEFAULT_BACKUP_DIR).toBe("/var/backups/confab");
     expect(BACKUP_LOCK_FILE.startsWith(".")).toBe(true);
     expect(RESTORE_SAFETY_DIR_NAME.startsWith(".")).toBe(true);

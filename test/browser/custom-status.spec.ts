@@ -114,7 +114,7 @@ test("a Member sets, changes, and clears a Custom status", async ({ page, contex
 
 test("others see it beside the name, and its text where they look someone up", async ({ page }) => {
   await withApp(async (app) => {
-    const { admin, ada, bob, password, root, dmId, setStatus } = await setUp(app);
+    const { admin, bob, password, root, dmId, setStatus } = await setUp(app);
     const cat = (await joinViaInvite(app, admin, { displayName: "Cat" })).response.json<AuthSessionResponse>();
     const group = await admin.post("/api/group-dms/messages", {
       json: { recipientUserIds: [bob.id, cat.user.id], body: "All of us", clientMessageId: "all-of-us" },
@@ -156,7 +156,6 @@ test("others see it beside the name, and its text where they look someone up", a
     await expect(sidebarRow.getByTestId("custom-status-mark")).toHaveCount(1);
     expect((await admin.delete(PATH)).status).toBe(200);
     await expect(mark(page)).toHaveCount(0);
-    expect(ada.id).not.toBe(bob.id);
   });
 });
 

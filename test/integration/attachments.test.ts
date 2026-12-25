@@ -236,16 +236,13 @@ describe("Attachment upload limits, malformed uploads, and protocol enforcement"
       });
 
       // Uploads are state-changing: Origin is checked before authentication.
-      for (const origin of [null, "http://evil.example", "null", `${app.baseUrl}:1`]) {
-        const host = await app.client();
-        if (origin !== null) {
-          const rejected = await uploadAttachment(host, {
-            filename: "cross-origin.txt",
-            bytes: testBytes(8),
-            origin,
-          });
-          expectError(rejected, 403, "origin_not_allowed");
-        }
+      for (const origin of ["http://evil.example", "null", `${app.baseUrl}:1`]) {
+        const rejected = await uploadAttachment(app.client(), {
+          filename: "cross-origin.txt",
+          bytes: testBytes(8),
+          origin,
+        });
+        expectError(rejected, 403, "origin_not_allowed");
       }
       const missingOrigin = await app.client().post("/api/attachments", {
         body: testBytes(8),

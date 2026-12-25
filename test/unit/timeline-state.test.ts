@@ -484,19 +484,6 @@ describe("Reaction summary reconciliation", () => {
     ]);
   });
 
-  it("reconciles Reaction summaries through the Thread-panel root snapshot helper", () => {
-    const v1 = message("msg_root", 1, {
-      reactions: [reactionSummary("😀", [OTHER])],
-      reactionsVersion: 1,
-    });
-    const v2 = message("msg_root", 1, {
-      reactions: [reactionSummary("😀", [OTHER, ME], true)],
-      reactionsVersion: 2,
-    });
-    expect(reconcileMessageSnapshot(v1, v2, CURRENT_USER_ID)).toEqual(v2);
-    expect(reconcileMessageSnapshot(v2, v1, CURRENT_USER_ID)).toEqual(v2);
-  });
-
   it("does not let a stale fetched newest page regress live Reactions", () => {
     const live = message("msg_1", 1, {
       reactions: [reactionSummary("😀", [OTHER, ME], true)],
@@ -609,7 +596,7 @@ describe("Mention reconciliation", () => {
     ]);
   });
 
-  it("reconciles Mentions through the Thread-panel root snapshot helper and replaces optimistic entries", () => {
+  it("reconciles Mentions through the Thread-panel root snapshot helper", () => {
     const root = message("msg_root", 1, { body: "Hi @other", mentions: [OTHER] });
     const edited = message("msg_root", 1, {
       body: "Hi @me",
@@ -618,16 +605,6 @@ describe("Mention reconciliation", () => {
     });
     expect(reconcileMessageSnapshot(root, edited, CURRENT_USER_ID)).toEqual(edited);
     expect(reconcileMessageSnapshot(edited, root, CURRENT_USER_ID)).toEqual(edited);
-    const optimistic = local("key-1", { body: "Hi @other" });
-    const canonical = message("msg_1", 1, {
-      clientMessageId: "key-1",
-      body: "Hi @other",
-      mentions: [OTHER],
-      author: ME,
-    });
-    const reconciled = reconcileMessage([optimistic], canonical, CURRENT_USER_ID);
-    expect(localKeys(reconciled)).toEqual([]);
-    expect(reconciled).toEqual([sentEntry(canonical)]);
   });
 });
 

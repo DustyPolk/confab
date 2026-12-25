@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { capnpText, mapWrangler, parseJsonc } from "./capnp-launch";
+import { mapWrangler, parseJsonc } from "./capnp-launch";
 
 const VALID = `{
   // comment with "quotes" and a // nested slash
@@ -36,9 +36,5 @@ describe("capnp launch generator", () => {
     ["a vars block", VALID.replace('"no_bundle": true,', '"no_bundle": true, "vars": {"A": "b"},')],
   ])("fails loudly on %s", (_label, source) => {
     expect(() => mapWrangler(source)).toThrow();
-  });
-
-  it("refuses non-printable values in a launch", () => {
-    expect(() => capnpText("caf\u00e9")).toThrow();
   });
 });

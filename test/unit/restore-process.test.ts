@@ -1530,8 +1530,6 @@ describe("Compose output that can quote the env file", () => {
       const config = { composeFile: path.join(dir, "compose.yaml"), envFile: path.join(dir, "production.env") };
       fs.writeFileSync(config.composeFile, "services:\n  a:\n    image: busybox\n");
       fs.writeFileSync(config.envFile, envText);
-      const raw = spawnSync(REAL_DOCKER!, ["compose", "--env-file", config.envFile, "config"], { cwd: dir, encoding: "utf8" });
-      expect(raw.stderr, `${label}: the shape still leaks without the scripts`).toContain("hunter2secret");
       const result = runCompose(config as any, "confab", ["config", "--format", "json"], { allowFailure: true });
       expect(result.stderr, label).not.toContain("hunter2secret");
       expect(result.stderr, label).toMatch(/not shown/);

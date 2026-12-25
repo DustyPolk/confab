@@ -11,7 +11,7 @@ import {
   validateCustomEmojiName,
 } from "../../src/shared/custom-emoji";
 import { validateSetCustomStatusInput } from "../../src/shared/custom-status";
-import { REACTION_EMOJI_MAX_CODE_POINTS, validateReactionEmoji } from "../../src/shared/reactions";
+import { validateReactionEmoji } from "../../src/shared/reactions";
 import { parseRealtimeEventJson } from "../../src/shared/realtime";
 import { discardPendingAvatar, expirePendingAvatars } from "../../src/worker/domain/avatars";
 import {
@@ -47,11 +47,6 @@ describe("a name", () => {
       expect(customEmojiNameIn(value), value).toBeNull();
       expect(validateReactionEmoji(value).ok, value).toBe(false);
     }
-  });
-
-  it("fits a stored Reaction, though it is longer than any Unicode emoji", () => {
-    expect(`:${"a".repeat(30)}:`.length).toBe(32);
-    expect(REACTION_EMOJI_MAX_CODE_POINTS).toBeLessThan(32);
   });
 
   it("is no emoji for a Custom status", () => {

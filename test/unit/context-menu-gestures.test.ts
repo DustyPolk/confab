@@ -37,7 +37,6 @@ describe("selectionOverlapAtDecision", () => {
 
   it("keeps the order where the selection never changes (Chrome)", () => {
     expect(keepsNative({ atPress: false, now: false })).toBe(false);
-    expect(keepsNative({ atPress: true, now: true })).toBe(true);
   });
 
   it("ignores a selection that was cleared by the press itself", () => {

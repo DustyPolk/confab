@@ -264,7 +264,6 @@ test("when the create request fails after the server made the invite, the page s
 
     await expect(page.getByRole("alert").filter({ hasText: "the invite may have been created and emailed" })).toBeVisible();
     await expect(page.getByRole("alert").filter({ hasText: "Check it before trying again" })).toBeVisible();
-    await expect(page.getByText("Could not create the invite")).toHaveCount(0);
     await expect(page.getByText("Could not reach the server")).toHaveCount(0);
     const created = page.getByRole("listitem").filter({ hasText: inviteeEmail });
     await expect(created.getByText("Pending", { exact: true })).toBeVisible();

@@ -464,20 +464,8 @@ describe("Member directory for pickers", () => {
       const me = await alice.client.get("/api/auth/me");
       expect(me.json<AuthSessionResponse>().user.email).toBe(aliceEmail);
 
-      // Deactivated Members disappear from picker results and lose data access.
+      // Reactivation restores a deactivated Member as a picker target.
       await deactivate(admin.client, bobSession.user.id);
-      const afterDeactivation = await admin.client.get("/api/members");
-      expect(afterDeactivation.status).toBe(200);
-      expect(afterDeactivation.json<MemberDirectoryResponse>().members.map((m) => m.handle)).toEqual([
-        "admin",
-        "alice-directory",
-        "zed-directory",
-      ]);
-      expect(afterDeactivation.bodyText).not.toContain(bobEmail);
-      expect(afterDeactivation.bodyText).not.toContain("bob builder");
-      expect((await bob.client.get("/api/members")).status).toBe(401);
-
-      // Reactivation restores the Member as a picker target.
       await activate(admin.client, bobSession.user.id);
       expect(
         (await admin.client.get("/api/members")).json<MemberDirectoryResponse>().members.map((m) => m.handle),

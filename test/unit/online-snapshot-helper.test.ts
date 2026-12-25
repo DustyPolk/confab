@@ -425,9 +425,12 @@ describe("the checks on every snapshot", () => {
     const database = new DatabaseSync(file);
     database.exec("CREATE TABLE t (x TEXT); CREATE INDEX t_x ON t(x)");
     const insert = database.prepare("INSERT INTO t VALUES (?)");
+    // One transaction: a commit for every row would wait for the disk 3,000 times.
+    database.exec("BEGIN");
     for (let row = 0; row < 3000; row += 1) {
       insert.run(`row ${row} ${"x".repeat(60)}`);
     }
+    database.exec("COMMIT");
     database.close();
     const bytes = fs.readFileSync(file);
     bytes.fill(0xab, 8192, 8192 + 4096);
@@ -446,9 +449,12 @@ describe("the checks on every snapshot", () => {
     const database = new DatabaseSync(file);
     database.exec("CREATE TABLE t (x TEXT); CREATE INDEX t_x ON t(x)");
     const insert = database.prepare("INSERT INTO t VALUES (?)");
+    // One transaction: a commit for every row would wait for the disk 2,000 times.
+    database.exec("BEGIN");
     for (let row = 0; row < 2000; row += 1) {
       insert.run(`row ${row} ${"x".repeat(60)}`);
     }
+    database.exec("COMMIT");
     database.close();
     const bytes = fs.readFileSync(file);
     // The first copy of this text is in the table's page, the second in the index's: change only the first.
