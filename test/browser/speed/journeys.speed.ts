@@ -224,56 +224,57 @@ async function countRequests(
   }
 }
 
-test("the journeys in docs/performance.md stay within their limits", async ({ page }) => {
-  await withApp(
-    async (app) => {
-      const password = uniquePassword("speed");
-      const { client } = await completeFirstRunSetup(app, {
-        workspaceName: "Speed",
-        email: "speed@example.test",
-        handle: "speed",
-        displayName: "Speed",
-        password,
-      });
-      for (const slug of CHANNELS) {
-        const { channel } = await createChannel(client, { slug, visibility: "public" });
-        for (let i = 1; i < MESSAGES_PER_CHANNEL; i += 1) {
-          await sendMessage(client, channel.id, {
-            body: `Message **${i}** with \`code\` and a link https://example.com/${i}`,
-          });
+// A test for each device, so that CI can give each its own runner.
+for (const device of Object.keys(DEVICES) as Device[]) {
+  test(`the journeys in docs/performance.md stay within their limits on the ${device}`, async ({ page }) => {
+    await withApp(
+      async (app) => {
+        const password = uniquePassword("speed");
+        const { client } = await completeFirstRunSetup(app, {
+          workspaceName: "Speed",
+          email: "speed@example.test",
+          handle: "speed",
+          displayName: "Speed",
+          password,
+        });
+        for (const slug of CHANNELS) {
+          const { channel } = await createChannel(client, { slug, visibility: "public" });
+          for (let i = 1; i < MESSAGES_PER_CHANNEL; i += 1) {
+            await sendMessage(client, channel.id, {
+              body: `Message **${i}** with \`code\` and a link https://example.com/${i}`,
+            });
+          }
+          await sendMessage(client, channel.id, { body: newestMessage(slug) });
         }
-        await sendMessage(client, channel.id, { body: newestMessage(slug) });
-      }
 
-      await page.addInitScript(installSpeedApi);
-      const cdp = await page.context().newCDPSession(page);
-      await cdp.send("Network.enable");
-      await signInThroughUi(page, app, "speed@example.test", password);
-      await waitForRealtimeConnected(page);
+        await page.addInitScript(installSpeedApi);
+        const cdp = await page.context().newCDPSession(page);
+        await cdp.send("Network.enable");
+        await signInThroughUi(page, app, "speed@example.test", password);
+        await waitForRealtimeConnected(page);
 
-      const measurements: Measurement[] = [];
-      const open = (): Promise<void> => openChannel(page, app, "one");
-      await open();
-      await page.evaluate((text) => window.__speed.messageShown(text), newestMessage("one"));
-      await settleOpening(page);
-      const reopen = await countRequests(page, cdp, app, newestMessage("one"), open);
-      await page.evaluate(([to, text]) => window.__speed.switchTo(to, text), ["two", newestMessage("two")] as const);
-      await settle(page);
-      const back = await countRequests(page, cdp, app, newestMessage("one"), () =>
-        // Not awaited in the page: Messages may need the requests that are held.
-        page.evaluate((text) => void window.__speed.switchTo("one", text), newestMessage("one")),
-      );
-      for (const [journey, { requests, steps }] of [["reopen", reopen], ["switch", back]] as const) {
-        console.log(`${JOURNEY_NAMES[journey]}: ${requests.length} requests, ${steps} steps`);
-        console.log(requests.map((request) => `  ${request}`).join("\n"));
-        const limit = COUNT_LIMITS[journey];
-        measurements.push(
-          { name: `${JOURNEY_NAMES[journey]}, requests`, unit: "requests", result: requests.length, limit: limit.requests, allowance: 0 },
-          { name: `${JOURNEY_NAMES[journey]}, steps that wait for each other`, unit: "steps", result: steps, limit: limit.steps, allowance: 0 },
+        const measurements: Measurement[] = [];
+        const open = (): Promise<void> => openChannel(page, app, "one");
+        await open();
+        await page.evaluate((text) => window.__speed.messageShown(text), newestMessage("one"));
+        await settleOpening(page);
+        const reopen = await countRequests(page, cdp, app, newestMessage("one"), open);
+        await page.evaluate(([to, text]) => window.__speed.switchTo(to, text), ["two", newestMessage("two")] as const);
+        await settle(page);
+        const back = await countRequests(page, cdp, app, newestMessage("one"), () =>
+          // Not awaited in the page: Messages may need the requests that are held.
+          page.evaluate((text) => void window.__speed.switchTo("one", text), newestMessage("one")),
         );
-      }
+        for (const [journey, { requests, steps }] of [["reopen", reopen], ["switch", back]] as const) {
+          console.log(`${JOURNEY_NAMES[journey]}: ${requests.length} requests, ${steps} steps`);
+          console.log(requests.map((request) => `  ${request}`).join("\n"));
+          const limit = COUNT_LIMITS[journey];
+          measurements.push(
+            { name: `${JOURNEY_NAMES[journey]}, requests`, unit: "requests", result: requests.length, limit: limit.requests, allowance: 0 },
+            { name: `${JOURNEY_NAMES[journey]}, steps that wait for each other`, unit: "steps", result: steps, limit: limit.steps, allowance: 0 },
+          );
+        }
 
-      for (const device of Object.keys(DEVICES) as Device[]) {
         const samples = await timeJourneys(page, cdp, app, device);
         for (const journey of Object.keys(samples) as Journey[]) {
           const result = median(samples[journey]);
@@ -281,10 +282,10 @@ test("the journeys in docs/performance.md stay within their limits", async ({ pa
           measurements.push({ name, unit: "ms", result, ...TIME_LIMITS[device][journey] });
           console.log(`${name}: median ${result.toFixed(1)} ms of ${samples[journey].map((ms) => ms.toFixed(1)).join(" ")}`);
         }
-      }
 
-      expect(failures(measurements).join("\n"), "docs/performance.md explains the limits").toBe("");
-    },
-    { env: { MESSAGE_SEND_RATE_LIMIT_MAX: "100000" } },
-  );
-});
+        expect(failures(measurements).join("\n"), "docs/performance.md explains the limits").toBe("");
+      },
+      { env: { MESSAGE_SEND_RATE_LIMIT_MAX: "100000" } },
+    );
+  });
+}

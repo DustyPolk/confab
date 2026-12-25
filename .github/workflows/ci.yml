@@ -29,6 +29,8 @@ jobs:
   # The limits in docs/performance.md. A job of its own, because the other tests
   # would slow the browser it times. More than one run is for choosing the
   # allowances. Each gets its own runner, because some are faster than others.
+  # The laptop and the slow phone get one each too, because a runner can only time
+  # them one after the other.
   speed:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -36,6 +38,7 @@ jobs:
       fail-fast: false
       matrix:
         run: ${{ fromJSON(inputs.speed_runs || '[1]') }}
+        device: [laptop, slow phone]
     steps:
       - uses: actions/checkout@v7
 
@@ -60,7 +63,7 @@ jobs:
           fi
 
       - name: Speed check
-        run: pnpm check:speed
+        run: pnpm check:speed --grep 'on the ${{ matrix.device }}$'
 
   test:
     runs-on: ubuntu-latest

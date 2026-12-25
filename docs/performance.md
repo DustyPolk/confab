@@ -67,7 +67,7 @@ painting it.
 ## The speed check
 
 `pnpm check:speed` builds Confab, takes every measurement above, and fails when one is over its limit.
-CI runs it on every pull request. The failure names the journey, the limit, and the result. The
+CI runs it on every pull request, with a runner for each device. The failure names the journey, the limit, and the result. The
 limits are in `test/browser/speed/limits.ts`.
 
 It also counts API requests, in total and in steps that wait for each other before Messages show.
