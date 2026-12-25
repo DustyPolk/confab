@@ -74,7 +74,8 @@ Two kinds of step need the machine to themselves, so run them one at a time and 
   and leave the image they build tagged as the release in `compose.yaml`. If `docker images` did not list that
   tag before, remove it afterwards, or the next `docker compose up` runs it in place of the published one. Between them they
   interrupt backups, corrupt and tamper with snapshots, restore, and compare hashes. No drill covers a
-  `SIGKILL` of `scripts/backup.mjs` itself.
+  `SIGKILL` of `scripts/backup.mjs` itself. While you fix one phase of `pnpm test:backup-restore`, name it in
+  `BACKUP_TEST_ONLY` to run it alone, then run the whole drill once.
 
 Look at each screenshot in `journey/` with Read. A probe can't see that a page is ugly.
 

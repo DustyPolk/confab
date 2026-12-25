@@ -1,8 +1,17 @@
 import type { IncomingHttpHeaders, IncomingMessage } from "node:http";
 
-import WebSocket from "ws";
+import WebSocket, { type ClientOptions } from "ws";
 
 import type { CookieJar } from "./http";
+
+/**
+ * How long to wait for the TCP connection to end once a close frame went out.
+ * After the app closes a socket, workerd keeps its TCP connection open for
+ * another 10 s or more, and `ws` reports "close" only when it ends or this
+ * limit passes. The close code and reason come from the app's close frame,
+ * which has already arrived by then.
+ */
+const CLOSE_TIMEOUT_MS = 1_000;
 
 export interface WsConnectOptions {
   jar?: CookieJar;
@@ -275,10 +284,13 @@ export function connectWebSocket(
   }
 
   return new Promise<AppWebSocket>((resolve, reject) => {
-    const socket = new WebSocket(target, {
+    // @types/ws doesn't list `closeTimeout` yet.
+    const clientOptions: ClientOptions & { closeTimeout: number } = {
       headers,
       handshakeTimeout: timeoutMs,
-    });
+      closeTimeout: CLOSE_TIMEOUT_MS,
+    };
+    const socket = new WebSocket(target, clientOptions);
     let settled = false;
     let upgradeHeaders = new Headers();
 
