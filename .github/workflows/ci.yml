@@ -155,7 +155,7 @@ jobs:
       # Playwright gives each shard the next tests by name, and as many as the others.
       # These are how many each gets instead, so that all take the same time. Without
       # them, shard 2 gets the slow Device copy tests and takes half as long again.
-      PWTEST_SHARD_WEIGHTS: "46:29:43:50:45:34"
+      PWTEST_SHARD_WEIGHTS: "45:29:41:45:46:41"
     steps:
       - uses: actions/checkout@v7
 
