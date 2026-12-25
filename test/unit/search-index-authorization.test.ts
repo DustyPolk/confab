@@ -9,7 +9,6 @@ import {
   CHANNELS,
   QUERIES,
   RATE,
-  ROUTINGS,
   USERS,
   buildLegacy,
   buildWritten,
@@ -19,6 +18,7 @@ import {
   migrate,
   paginate,
   rng,
+  routingsFor,
   wrap,
   type Page,
   type Seed,
@@ -87,7 +87,7 @@ describe("Search authorization after Members leave and one is deactivated", () =
               const label = `seed ${seedNumber} ${user} ${JSON.stringify(q)} limit ${limit}`;
               const reads: Array<readonly [string, () => Page[]]> = [
                 ["migrated", () => paginate((before) => currentSearchPage(migratedSql, user, q, before, limit))],
-                ...ROUTINGS.map(([name, routing]) => [`written, ${name}`, () => paginate((before) => currentSearchPage(writtenSql, user, q, before, limit, routing))] as const),
+                ...routingsFor(q).map(([name, routing]) => [`written, ${name}`, () => paginate((before) => currentSearchPage(writtenSql, user, q, before, limit, routing))] as const),
               ];
               if (user === "usr_4") {
                 for (const [name] of reads) {
@@ -136,7 +136,7 @@ describe("Search authorization after Members leave and one is deactivated", () =
         .run(key, conversationToken("cnv_General"));
       // FTS5 alone now returns it for the caller's Conversations; Search must not.
       expect(written.prepare("SELECT count(*) AS n FROM message_search_index WHERE message_search_index MATCH ?").get(`conversation : ${conversationToken("cnv_General")} AND plantedleakword`)).toEqual({ n: 1 });
-      for (const [name, routing] of ROUTINGS) {
+      for (const [name, routing] of routingsFor("plantedleakword")) {
         expect(paginate((before) => currentSearchPage(wrap(written), user, "plantedleakword", before, 25, routing)), name).toEqual([{ ids: [], nextCursor: null }]);
       }
     } finally {

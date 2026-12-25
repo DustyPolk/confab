@@ -18,10 +18,10 @@ describe("Search routing by how many Conversations the caller can read", () => {
     // Searchers who can read exactly as many Conversations as each threshold
     // and one more: always named, unnamed probe then named, and never named
     // (4, 5, 256, and 257 in production). A private Channel
-    // none of them joined holds 120,000 newer matches, more than any probe
-    // reads, so every probe falls through to the next step.
+    // none of them joined holds more newer matches than any probe reads, so
+    // every probe falls through to the next step.
     const sizes = [SEARCH_ROUTING.alwaysNameUpTo, SEARCH_ROUTING.alwaysNameUpTo + 1, SEARCH_ROUTING.neverNameAbove, SEARCH_ROUTING.neverNameAbove + 1];
-    expect(SEARCH_ROUTING.probeMatchesPerConversation * SEARCH_ROUTING.neverNameAbove).toBeLessThan(120_000);
+    const hidden = SEARCH_ROUTING.probeMatchesPerConversation * SEARCH_ROUTING.neverNameAbove + 1_000;
     const channelCount = Math.max(...sizes);
     const at = new Date(BASE_MS).toISOString();
     const build = (schema: number): DatabaseSync => {
@@ -67,7 +67,7 @@ describe("Search routing by how many Conversations the caller can read", () => {
         add(`msg_r${index}a`, id, 1, index % 5 === 0 ? "status zebra" : "status", BASE_MS + index * 10);
         add(`msg_r${index}b`, id, 2, "status", BASE_MS + index * 10 + (index % 3 === 0 ? 0 : 1));
       }
-      for (let index = 1; index <= 120_000; index += 1) {
+      for (let index = 1; index <= hidden; index += 1) {
         add(`msg_h${index}`, "cnv_hidden", index, "status zebra", BASE_MS + 1e8 + index);
       }
       db.exec("COMMIT");

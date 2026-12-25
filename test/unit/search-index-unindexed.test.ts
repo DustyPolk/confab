@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest";
 import {
   BASE_MS,
   CHANNELS,
-  ROUTINGS,
   USERS,
   buildLegacy,
   buildWritten,
@@ -11,6 +10,7 @@ import {
   legacySearchPage,
   migrate,
   paginate,
+  routingsFor,
   wrap,
   type Seed,
   type SeedMessage,
@@ -69,7 +69,7 @@ describe("Messages with no search key", () => {
           for (const q of filters) {
             for (const limit of [50, 333]) {
               const expected = paginate((before) => legacySearchPage(legacy, user, q, before, limit));
-              for (const [name, routing] of ROUTINGS) {
+              for (const [name, routing] of routingsFor(q)) {
                 expect(
                   paginate((before) => currentSearchPage(sql, user, q, before, limit, routing)),
                   `${label}, ${name}: ${user} ${JSON.stringify(q)} limit ${limit}`,
@@ -79,7 +79,7 @@ describe("Messages with no search key", () => {
           }
           // Text Search cannot find a Message with no key, on any route.
           const text = paginate((before) => currentSearchPage(sql, user, "status", before, 50));
-          for (const [name, routing] of ROUTINGS) {
+          for (const [name, routing] of routingsFor("status")) {
             expect(paginate((before) => currentSearchPage(sql, user, "status", before, 50, routing)), `${label}, ${name}: text`).toEqual(text);
           }
           expect(text.flatMap((page) => page.ids)).not.toContain("msg_garbled");
