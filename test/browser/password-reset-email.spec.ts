@@ -7,6 +7,9 @@ import { startMailFixtures, type MailFixtures } from "../harness/mail-fixtures";
 import { linkInMail, mailTo, type ReceivedMail } from "../harness/received-mail";
 import { horizontalOverflow, monitorPage } from "./support";
 
+// The tests share what beforeAll starts, so they run in one worker.
+test.describe.configure({ mode: "default" });
+
 const SHOTS = path.resolve(import.meta.dirname, "../../.scratch/outbound-email/phase3-screenshots");
 
 const ADMIN = {

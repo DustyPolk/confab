@@ -13,6 +13,9 @@ import {
 import { startMailFixtures, type MailFixtures } from "../harness/mail-fixtures";
 import { holdRealtime, horizontalOverflow, signInThroughUi, waitForRealtimeConnected, withApp } from "./support";
 
+// The tests share what beforeAll starts, so they run in one worker.
+test.describe.configure({ mode: "default" });
+
 /** What a Member and an Admin see of a password reset link that an Admin starts (ADR-0013). */
 
 const ADMIN = {

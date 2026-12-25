@@ -3,6 +3,9 @@ import { expect, test, type Page } from "@playwright/test";
 import { startApp, type RunningApp } from "../harness";
 import { recordFailedRequests } from "./support";
 
+// The tests share what beforeAll starts, so they run in one worker.
+test.describe.configure({ mode: "default" });
+
 let app: RunningApp;
 
 test.beforeAll(async () => {
