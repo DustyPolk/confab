@@ -11,7 +11,8 @@ export interface SetupInfo {
 
 const SETUP_LOG_MARKER = "first-run setup required";
 const SETUP_TOKEN_PATTERN = /^setup_[A-Za-z0-9_-]{43}$/;
-const SETUP_INFO_TIMEOUT_MS = 5_000;
+/** As long as the app gets to start: the line follows the migrations, which are slow on a busy disk. */
+const SETUP_INFO_TIMEOUT_MS = 15_000;
 
 interface SetupLogPayload {
   setupUrl?: unknown;

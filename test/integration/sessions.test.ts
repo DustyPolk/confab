@@ -292,7 +292,7 @@ describe("90 days after sign-in", () => {
       db.close();
 
       // The data directory goes away with this app, so stop() needn't wait for a clean flush.
-      const second = await startApp({ ...options, stopTimeoutMs: 500 });
+      const second = await startApp(options);
       try {
         const as = (token: string): HttpClient => {
           const client = second.client();
