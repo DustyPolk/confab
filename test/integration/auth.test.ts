@@ -327,24 +327,19 @@ describe("sign-in", () => {
       await timedLogin(setup.input.email, uniquePassword("warmup"));
       const wrongPasswordTimes: number[] = [];
       const unknownEmailTimes: number[] = [];
-      for (let attempt = 0; attempt < 3; attempt += 1) {
+      for (let attempt = 0; attempt < 5; attempt += 1) {
         wrongPasswordTimes.push(await timedLogin(setup.input.email, uniquePassword("wrong")));
         unknownEmailTimes.push(await timedLogin(`nobody-${attempt}@example.test`, setup.input.password));
       }
-      const median = (values: number[]): number => {
-        const sorted = [...values].sort((a, b) => a - b);
-        return sorted[Math.floor(sorted.length / 2)] ?? 0;
-      };
       // A real PBKDF2 verification (600k iterations) dominates each response;
       // an unknown email that skipped the KDF would answer in a few milliseconds.
-      // The threshold is deliberately loose so slow CI hosts do not flake, while
-      // an unthrottled enumeration shortcut still fails if the dummy KDF is missing.
-      expect(Math.min(...wrongPasswordTimes)).toBeGreaterThanOrEqual(20);
-      expect(Math.min(...unknownEmailTimes)).toBeGreaterThanOrEqual(20);
-      const medianRatio =
-        Math.max(median(wrongPasswordTimes), median(unknownEmailTimes)) /
-        Math.min(median(wrongPasswordTimes), median(unknownEmailTimes));
-      expect(medianRatio).toBeLessThan(3);
+      // A busy host only ever adds time, so the quickest of each kind is what the
+      // work itself costs.
+      const wrongPassword = Math.min(...wrongPasswordTimes);
+      const unknownEmail = Math.min(...unknownEmailTimes);
+      expect(wrongPassword).toBeGreaterThanOrEqual(20);
+      expect(unknownEmail).toBeGreaterThanOrEqual(20);
+      expect(Math.max(wrongPassword, unknownEmail) / Math.min(wrongPassword, unknownEmail)).toBeLessThan(3);
     }, { env: { SIGN_IN_RATE_LIMIT_MAX: "100" } });
   });
 
