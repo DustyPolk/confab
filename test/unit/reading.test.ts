@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   hear,
   markUnreadFrom,
+  mayMarkRead,
   NOTHING_READ,
   openAgain,
   readUpTo,
@@ -66,6 +67,19 @@ describe("a place the Member has open", () => {
     const again = openAgain(hear(READ, state(4, 2, true)));
     expect(again).toMatchObject({ held: false, opening: true, newAfter: 2 });
     expect(openAgain(again)).toMatchObject({ held: false, newAfter: null });
+  });
+
+  it("isn't held by the late answer to a marking when the Member opened it again meanwhile", () => {
+    const again = openAgain(markUnreadFrom(READ, 4));
+    expect(mayMarkRead(again)).toBe(false);
+    const answered = { ...hear(again, state(4, 3, true)), marking: false };
+    expect(answered).toMatchObject({ held: false, newAfter: 3, readSequence: 3, revision: 4 });
+    expect(mayMarkRead(answered)).toBe(true);
+    // Nor does the line come back for someone who sent something.
+    expect(hear(sentSomething(markUnreadFrom(READ, 4)), state(4, 3, true))).toMatchObject({
+      held: false,
+      newAfter: null,
+    });
   });
 
   it("isn't held by what was marked unread before the Member opened it", () => {

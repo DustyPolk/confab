@@ -1487,6 +1487,8 @@ export function createConversationSyncEngine(
       const now = place.get();
       if (now.visit === marked.visit) {
         place.set({ ...before, revision: now.revision, visit: now.visit + 1 });
+      } else {
+        place.set({ ...now, marking: false });
       }
       if (rootMessageId !== null && threadBefore !== undefined) {
         viewerThreadStates = { ...viewerThreadStates, [rootMessageId]: threadBefore };
