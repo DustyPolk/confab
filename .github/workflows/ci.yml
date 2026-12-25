@@ -93,7 +93,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3, 4]
     env:
       CONFAB_SKIP_BUILD: "1"
     steps:
@@ -112,13 +112,13 @@ jobs:
       - name: Build
         run: pnpm build
 
-      # These mostly wait on workerd, so three at once fit on one runner.
+      # These mostly wait on workerd, so four at once fit on one runner.
       - name: Integration tests
-        run: pnpm test:integration --maxWorkers=3 --shard=${{ matrix.shard }}/2 --exclude '**/search-rebuild.test.ts'
+        run: pnpm test:integration --maxWorkers=4 --shard=${{ matrix.shard }}/4 --exclude '**/search-rebuild.test.ts'
 
       # Watches commits as they land and misses some under load, so it runs alone.
       - name: Search rebuild test
-        if: matrix.shard == 2
+        if: matrix.shard == 4
         run: pnpm exec vitest run test/integration/search-rebuild.test.ts
 
   e2e:
