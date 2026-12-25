@@ -12,6 +12,7 @@ import {
   paginate,
   routingsFor,
   wrap,
+  type Page,
   type Seed,
   type SeedMessage,
 } from "./search-index-fixture";
@@ -62,13 +63,21 @@ describe("Messages with no search key", () => {
         expect(listed.n).toBeGreaterThan(200);
         expect(db.prepare("SELECT count(*) AS n FROM messages WHERE search_key IS NULL AND deleted_at IS NULL").get()).toEqual(listed);
       }
+      // Both databases must give the same pages, so the old search is asked once.
+      const expectedPages = new Map<string, Page[]>();
+      const legacyPages = (user: string, q: string, limit: number): Page[] => {
+        const key = JSON.stringify([user, q, limit]);
+        const pages = expectedPages.get(key) ?? paginate((before) => legacySearchPage(legacy, user, q, before, limit));
+        expectedPages.set(key, pages);
+        return pages;
+      };
       const filters = ["in:#general", "from:@usr1", "in:#ops from:@usr0", "has:attachment", "in:#general has:attachment"];
       for (const [label, db] of [["migrated", migrated], ["written", written]] as const) {
         const sql = wrap(db);
         for (const user of ["usr_0", "usr_1"]) {
           for (const q of filters) {
             for (const limit of [50, 333]) {
-              const expected = paginate((before) => legacySearchPage(legacy, user, q, before, limit));
+              const expected = legacyPages(user, q, limit);
               for (const [name, routing] of routingsFor(q)) {
                 expect(
                   paginate((before) => currentSearchPage(sql, user, q, before, limit, routing)),

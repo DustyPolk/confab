@@ -147,15 +147,21 @@ function randomWorkspace(seed: number) {
   return { steps, users, conversations, messages };
 }
 
+/** Runs the work and takes back what it wrote, so that seeds can share a database. Migrating one takes longer than a seed. */
+function undone(db: DatabaseSync, work: () => void): void {
+  db.exec("SAVEPOINT undone");
+  work();
+  db.exec("ROLLBACK TO undone");
+  db.exec("RELEASE undone");
+}
+
 function load(db: DatabaseSync, steps: readonly Step[]): void {
   const positions = (db.prepare("PRAGMA table_info(message_mentions)").all() as Array<{ name: string }>).some(
     (column) => column.name === "sequence",
   );
-  db.exec("BEGIN");
   for (const step of steps) {
     db.prepare(step.mention && positions ? MENTION_WITH_POSITIONS : step.sql).run(...step.params);
   }
-  db.exec("COMMIT");
 }
 
 const SEEDS = Array.from({ length: 40 }, (_, index) => 9_001 + index);
@@ -163,11 +169,11 @@ const SEEDS = Array.from({ length: 40 }, (_, index) => 9_001 + index);
 describe("indexed Thread lookups match the OR definitions", () => {
   it("reads every Thread's newest sequence exactly as before", () => {
     let compared = 0;
-    for (const seed of SEEDS) {
+    const db = openAt(Infinity);
+    const sql = sqlFor(db);
+    for (const seed of SEEDS) undone(db, () => {
       const workspace = randomWorkspace(seed);
-      const db = openAt(Infinity);
       load(db, workspace.steps);
-      const sql = sqlFor(db);
       const candidates = [...workspace.messages.map((message) => message.id), "msg_missing"];
       for (const conversationId of workspace.conversations) {
         for (const rootId of candidates) {
@@ -177,7 +183,7 @@ describe("indexed Thread lookups match the OR definitions", () => {
           compared += 1;
         }
       }
-    }
+    });
     expect(compared).toBeGreaterThan(4_000);
   });
 
@@ -248,10 +254,10 @@ describe("indexed Thread lookups match the OR definitions", () => {
   it("caps Thread read positions on insert and update exactly as the OR triggers did", () => {
     let accepted = 0;
     let rejected = 0;
-    for (const seed of SEEDS) {
+    const before = openAt(OR_CAP_SCHEMA_VERSION);
+    const after = openAt(Infinity);
+    for (const seed of SEEDS) undone(before, () => undone(after, () => {
       const workspace = randomWorkspace(seed);
-      const before = openAt(OR_CAP_SCHEMA_VERSION);
-      const after = openAt(Infinity);
       load(before, workspace.steps);
       load(after, workspace.steps);
       const random = mulberry32(seed * 7);
@@ -296,7 +302,7 @@ describe("indexed Thread lookups match the OR definitions", () => {
           )
           .all();
       expect(dump(after)).toEqual(dump(before));
-    }
+    }));
     expect(accepted).toBeGreaterThan(500);
     expect(rejected).toBeGreaterThan(200);
   });
