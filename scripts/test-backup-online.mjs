@@ -39,6 +39,7 @@
 // Usage: pnpm test:backup-online
 //        ONLINE_TEST_ROUNDS=3 pnpm test:backup-online
 //        ONLINE_TEST_ONLY=guards pnpm test:backup-online   # skip the load and restore phases
+//        ONLINE_TEST_ONLY=load pnpm test:backup-online     # only those: with guards, all of the test, as CI runs it
 //        BACKUP_TEST_SKIP_BUILD=1 pnpm test:backup-online  # reuse the image already built
 import { spawn, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
@@ -67,7 +68,7 @@ const HEALTH_URL = `http://${LOCAL_HOST}/api/health`;
 const KEEP = process.env.BACKUP_TEST_KEEP === "1";
 const SKIP_BUILD = process.env.BACKUP_TEST_SKIP_BUILD === "1";
 const ROUNDS = Number(process.env.ONLINE_TEST_ROUNDS ?? 6);
-const ONLY_GUARDS = process.env.ONLINE_TEST_ONLY === "guards";
+const ONLY = process.env.ONLINE_TEST_ONLY || null;
 const IDLE_WINDOW_MS = 8_000;
 const WORKERS = 4;
 const GRACE_SECONDS = 30;
@@ -1058,16 +1059,20 @@ async function cleanup() {
 }
 
 async function run() {
+  // A misspelled value would run everything or, worse, nothing.
+  assert([null, "load", "guards"].includes(ONLY), `ONLINE_TEST_ONLY is ${JSON.stringify(ONLY)}; expected load or guards`);
   step("Starting the production stack with a 30 s R2 delete grace");
   await startStack();
   step("First-run setup, two Channels, and four signed-in writers");
   const { client, clients, conversationIds } = await setupWorkspace();
-  step("Backup status: a run posts it, a refused post fails nothing, and a signal leaves no container");
-  await runStatusPhase(client);
-  summaries.push("status: a run with a token posted and the Admin route showed its snapshot id; a wrong token left the run successful; a failed run that could not write status.json showed as failed, after a passing restore drill too; SIGTERM during a post left no container");
+  if (ONLY !== "load") {
+    step("Backup status: a run posts it, a refused post fails nothing, and a signal leaves no container");
+    await runStatusPhase(client);
+    summaries.push("status: a run with a token posted and the Admin route showed its snapshot id; a wrong token left the run successful; a failed run that could not write status.json showed as failed, after a passing restore drill too; SIGTERM during a post left no container");
+  }
   const writer = new Writer({ clients, conversationIds });
   let usedDates = 0;
-  if (!ONLY_GUARDS) {
+  if (ONLY !== "guards") {
     step(`Taking ${ROUNDS} online snapshots while the writer sends Messages, uploads and deletes Attachments, and changes the Avatar`);
     let snapshots;
     writer.start();
@@ -1105,12 +1110,11 @@ async function run() {
     summaries.push(`${usedDates} snapshots restored with the unchanged restore and verified through the API`);
   }
 
-  step("Guards: no helper image, online only, workerd restarted, signals, a lying report, both methods failing, a missing object, a closed database");
-  if (ONLY_GUARDS) {
-    // The guard phase needs a stack that was never wiped.
+  if (ONLY !== "load") {
+    step("Guards: no helper image, online only, workerd restarted, signals, a lying report, both methods failing, a missing object, a closed database");
+    await runGuardPhase(usedDates);
+    summaries.push("guards: missing helper image (fallback and online only), workerd restart (refused and fell back), SIGTERM and SIGINT during the helper, a report that does not match the staging tree (fell back and online only), online and stop-and-copy both failing (onlineFallback kept), a missing required file, a database workerd had closed (empty -wal and -shm left out of the fallback copy), the helper's own limits (account, capabilities, network, mounts)");
   }
-  await runGuardPhase(usedDates);
-  summaries.push("guards: missing helper image (fallback and online only), workerd restart (refused and fell back), SIGTERM and SIGINT during the helper, a report that does not match the staging tree (fell back and online only), online and stop-and-copy both failing (onlineFallback kept), a missing required file, a database workerd had closed (empty -wal and -shm left out of the fallback copy), the helper's own limits (account, capabilities, network, mounts)");
 }
 
 let exitCode = 0;
