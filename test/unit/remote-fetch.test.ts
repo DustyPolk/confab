@@ -306,8 +306,8 @@ describe("withFetchedSnapshot", () => {
 
   it("stops a step a signal interrupts, runs no later one, and removes the staging", async () => {
     const controller = new AbortController();
-    setTimeout(() => controller.abort("SIGTERM"), 30);
-    const { result, calls } = await fetchWith({ restore: { hang: true } }, { signal: controller.signal });
+    const abort = () => void setImmediate(() => controller.abort("SIGTERM"));
+    const { result, calls } = await fetchWith({ restore: { hang: true, effect: abort } }, { signal: controller.signal });
     expect(result).toMatchObject({ ok: false, code: "interrupted" });
     expect(calls.at(-1)).toBe("restore");
     expect(stagingLeft()).toEqual([]);
