@@ -1,4 +1,4 @@
-import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+import { DatabaseSync, type SQLInputValue, type StatementSync } from "node:sqlite";
 
 import { describe, expect, it } from "vitest";
 
@@ -8,15 +8,18 @@ import { searchMessages } from "../../src/worker/domain/search";
 import type { DomainSqlStorage, DomainSqlValue } from "../../src/worker/domain/sql-storage";
 import { MIGRATIONS } from "../../src/worker/migrations";
 
+/** One migrated database for all seeds, since the migrations cost more than a seed does. Compiles each query once. */
 function createDb(): { db: DatabaseSync; sql: DomainSqlStorage } {
   const db = new DatabaseSync(":memory:");
   db.exec("PRAGMA foreign_keys = ON");
   for (const migration of MIGRATIONS) for (const s of migration.statements) db.exec(s);
+  const statements = new Map<string, StatementSync>();
   const sql: DomainSqlStorage = {
     exec<T extends Record<string, DomainSqlValue>>(query: string, ...bindings: unknown[]) {
-      const st = db.prepare(query);
+      let st = statements.get(query);
+      if (st === undefined) statements.set(query, (st = db.prepare(query)));
       const params = bindings as SQLInputValue[];
-      if (/^\s*(SELECT|WITH)\b/i.test(query)) {
+      if (st.columns().length > 0) {
         const rows = st.all(...params) as T[];
         return { toArray: () => rows, one: () => rows[0]! };
       }
@@ -37,9 +40,10 @@ function rng(seed: number) {
 
 describe("search access parity with checkConversationAccess", () => {
   it("admits exactly the Conversations checkConversationAccess allows, across random workspaces", () => {
+    const { db, sql } = createDb();
     for (let seed = 1; seed <= 150; seed++) {
       const r = rng(seed);
-      const { db, sql } = createDb();
+      db.exec("BEGIN");
       const now = "2026-12-18T09:00:00.000Z";
       db.exec(`INSERT INTO workspace (singleton, id, name, created_at, updated_at) VALUES (1,'wsp','W','${now}','${now}')`);
       const users = Array.from({ length: 6 }, (_, i) => `usr_${i}`);
@@ -123,7 +127,8 @@ describe("search access parity with checkConversationAccess", () => {
         expect(new Set(found), `seed ${seed} user ${u}`).toEqual(expected);
         expect(found.length).toBe(new Set(found).size);
       }
-      db.close();
+      db.exec("ROLLBACK");
     }
+    db.close();
   });
 });
