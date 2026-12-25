@@ -8,6 +8,7 @@ import path from "node:path";
 
 import { ensureBuilt } from "./build";
 import { writeCapnpLaunch } from "./capnp-launch";
+import { killWithProcess } from "./child-cleanup";
 import { HttpClient, type HttpClientOptions } from "./http";
 import { LogCapture, type WaitForLogOptions } from "./logs";
 import { PROJECT_ROOT } from "./paths";
@@ -247,7 +248,6 @@ async function startAppOnce(options: StartAppOptions): Promise<RunningApp> {
 
   let child: ChildProcess | undefined;
   let logs: AppLogs | undefined;
-  let exitHook: (() => void) | undefined;
 
   const removeTempDir = async (): Promise<void> => {
     if (options.keepDataDir === true) {
@@ -317,12 +317,7 @@ async function startAppOnce(options: StartAppOptions): Promise<RunningApp> {
       startedChild.once("exit", (code, signal) => resolve({ code, signal }));
     });
 
-    exitHook = (): void => {
-      if (startedChild.exitCode === null && startedChild.signalCode === null) {
-        startedChild.kill("SIGKILL");
-      }
-    };
-    process.once("exit", exitHook);
+    killWithProcess(startedChild);
 
     // Poll /api/health until the app is ready. If workerd exits early (bad
     // config, port collision) the abort fires immediately with its logs.
@@ -367,10 +362,6 @@ async function startAppOnce(options: StartAppOptions): Promise<RunningApp> {
     let stopPromise: Promise<void> | undefined;
     const stop = (): Promise<void> => {
       stopPromise ??= (async () => {
-        if (exitHook !== undefined) {
-          process.off("exit", exitHook);
-          exitHook = undefined;
-        }
         if (startedChild.exitCode === null && startedChild.signalCode === null) {
           startedChild.kill("SIGTERM");
           const timedOut = await Promise.race([
@@ -410,9 +401,6 @@ async function startAppOnce(options: StartAppOptions): Promise<RunningApp> {
       stop,
     };
   } catch (error) {
-    if (exitHook !== undefined) {
-      process.off("exit", exitHook);
-    }
     if (child !== undefined && child.exitCode === null && child.signalCode === null) {
       child.kill("SIGKILL");
       await waitForProcessExit(child, 2_000);

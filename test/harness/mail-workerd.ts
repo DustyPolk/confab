@@ -7,6 +7,7 @@ import path from "node:path";
 import { build } from "esbuild";
 
 import { resolveWorkerdBinary } from "./app";
+import { killWithProcess } from "./child-cleanup";
 import { LogCapture } from "./logs";
 import { PROJECT_ROOT } from "./paths";
 import { pollUntil } from "./poll";
@@ -107,6 +108,7 @@ const config :Workerd.Config = (
     cwd: dir,
     stdio: ["ignore", "pipe", "pipe"],
   });
+  killWithProcess(child);
   child.stdout?.setEncoding("utf8").on("data", (chunk: string) => logs.append(chunk));
   child.stderr?.setEncoding("utf8").on("data", (chunk: string) => logs.append(chunk));
   const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
