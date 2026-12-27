@@ -20,3 +20,12 @@ export const COLOR_THEMES = [
 ] as const satisfies readonly ColorTheme[];
 
 export type PaletteId = (typeof COLOR_THEMES)[number]["id"];
+
+export const THEME_PREFERENCES = ["system", "light", "dark"] as const;
+
+export type ThemePreference = (typeof THEME_PREFERENCES)[number];
+
+/** The web app manifest with the background of this look. vite.config.ts makes one for each. */
+export function manifestPath(palette: PaletteId, preference: ThemePreference): string {
+  return `/manifests/${palette ?? "confab"}-${preference}.webmanifest`;
+}

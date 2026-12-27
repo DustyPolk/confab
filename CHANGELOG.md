@@ -16,6 +16,9 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
   the wrong way round.
 - A Thread or Conversation that you marked unread and opened again at once is read, also on a slow connection. Before, it
   could stay unread until you left it and came back.
+- In the Home Screen app on an iPhone, swiping back or forward shows your theme's background behind the two screens. It
+  showed white, also in dark themes. An iPhone may keep the old color until you remove the app and add it to the Home
+  Screen again. Before you add it, choose your theme in Safari.
 
 ## [0.8.3-beta.1] - 2026-12-24
 
