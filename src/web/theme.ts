@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 
-import { COLOR_THEMES, type PaletteId } from "./color-themes";
+import { COLOR_THEMES, manifestPath, type PaletteId, type ThemePreference } from "./color-themes";
 
-export type ThemePreference = "system" | "light" | "dark";
+export type { ThemePreference };
 export type ResolvedTheme = "light" | "dark";
 
 const THEME_STORAGE_KEY = "confab-theme";
@@ -66,11 +66,21 @@ function applyThemeToDocument(preference: ThemePreference, resolved: ResolvedThe
   document.documentElement.dataset.themePreference = preference;
 }
 
+/**
+ * Links the manifest with this look's background. An installed app on an iPhone shows that color behind both
+ * screens while a swipe goes back or forward. A page can't set it in another way, and can't stop the swipe.
+ */
+function linkManifest(palette: PaletteId, preference: ThemePreference): void {
+  document.querySelector('link[rel="manifest"]')?.setAttribute("href", manifestPath(palette, preference));
+}
+
 /** Synchronously applies the persisted theme before React renders its first frame. */
 export function initializeTheme(): void {
   const preference = readStoredPreference();
+  const palette = readStoredPalette();
   applyThemeToDocument(preference, resolveTheme(preference));
-  applyPaletteToDocument(readStoredPalette());
+  applyPaletteToDocument(palette);
+  linkManifest(palette, preference);
 }
 
 export interface ThemeController {
@@ -111,6 +121,8 @@ export function useTheme(): ThemeController {
       media.removeEventListener("change", onChange);
     };
   }, [preference]);
+
+  useEffect(() => linkManifest(palette, preference), [palette, preference]);
 
   const setPreference = useCallback((next: ThemePreference): void => {
     setPreferenceState(next);

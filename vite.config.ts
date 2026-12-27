@@ -5,6 +5,8 @@ import path from "node:path";
 import react from "@vitejs/plugin-react";
 import { defineConfig, type Plugin } from "vite";
 
+import { COLOR_THEMES, manifestPath, THEME_PREFERENCES, type PaletteId } from "./src/web/color-themes.ts";
+
 // In the development Compose stack, Vite proxies API and WebSocket traffic to
 // the workerd service. When Vite runs on the host, workerd listens on loopback.
 //
@@ -85,10 +87,67 @@ function excalidrawFonts(): Plugin {
   };
 }
 
+/** Makes a copy of the web app manifest for each look (see `manifestPath`), with its background from the styles. */
+function themeManifests(): Plugin {
+  const read = (file: string): string => readFileSync(path.join(repoRoot, "src/web", file), "utf8");
+
+  function background(palette: PaletteId, mode: "light" | "dark"): string {
+    const css = read(palette === null ? "styles/tokens.css" : "styles/themes.css");
+    const selector =
+      palette !== null
+        ? `[data-palette="${palette}"][data-theme="${mode}"] {`
+        : mode === "dark"
+          ? '[data-theme="dark"] {'
+          : ":root,\n.theme-swatch {";
+    const start = css.indexOf(selector);
+    const color = /^ {2}--bg: (#[0-9a-f]{6});$/m.exec(css.slice(start, css.indexOf("\n}", start)))?.[1];
+    if (start === -1 || color === undefined) {
+      throw new Error(`No --bg for ${palette ?? "confab"} ${mode}. Update this plugin.`);
+    }
+    return color;
+  }
+
+  function manifests(): Map<string, string> {
+    const shared = JSON.parse(read("public/manifest.webmanifest")) as object;
+    return new Map(
+      COLOR_THEMES.flatMap(({ id }) =>
+        THEME_PREFERENCES.map((preference) => {
+          const [light, dark] = preference === "system" ? (["light", "dark"] as const) : [preference, preference];
+          const colors = {
+            background_color: background(id, light),
+            color_scheme_dark: { background_color: background(id, dark) },
+          };
+          return [manifestPath(id, preference), JSON.stringify({ ...shared, ...colors })];
+        }),
+      ),
+    );
+  }
+
+  return {
+    name: "confab-theme-manifests",
+    configureServer(server) {
+      server.middlewares.use((request, response, next) => {
+        const manifest = request.url?.startsWith("/manifests/") ? manifests().get(request.url) : undefined;
+        if (manifest === undefined) {
+          next();
+          return;
+        }
+        response.setHeader("content-type", "application/manifest+json");
+        response.end(manifest);
+      });
+    },
+    generateBundle() {
+      for (const [address, source] of manifests()) {
+        this.emitFile({ type: "asset", fileName: address.slice(1), source });
+      }
+    },
+  };
+}
+
 export default defineConfig({
   root: "src/web",
   publicDir: "public",
-  plugins: [react(), excalidrawFonts()],
+  plugins: [react(), excalidrawFonts(), themeManifests()],
   build: {
     outDir: "../../dist/web",
     emptyOutDir: true,

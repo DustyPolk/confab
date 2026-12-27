@@ -7,6 +7,7 @@ import {
   sendMessage,
   uniquePassword,
 } from "../harness";
+import { COLOR_THEMES } from "../../src/web/color-themes";
 import {
   openPhoneHome,
   horizontalOverflow,
@@ -144,9 +145,42 @@ test("delivers Slack UX: Quick Switcher, persisted theme switcher, formatting to
     await accountMenuWithTheme.getByRole("button", { name: "Confab" }).click();
     await accountMenuWithTheme.getByRole("button", { name: "Light" }).click();
     expect(await background()).toBe("rgb(255, 255, 255)");
+    // Behind the installed app, an iPhone shows the color in the manifest. It is that of the look in use.
+    const installedBackground = async (): Promise<string[]> => {
+      const href = await page.locator('link[rel="manifest"]').getAttribute("href");
+      const response = await page.request.get(`${app.baseUrl}${href}`);
+      expect(response.headers()["content-type"]).toContain("application/manifest+json");
+      const manifest = (await response.json()) as {
+        id: string;
+        background_color: string;
+        color_scheme_dark: { background_color: string };
+      };
+      expect(manifest.id).toBe("/");
+      return [manifest.background_color, manifest.color_scheme_dark.background_color].map((hex) => {
+        const [red, green, blue] = [1, 3, 5].map((start) => parseInt(hex.slice(start, start + 2), 16));
+        return `rgb(${red}, ${green}, ${blue})`;
+      });
+    };
+    for (const { name } of COLOR_THEMES) {
+      await accountMenuWithTheme.getByRole("button", { name, exact: true }).click();
+      const seen: string[] = [];
+      for (const mode of ["Light", "Dark"]) {
+        await accountMenuWithTheme.getByRole("button", { name: mode, exact: true }).click();
+        seen.push(await background());
+        expect(await installedBackground(), `${name} ${mode}`).toEqual([await background(), await background()]);
+      }
+      await accountMenuWithTheme.getByRole("button", { name: "System", exact: true }).click();
+      expect(await installedBackground(), `${name} System`).toEqual(seen);
+    }
+    await page.reload();
+    await expect(page.locator('link[rel="manifest"]')).toHaveAttribute("href", "/manifests/tokyo-night-system.webmanifest");
+
+    const accountMenuAtEnd = await openAccountMenu(page);
+    await accountMenuAtEnd.getByRole("button", { name: "Confab", exact: true }).click();
+    await accountMenuAtEnd.getByRole("button", { name: "Light", exact: true }).click();
     // The open menu covers the sidebar.
     await page.keyboard.press("Escape");
-    await expect(accountMenuWithTheme).toBeHidden();
+    await expect(accountMenuAtEnd).toBeHidden();
 
     // 7. Collapsible sidebar sections.
     const channelsToggle = page
