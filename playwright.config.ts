@@ -3,9 +3,9 @@ import { availableParallelism } from "node:os";
 import { defineConfig, devices } from "@playwright/test";
 
 const PHONE_TESTS = /phone\.spec\.ts$/;
-// Safari keeps storage and service workers by rules of its own, codes are typed on a phone, and photos are
-// drawn and written by the engine.
-const BOTH_ENGINES = /(device-copy|photo-previews|two-factor)\.spec\.ts$/;
+// Safari keeps storage and service workers by rules of its own, codes are typed on a phone, and photos and the first
+// pictures of videos are drawn and written by the engine.
+const BOTH_ENGINES = /(device-copy|photo-previews|two-factor|video-picture)\.spec\.ts$/;
 
 export default defineConfig({
   testDir: "./test/browser",

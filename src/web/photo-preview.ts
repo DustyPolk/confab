@@ -85,7 +85,7 @@ function isOpaque({ width, height }: HTMLCanvasElement, context: CanvasRendering
  * Against tracking, some browsers (Firefox with `resistFingerprinting`) give noise in place of what was
  * drawn. Everybody would see that noise as the photo.
  */
-function canvasTellsTheTruth(): boolean {
+export function canvasTellsTheTruth(): boolean {
   const canvas = document.createElement("canvas");
   Object.assign(canvas, { width: 16, height: 16 });
   const context = canvas.getContext("2d");

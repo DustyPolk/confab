@@ -90,6 +90,10 @@ dropped as soon as the tab learns that the Member lost access: from the realtime
 Conversation list after a lost connection, or from a refused request. Signing out drops everything.
 `test/unit/opened-conversations.test.ts` and `test/browser/opened-conversations.spec.ts` check this.
 
+A Message kept this way also keeps the first picture of each of its videos that was on screen
+(`src/web/video-picture.ts`). The picture goes when the Message goes, and never into the Device copy.
+`test/browser/video-picture.spec.ts` checks that none is left after access ends, or after a reload.
+
 ## Changing Confab
 
 1. Read the rules that your change touches. A new route touches at least S1, S2, S4, and S9.
