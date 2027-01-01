@@ -12,7 +12,7 @@
 # The build stage runs on the builder's own CPU (BUILDPLATFORM). Its output is
 # plain JavaScript and the runtime stage has no RUN, so building for a second
 # architecture needs no emulation.
-FROM --platform=$BUILDPLATFORM node:26.12.1-trixie-slim@sha256:94816674c62774da0d099a947bf4613b9e1972a2733abd0d0cd80e795f8411d0 AS build
+FROM --platform=$BUILDPLATFORM node:26.15.1-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS build
 
 ENV PNPM_HOME=/pnpm \
     PATH=/pnpm:$PATH \
@@ -32,7 +32,7 @@ COPY src ./src
 
 RUN pnpm build
 
-FROM cloudflare/workerd:1.20261217.1@sha256:21173d88ca2c990bfc90e8fa5e3d12ce9d782d6af1811f0a4e5f262adf6d622d AS runtime
+FROM cloudflare/workerd:1.20261225.1@sha256:605edd00ce3e94553ff66853682c3baf89244b056d73db5436f89289c477736e AS runtime
 
 LABEL org.opencontainers.image.title="confab" \
       org.opencontainers.image.source="https://github.com/DustyPolk/confab" \
