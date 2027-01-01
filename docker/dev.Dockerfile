@@ -1,6 +1,6 @@
 # Development-only image: Node 26 LTS, pnpm, esbuild, and the pinned workerd
 # binary. The hardened production image is a separate multi-stage build.
-FROM node:26.12.1-trixie-slim@sha256:94816674c62774da0d099a947bf4613b9e1972a2733abd0d0cd80e795f8411d0
+FROM node:26.15.1-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e
 
 ENV PNPM_HOME=/pnpm \
     PATH=/pnpm:$PATH \
