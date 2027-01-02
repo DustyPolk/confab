@@ -15,7 +15,8 @@ import {
   type NoteDetailResponse,
 } from "../shared/notes";
 import { ContentSync, type ContentSyncOptions } from "./content-sync";
-import { applyUpdateKeepingText } from "./note-rescue";
+import { addUpdatesKeepingText } from "./note-rescue";
+import { everythingIn } from "./note-updates";
 import { ApiRequestError, isChannelArchived } from "./transport";
 
 export interface NoteSyncOptions extends ContentSyncOptions {
@@ -89,15 +90,7 @@ export class NoteSync extends ContentSync {
   }
 
   private unsaved(): Uint8Array {
-    if (!this.sendAll) {
-      return Y.mergeUpdates(this.pending);
-    }
-    // A copy, because the editor's document keeps deleted text for its undo history.
-    const copy = new Y.Doc();
-    Y.applyUpdate(copy, Y.encodeStateAsUpdate(this.options.doc));
-    const all = Y.encodeStateAsUpdate(copy);
-    copy.destroy();
-    return all;
+    return this.sendAll ? everythingIn(this.options.doc) : Y.mergeUpdates(this.pending);
   }
 
   protected async exchange(): Promise<void> {
@@ -167,9 +160,7 @@ export class NoteSync extends ContentSync {
       return;
     }
     this.checkForChanges = false;
-    for (const update of readUpdates(detail)) {
-      applyUpdateKeepingText(this.options.doc, update, this);
-    }
+    addUpdatesKeepingText(this.options.doc, readUpdates(detail), this);
     if (detail.note.version < this.version) {
       // The server went back to an older state, as after restoring a backup. Give it
       // what it is missing, and read what it stored since.

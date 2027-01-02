@@ -1,8 +1,10 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import type { AuthSessionResponse } from "../../src/shared/api";
+import { NOTE_FORMAT, encodeUpdate } from "../../src/shared/notes";
 import { completeFirstRunSetup, createChannel, joinViaInvite, sendMessage, uniquePassword } from "../harness";
 import { htmlPage, solidPng, startFakeSite } from "../harness/fake-site";
+import { at as idOf, nestedValues, piece, updateOf } from "../harness/note-writers";
 import { horizontalOverflow, openProfileDialog, signInThroughUi, waitForRealtimeConnected, withApp } from "./support";
 
 /**
@@ -287,6 +289,15 @@ test("uses the whole app by touch on a phone", async ({ page }) => {
     await expectFullWidth(page);
     await expect(page.getByTestId("note-status")).toHaveText("Saved");
     await page.setViewportSize(full);
+    // Alice's program saves values that are 50,000 levels deep. The note still opens.
+    const noteId = new URL(page.url()).pathname.split("/").at(-1)!;
+    const deep = nestedValues(50_000).map((content, index) =>
+      piece(idOf(1, index), content, index === 0 ? { parent: "text" } : { left: idOf(1, index - 1) }),
+    );
+    const saved = await alice.client.post(`/api/notes/${noteId}/updates`, {
+      json: { format: NOTE_FORMAT, update: encodeUpdate(updateOf(deep)) },
+    });
+    expect(saved.status).toBe(200);
     await tap(page, page.getByRole("link", { name: "All notes" }));
     await tap(page, page.getByRole("link", { name: "Packing" }));
     await expect(charger.getByRole("checkbox")).toBeChecked();

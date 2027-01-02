@@ -168,15 +168,30 @@ test("two members write one note together", async ({ browser }) => {
       await shot(admin, "note");
       await shot(member, "note-member");
 
+      // One turns many blocks into headings at once, while the other goes on typing in one of them.
+      await admin.keyboard.press("ControlOrMeta+End");
+      for (let index = 1; index <= 20; index += 1) {
+        await admin.keyboard.press("Enter");
+        await admin.keyboard.type(`Step ${String(index)}`);
+      }
+      await placeCursor(member, textOf(member).getByText("Step 20"), "End");
+      await Promise.all([
+        member.keyboard.type(" is the last one", { delay: 40 }),
+        admin.keyboard.press("ControlOrMeta+a").then(() => admin.keyboard.press("ControlOrMeta+Alt+2")),
+      ]);
+      await expect.poll(async () => (await blocks(admin)).at(-1)).toBe("heading2: Step 20 is the last one");
+      await expect.poll(() => blocks(member)).toEqual(await blocks(admin));
+      expect((await blocks(member)).filter((each) => !/^>*heading2: /.test(each))).toEqual([]);
+
       // Leaving right after a change still saves it, and it is there after a reload.
       await admin.keyboard.press("ControlOrMeta+End");
       await admin.keyboard.type(" today");
       await admin.getByRole("link", { name: "All notes" }).click();
       await expect(admin.getByRole("link", { name: "Launch plan" })).toBeVisible();
-      await expect(textOf(member)).toContainText("__init__ today");
+      await expect(textOf(member)).toContainText("the last one today");
       await shot(admin, "notes");
       await member.reload();
-      await expect(textOf(member)).toContainText("__init__ today");
+      await expect(textOf(member)).toContainText("the last one today");
 
       // Alice may not delete Dana's note. When Dana does, Alice is told.
       await expect(member.getByRole("button", { name: /delete/i })).toHaveCount(0);

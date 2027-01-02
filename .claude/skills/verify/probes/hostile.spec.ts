@@ -2,12 +2,13 @@
  * Malformed input to every route that takes JSON, and to the WebSocket. The server must refuse it with a
  * 4xx answer, log no error, and still work afterwards. Rules S9 and S10 of docs/security-model.md.
  */
-import { expect, test } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { connectRealtime, createChannel, sendMessage, uploadPendingAttachment, waitForRealtimeEvent } from "../harness";
 import { signInThroughUi, waitForRealtimeConnected, withApp } from "../browser/support";
+import { TEXT, at, crowd, emptyBlock, letters, mark, nestedValues, piece, updateOf, value } from "../harness/note-writers";
 import { WRITE_ROUTES } from "../harness/write-routes";
-import { allMessages, buildWorld, evidence, messageId, NO_RATE_LIMITS, ok } from "./lib";
+import { allMessages, buildWorld, createNote, evidence, messageId, NO_RATE_LIMITS, ok, saveUpdates } from "./lib";
 
 const VALUES: readonly unknown[] = [
   null, true, -1, 0, 1e308, "", " ", "\u0000", "\ud800", "\u202e", "a".repeat(100_000), "'; DROP TABLE messages; --",
@@ -114,6 +115,20 @@ test("an uploaded page cannot run as one", async () => {
   }, { env: NO_RATE_LIMITS });
 });
 
+/** For how many ms the page could not answer while `action` ran. */
+async function blockedDuring(page: Page, action: () => Promise<unknown>): Promise<number> {
+  const blocked = await page.evaluateHandle(() => {
+    const sum = { ms: 0 };
+    new PerformanceObserver((entries) => {
+      for (const { duration } of entries.getEntries()) sum.ms += duration;
+    }).observe({ type: "longtask" });
+    return sum;
+  });
+  await action();
+  await page.waitForTimeout(500);
+  return Math.round(await blocked.evaluate(({ ms }) => ms));
+}
+
 test("a Channel full of hostile text opens as fast as one full of plain text", async ({ page }) => {
   // Each made a parser retry from every character. The longest Message is 10,000 characters.
   const long = (piece: string): string => piece.repeat(Math.floor(10_000 / piece.length));
@@ -129,24 +144,85 @@ test("a Channel full of hostile text opens as fast as one full of plain text", a
     }
     await signInThroughUi(page, app, admin.email, admin.password);
     await waitForRealtimeConnected(page);
-    await page.evaluate(() => {
-      const state = window as unknown as { blockedMs: number };
-      new PerformanceObserver((entries) => {
-        for (const { duration } of entries.getEntries()) state.blockedMs += duration;
-      }).observe({ type: "longtask" });
-    });
     const blocked: Record<string, number> = {};
     for (const slug of Object.keys(rooms)) {
-      await page.evaluate(() => {
-        (window as unknown as { blockedMs: number }).blockedMs = 0;
+      blocked[slug] = await blockedDuring(page, async () => {
+        await page.getByRole("link", { name: new RegExp(slug) }).first().click();
+        await expect(page.locator(".message-item")).toHaveCount(45, { timeout: 60_000 });
       });
-      await page.getByRole("link", { name: new RegExp(slug) }).first().click();
-      await expect(page.locator(".message-item")).toHaveCount(45, { timeout: 60_000 });
-      await page.waitForTimeout(500);
-      blocked[slug] = Math.round(await page.evaluate(() => (window as unknown as { blockedMs: number }).blockedMs));
     }
     evidence("hostile/blocked-ms.json", blocked);
     console.log(`page blocked for ${JSON.stringify(blocked)} ms`);
     expect(blocked.hostile!).toBeLessThan(blocked.plain! + 800);
+  }, { env: NO_RATE_LIMITS });
+});
+
+const noteText = (page: Page): Locator => page.getByRole("textbox", { name: "Note text" });
+
+const shows = (page: Page, count: number): Promise<void> =>
+  expect(async () => {
+    expect((await noteText(page).textContent())?.length).toBe(count);
+  }).toPass({ timeout: 90_000 });
+
+test("a Note by 20,000 writers opens and changes as fast as one by a single writer", async ({ page }) => {
+  const LETTERS = 20_000;
+  const start = updateOf(emptyBlock);
+  // In parts, as they come in when many write at once.
+  const crowds = [1, 2, 3, 4, 5, 6, 7, 8].map((part) => crowd(part * LETTERS, LETTERS / 8, { parent: TEXT }));
+  const row = updateOf([piece(at(1, 2), letters("a".repeat(LETTERS)), { parent: TEXT })]);
+  await withApp(async (app) => {
+    const { admin, generalId } = await buildWorld(app, "hostile");
+    const single = await createNote(admin.client, generalId, "single", [start, row]);
+    await createNote(admin.client, generalId, "crowded", [start, ...crowds]);
+    await signInThroughUi(page, app, admin.email, admin.password);
+    await waitForRealtimeConnected(page);
+    await page.getByRole("link", { name: "Notes", exact: true }).click();
+    const open = async (name: string): Promise<void> => {
+      await page.getByRole("link", { name }).click();
+      await shows(page, LETTERS);
+    };
+
+    const opened = await blockedDuring(page, () => open("single"));
+    const added = await blockedDuring(page, async () => {
+      await saveUpdates(admin.client, single, crowds);
+      await shows(page, 2 * LETTERS);
+    });
+    await page.getByRole("link", { name: "All notes" }).click();
+    const crowded = await blockedDuring(page, () => open("crowded"));
+    evidence("hostile/note-blocked-ms.json", { opened, added, crowded });
+    console.log(`page blocked for ${JSON.stringify({ opened, added, crowded })} ms`);
+    expect(Math.max(added, crowded)).toBeLessThan(opened + 1_500);
+  }, { env: NO_RATE_LIMITS });
+});
+
+test("a Note with what no editor writes opens, takes text at once, and can still be saved", async ({ page }) => {
+  const PAIRS = 1_000;
+  const SAVES = 205; // So many that the server merges them.
+  const large = Object.fromEntries(Array.from({ length: 20_000 }, (_, index) => [`key${index}`, 1]));
+  const pairs = Array.from({ length: PAIRS }, () => [mark("bold", {}), letters("a"), mark("bold", null), letters("b")]);
+  const contents = [mark("link", { href: 5 }), ...nestedValues(20_000), mark("italic", large), ...pairs.flat()];
+  const row = contents.map((content, index) =>
+    piece(at(1, 2 + index), content, index === 0 ? { parent: TEXT } : { left: at(1, 1 + index) }),
+  );
+  const indent = piece(at(2, 0), value({ valueOf: 1, toString: 1 }), { parent: at(1, 0), key: "indent" });
+  const later = Array.from({ length: SAVES }, (_, index) =>
+    updateOf([piece(at(3, index), letters("c"), { left: index === 0 ? row.at(-1)!.id : at(3, index - 1) })]),
+  );
+  await withApp(async (app) => {
+    const { admin, generalId } = await buildWorld(app, "hostile");
+    const noteId = await createNote(admin.client, generalId, "odd", [updateOf([...emptyBlock, ...row]), updateOf([indent])]);
+    await signInThroughUi(page, app, admin.email, admin.password);
+    await waitForRealtimeConnected(page);
+    await page.getByRole("link", { name: "Notes", exact: true }).click();
+    await page.getByRole("link", { name: "odd" }).click();
+    await shows(page, 2 * PAIRS);
+    const typed = await blockedDuring(page, () => noteText(page).pressSequentially("xyz"));
+    console.log(`page blocked for ${typed} ms by three letters`);
+    expect(typed).toBeLessThan(1_500);
+    await saveUpdates(admin.client, noteId, later);
+    await shows(page, 2 * PAIRS + 3 + SAVES);
+    await expect(page.getByTestId("note-status")).toHaveText("Saved");
+    await page.reload();
+    await shows(page, 2 * PAIRS + 3 + SAVES);
   }, { env: NO_RATE_LIMITS });
 });

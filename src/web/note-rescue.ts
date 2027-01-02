@@ -6,100 +6,98 @@
  * at that moment. An update lists every character that its author deleted, so
  * characters that go without being listed are ones the author never saw. The
  * Member who wrote them puts them back as a block of their own.
+ *
+ * What counts is the update that removed the block. Later ones can list its text
+ * as well, because their authors got it when its block was gone already.
  */
 import * as Y from "yjs";
 
-/** The document's blocks, as the editor stores them. */
-export const NOTE_FIELD = "text";
-export const BLOCK_NAME = "block";
+import { BLOCK_NAME, append, readChanges, type Deleted } from "../shared/note-changes";
+import { addUpdates, noteBlocks } from "./note-updates";
 
-export function noteBlocks(doc: Y.Doc): Y.XmlFragment {
-  return doc.getXmlFragment(NOTE_FIELD);
-}
-
-/** The block that holds `item`, or null when it is not text of a block. */
-function blockOf(doc: Y.Doc, item: Y.Item): Y.XmlElement | null {
-  const text = item.parent;
-  const block = text instanceof Y.XmlText ? text.parent : null;
-  return block instanceof Y.XmlElement && block.parent === noteBlocks(doc) ? block : null;
-}
-
-/** The part of a deleted item's text that the update's author did not delete. */
-function unseenText(item: Y.Item, deletedByAuthor: ReturnType<typeof Y.createDeleteSet>): string {
-  if (!(item.content instanceof Y.ContentString)) {
-    return "";
+/** The items in a container, from left to right. */
+function* itemsIn(container: Y.Item["content"] | Y.XmlFragment): Generator<Y.Item> {
+  const type = container instanceof Y.ContentType ? container.type : container;
+  let item = type instanceof Y.AbstractType ? type._start : null;
+  for (; item !== null; item = item.right) {
+    yield item;
   }
-  const { client, clock } = item.id;
-  return Array.from({ length: item.length }, (_, offset) =>
-    Y.isDeleted(deletedByAuthor, Y.createID(client, clock + offset))
-      ? ""
-      : (item.content as Y.ContentString).str.charAt(offset),
-  ).join("");
-}
-
-/** Where a block goes that takes the place of `removed`. */
-function indexAfter(blocks: Y.XmlFragment, removed: Y.XmlElement): number {
-  const order = blocks.toArray();
-  for (let left = removed._item?.left ?? null; left !== null; left = left.left) {
-    if (!left.deleted && left.content instanceof Y.ContentType) {
-      return order.indexOf(left.content.type as Y.XmlElement) + 1;
-    }
-  }
-  return 0;
 }
 
 /**
- * Applies an update from the server with `origin`. Text written in this tab
- * that would be lost comes back in a second change, made as if typed here.
+ * For each of the first `length` characters that a client wrote, the first of the updates
+ * that lists it as deleted. Their number when none does.
  */
-export function applyUpdateKeepingText(doc: Y.Doc, update: Uint8Array, origin: unknown): void {
-  const lost = new Map<Y.XmlElement, string>();
-  const collect = (transaction: Y.Transaction): void => {
-    const own = transaction.deleteSet.clients.get(doc.clientID);
-    if (transaction.origin !== origin || own === undefined) {
+function firstToList(deletions: readonly Deleted[], client: number, length: number): Uint32Array {
+  const first = new Uint32Array(length).fill(deletions.length);
+  // From the last one back, so that the first one stays.
+  for (let index = deletions.length - 1; index >= 0; index -= 1) {
+    for (const { clock, len } of deletions[index]!.clients.get(client) ?? []) {
+      first.fill(index, clock, clock + len);
+    }
+  }
+  return first;
+}
+
+/** The part of an item's text that was not listed when its block was removed, nor before that. */
+function unseenText({ id, content }: Y.Item, listedBy: Uint32Array, removedBy: number): string {
+  const text = content instanceof Y.ContentString ? content.str : "";
+  return text
+    .split("")
+    .filter((_, offset) => listedBy[id.clock + offset]! > removedBy)
+    .join("");
+}
+
+/**
+ * Adds updates from the server with `origin`. Text written in this tab that
+ * would be lost comes back in a second change, made as if typed here.
+ */
+export function addUpdatesKeepingText(
+  doc: Y.Doc,
+  updates: readonly Uint8Array[],
+  origin: unknown,
+): void {
+  /** Blocks with such text, by the one that they go below. Null for the top. */
+  const kept = new Map<Y.Item | null, Y.XmlElement[]>();
+  const collect = ({ origin: cause, deleteSet, beforeState }: Y.Transaction): void => {
+    if (cause !== origin || !deleteSet.clients.has(doc.clientID)) {
       return;
     }
-    const deletedByAuthor = Y.decodeUpdate(update).ds;
-    const items = new Map<Y.XmlText, Map<Y.Item, string>>();
-    Y.iterateDeletedStructs(transaction, transaction.deleteSet, (struct) => {
-      if (!(struct instanceof Y.Item) || struct.id.client !== doc.clientID) {
-        return;
+    const deletions = updates.map((update) => readChanges([update]).deleted);
+    const listedBy = firstToList(deletions, doc.clientID, beforeState.get(doc.clientID) ?? 0);
+    let above: Y.Item | null = null;
+    for (const block of itemsIn(noteBlocks(doc))) {
+      if (!block.deleted) {
+        above = block;
+        continue;
       }
-      const block = blockOf(doc, struct);
-      const text = unseenText(struct, deletedByAuthor);
-      if (block?._item?.deleted === true && text !== "") {
-        const parent = struct.parent as Y.XmlText;
-        items.set(parent, (items.get(parent) ?? new Map<Y.Item, string>()).set(struct, text));
+      const own = [...itemsIn(block.content)]
+        .flatMap(({ content }) => [...itemsIn(content)])
+        .filter(({ id }) => id.client === doc.clientID && Y.isDeleted(deleteSet, id));
+      if (own.length === 0) {
+        continue;
       }
-    });
-    for (const [parent, texts] of items) {
-      // In reading order, which is not the order the characters were typed in.
-      let joined = "";
-      for (let item = parent._start; item !== null; item = item.right) {
-        joined += texts.get(item) ?? "";
+      const removedBy = deletions.findIndex((deleted) => Y.isDeleted(deleted, block.id));
+      const text = own.map((item) => unseenText(item, listedBy, removedBy)).join("");
+      if (text.trim() !== "") {
+        const added = new Y.XmlElement(BLOCK_NAME);
+        added.insert(0, [new Y.XmlText(text)]);
+        append(kept, above, added);
       }
-      const block = parent.parent as Y.XmlElement;
-      lost.set(block, (lost.get(block) ?? "") + joined);
     }
   };
 
   // Runs before Yjs discards the content of what was deleted.
   doc.on("afterTransaction", collect);
   try {
-    Y.applyUpdate(doc, update, origin);
+    addUpdates(doc, updates, origin);
   } finally {
     doc.off("afterTransaction", collect);
   }
 
-  const kept = [...lost].filter(([, text]) => text.trim() !== "");
-  if (kept.length > 0) {
+  if (kept.size > 0) {
     doc.transact(() => {
-      const blocks = noteBlocks(doc);
-      for (const [removed, text] of kept) {
-        const block = new Y.XmlElement(BLOCK_NAME);
-        block.insert(0, [new Y.XmlText(text)]);
-        blocks.insert(indexAfter(blocks, removed), [block]);
-      }
+      kept.forEach((blocks, above) => noteBlocks(doc).insertAfter(above, blocks));
     });
   }
 }

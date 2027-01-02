@@ -2,13 +2,20 @@
  * Blocks in the editor: how they look in the page, how HTML and Markdown from
  * elsewhere become blocks, and which keys do what.
  *
- * Any new node, mark, or attribute needs a higher `NOTE_FORMAT`.
+ * Any new node, mark, or attribute needs a higher `NOTE_FORMAT` and a place in `note-changes.ts`.
  */
-import { Extension, Node, type Editor } from "@tiptap/core";
+import { Extension, InputRule, Node, type Editor, type Mark } from "@tiptap/core";
+import { Bold } from "@tiptap/extension-bold";
+import { Code } from "@tiptap/extension-code";
+import { Italic } from "@tiptap/extension-italic";
+import { Link } from "@tiptap/extension-link";
+import { Strike } from "@tiptap/extension-strike";
+import { Text } from "@tiptap/extension-text";
 import type { DOMOutputSpec, Node as DocNode, Slice } from "@tiptap/pm/model";
 import { Plugin, TextSelection, type Command } from "@tiptap/pm/state";
 import { Decoration, DecorationSet, type EditorView } from "@tiptap/pm/view";
 
+import { BLOCK_NAME } from "../shared/note-changes";
 import {
   BLOCK_TYPES,
   PLAIN,
@@ -28,7 +35,7 @@ import {
   type BlockAttrs,
   type BlockType,
 } from "./note-blocks";
-import { BLOCK_NAME } from "./note-rescue";
+import { NoteMenu } from "./note-menu";
 
 function copyAsText(slice: Slice): string {
   const lines: string[] = [];
@@ -113,9 +120,9 @@ function readForeign(element: HTMLElement): BlockAttrs | false {
   return { ...PLAIN, type: element.closest("blockquote") !== null ? "quote" : "text" };
 }
 
-export const Doc = Node.create({ name: "doc", topNode: true, content: `${BLOCK_NAME}+` });
+const Doc = Node.create({ name: "doc", topNode: true, content: `${BLOCK_NAME}+` });
 
-export const Block = Node.create({
+const Block = Node.create({
   name: BLOCK_NAME,
   content: "text*",
   marks: "_",
@@ -280,7 +287,7 @@ function isCheckbox(target: EventTarget | null): target is Element {
 }
 
 /** Pasted plain text, with Markdown lists and headings recognized. */
-export const PasteMarkdown = Extension.create({
+const PasteMarkdown = Extension.create({
   name: "pasteMarkdown",
   addProseMirrorPlugins() {
     const { schema } = this.editor;
@@ -322,3 +329,38 @@ export const PasteMarkdown = Extension.create({
     ];
   },
 });
+
+/** Leaves text such as `__init__` alone in a code block. */
+function notInCode(mark: Mark): Mark {
+  return mark.extend({
+    addInputRules() {
+      return (this.parent?.() ?? []).map(
+        (rule) =>
+          new InputRule({
+            find: rule.find,
+            undoable: rule.undoable,
+            handler: (props) =>
+              insideCode(props.state.selection.$from) ? null : rule.handler(props),
+          }),
+      );
+    },
+  });
+}
+
+/** All that a Note can contain, and how it is written. */
+export const EXTENSIONS = [
+  Doc,
+  Block,
+  Text,
+  NoteMenu,
+  PasteMarkdown,
+  notInCode(Bold),
+  notInCode(Italic),
+  notInCode(Strike),
+  notInCode(Code),
+  // Only the address is stored, so nobody can store other attributes for the link.
+  Link.extend({ addAttributes: () => ({ href: { default: null } }) }).configure({
+    defaultProtocol: "https",
+    HTMLAttributes: { target: "_blank", rel: "noopener noreferrer nofollow" },
+  }),
+];

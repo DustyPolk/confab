@@ -141,6 +141,9 @@ describe("Note storage", () => {
     expect(isYjsUpdate(Y.encodeStateAsUpdate(doc))).toBe(false);
     doc.getText("text").insert(0, "a");
     expect(isYjsUpdate(Y.encodeStateAsUpdate(doc))).toBe(true);
+    const before = Y.encodeStateVector(doc);
+    doc.getText("text").delete(0, 1);
+    expect(isYjsUpdate(Y.encodeStateAsUpdate(doc, before))).toBe(true);
     expect(isYjsUpdate(Y.encodeStateAsUpdate(doc).slice(0, 5))).toBe(false);
     expect(isYjsUpdate(new Uint8Array([200, 1, 2]))).toBe(false);
   });
