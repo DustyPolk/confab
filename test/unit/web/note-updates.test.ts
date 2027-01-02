@@ -7,6 +7,7 @@ import { mergeNoteUpdates } from "../../../src/shared/note-merge";
 import { addUpdatesKeepingText } from "../../../src/web/note-rescue";
 import { EXTENSIONS } from "../../../src/web/note-schema";
 import { addUpdates, everythingIn, noteBlocks } from "../../../src/web/note-updates";
+import { cpuTime } from "../../harness/cpu-time";
 import {
   CROWD,
   TEXT,
@@ -491,10 +492,8 @@ describe("Large Notes", () => {
     ],
   ])("open in time that grows with their size only: %s", (_name, length, make) => {
     const updates = make();
-    const start = performance.now();
     const doc = new Y.Doc();
-    addUpdates(doc, updates);
-    expect(performance.now() - start).toBeLessThan(2_000);
+    expect(cpuTime(() => addUpdates(doc, updates))).toBeLessThan(2_000);
     expect(textOf(doc, 0).length).toBe(length);
   });
 
@@ -544,9 +543,7 @@ describe("Large Notes", () => {
     addUpdates(doc, [updateOf(before)]);
     let events = 0;
     noteBlocks(doc).observeDeep(({ length }) => (events += length));
-    const start = performance.now();
-    addUpdates(doc, [change], "others");
-    expect(performance.now() - start).toBeLessThan(2_000);
+    expect(cpuTime(() => addUpdates(doc, [change], "others"))).toBeLessThan(2_000);
     expect(events).toBeGreaterThan(0);
   });
 
@@ -563,9 +560,7 @@ describe("Large Notes", () => {
       [],
       blocks.map((written) => [written._item!.id, 1]),
     );
-    const start = performance.now();
-    addUpdatesKeepingText(doc, [change], "others");
-    expect(performance.now() - start).toBeLessThan(2_000);
+    expect(cpuTime(() => addUpdatesKeepingText(doc, [change], "others"))).toBeLessThan(2_000);
     const shown = noteBlocks(doc).toArray();
     expect(shown.map((each) => (each as Y.XmlElement).get(0).toString())).toEqual(words);
   });
@@ -600,11 +595,9 @@ describe("Large Notes", () => {
   ])("add a letter as fast when %s", (_name, before, letter, length) => {
     const doc = new Y.Doc();
     addUpdates(doc, [updateOf(before)]);
-    const start = performance.now();
-    for (let index = 0; index < 200; index += 1) {
-      addUpdates(doc, [updateOf([letter(index)])], "others");
-    }
-    expect(performance.now() - start).toBeLessThan(2_000);
+    const changes = many(200, (index) => updateOf([letter(index)]));
+    const type = (): void => changes.forEach((change) => addUpdates(doc, [change], "others"));
+    expect(cpuTime(type)).toBeLessThan(2_000);
     expect(textOf(doc, 0).length).toBe(length);
   });
 });

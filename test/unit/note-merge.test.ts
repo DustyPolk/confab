@@ -3,6 +3,7 @@ import * as Y from "yjs";
 
 import { mergeNoteUpdates } from "../../src/shared/note-merge";
 import { isYjsUpdate } from "../../src/worker/domain/notes";
+import { cpuTime } from "../harness/cpu-time";
 import {
   TEXT,
   at,
@@ -163,10 +164,10 @@ describe("Merging the updates of a Note", () => {
     for (let index = 0; index < 20_000; index += 1) {
       doc.getText("text").insert(0, "a");
     }
-    const prepended = Y.encodeStateAsUpdate(doc);
-    const start = performance.now();
-    mergeNoteUpdates([crowd(1, 40_000), crowd(50_000, 40_000)]);
-    mergeNoteUpdates([prepended, crowd(1, 10_000)]);
-    expect(performance.now() - start).toBeLessThan(2_000);
+    const sets = [
+      [crowd(1, 40_000), crowd(50_000, 40_000)],
+      [Y.encodeStateAsUpdate(doc), crowd(1, 10_000)],
+    ];
+    expect(cpuTime(() => sets.forEach(mergeNoteUpdates))).toBeLessThan(2_000);
   });
 });
