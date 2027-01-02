@@ -2,14 +2,8 @@
  * The editor for one Note. Large, so `NoteView` loads this module only when a
  * Note is opened.
  */
-import { InputRule, type Editor, type Mark } from "@tiptap/core";
-import { Bold } from "@tiptap/extension-bold";
-import { Code } from "@tiptap/extension-code";
+import type { Editor } from "@tiptap/core";
 import { Collaboration } from "@tiptap/extension-collaboration";
-import { Italic } from "@tiptap/extension-italic";
-import { Link } from "@tiptap/extension-link";
-import { Strike } from "@tiptap/extension-strike";
-import { Text } from "@tiptap/extension-text";
 import { EditorContent, useEditor, useEditorState } from "@tiptap/react";
 import { BubbleMenu } from "@tiptap/react/menus";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -20,49 +14,14 @@ import type { ApiRequestError } from "./api";
 import { useIsArchived } from "./archived";
 import { AutosaveText } from "./AutosaveText";
 import type { SyncStatus } from "./content-sync";
-import { insideCode } from "./note-blocks";
-import { NoteMenu, chooseFromMenu, readNoteMenu, type OpenNoteMenu } from "./note-menu";
+import { chooseFromMenu, readNoteMenu, type OpenNoteMenu } from "./note-menu";
 import { BLOCK_NAME, noteBlocks } from "./note-rescue";
-import { Block, Doc, PasteMarkdown } from "./note-schema";
+import { EXTENSIONS } from "./note-schema";
 import { NoteSync, readUpdates } from "./note-sync";
 import { NoteToolbar } from "./NoteToolbar";
 import { fetchNote, saveNote } from "./notes-api";
 import { isTouchPrimary } from "./touch";
 import type { LoadedContent } from "./use-open-content";
-
-/** Leaves text such as `__init__` alone in a code block. */
-function notInCode(mark: Mark): Mark {
-  return mark.extend({
-    addInputRules() {
-      return (this.parent?.() ?? []).map(
-        (rule) =>
-          new InputRule({
-            find: rule.find,
-            undoable: rule.undoable,
-            handler: (props) =>
-              insideCode(props.state.selection.$from) ? null : rule.handler(props),
-          }),
-      );
-    },
-  });
-}
-
-const EXTENSIONS = [
-  Doc,
-  Block,
-  Text,
-  NoteMenu,
-  PasteMarkdown,
-  notInCode(Bold),
-  notInCode(Italic),
-  notInCode(Strike),
-  notInCode(Code),
-  // Only the address is stored, so nobody can store other attributes for the link.
-  Link.extend({ addAttributes: () => ({ href: { default: null } }) }).configure({
-    defaultProtocol: "https",
-    HTMLAttributes: { target: "_blank", rel: "noopener noreferrer nofollow" },
-  }),
-];
 
 export interface NoteEditorProps {
   loaded: LoadedContent<NoteDetailResponse>;

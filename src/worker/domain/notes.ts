@@ -10,6 +10,7 @@
  */
 import * as Y from "yjs";
 
+import { mergeNoteUpdates } from "../../shared/note-merge";
 import { MAX_NOTES_PER_CHANNEL, MAX_NOTE_SIZE, type Note } from "../../shared/notes";
 import type { RateLimitConfig } from "../config";
 import {
@@ -29,7 +30,6 @@ import {
   type ListContentResult,
   type WriteContentResult,
 } from "./channel-content";
-import { mergeNoteUpdates } from "./note-merge";
 import { consumeRateLimit, noteMergeRateLimitBucket, noteWriteRateLimitBucket } from "./rate-limit";
 import type { DomainSqlStorage } from "./sql-storage";
 

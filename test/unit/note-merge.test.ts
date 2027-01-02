@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 
-import { mergeNoteUpdates } from "../../src/worker/domain/note-merge";
+import { mergeNoteUpdates } from "../../src/shared/note-merge";
 
 /** Numbers from 0 up to `below`, the same in every run. */
 function dice(seed: number): (below: number) => number {
