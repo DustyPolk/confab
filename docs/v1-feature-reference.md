@@ -2909,9 +2909,14 @@ DMs.
   check mark are attributes, because changing an attribute does not disturb someone who is typing in
   the Block. When a Member deletes or joins a Block while another writes in it, the new words come
   back as a Block of their own (`src/web/note-rescue.ts`).
-- `format` is the version of what a Note can contain (`NOTE_FORMAT`). An editor removes what it does
-  not know, so a tab from before an upgrade gets `409 note_editor_outdated` and asks for a reload.
-  Raise it with every new node, mark, or attribute.
+- `format` is the version of what a Note can contain (`NOTE_FORMAT`). Reading an update leaves out
+  what the reader does not know (`src/shared/note-changes.ts`), so a tab from before an upgrade gets
+  `409 note_editor_outdated` and asks for a reload. Raise it with every new node, mark, or attribute,
+  and add the new one to that file.
+- `src/web/note-updates.ts` adds updates to the editor's document, instead of `Y.applyUpdate`. The
+  time grows only with the size of the Note, whoever wrote it. The text is the one that Yjs gives,
+  except that it never depends on the order in which updates arrive. With Yjs it can, after someone
+  undoes a change.
 - Changes are throttled per Member by `NOTE_WRITE_RATE_LIMIT_*` (default `300 / 60s`). A tenth of
   that applies to saves that merge the whole text: one in 200, and every one once a Note is full.
 - Realtime: `note.updated` goes to the Channel's members with the name, last editor, and new version

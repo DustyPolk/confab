@@ -21,10 +21,11 @@ export const MAX_NOTE_SIZE = 1024 * 1024;
 export const MAX_NOTE_SAVE_BYTES = 1536 * 1024;
 
 /**
- * Version of the text format that the editor writes. An editor removes blocks
- * it does not know, for everyone, so a tab that is older than the server has to
- * stop before it opens or saves a Note. Raise this whenever the editor gains a
- * node, a mark, or an attribute.
+ * Version of the text format that the editor writes. An editor leaves out what
+ * it does not know and can remove it for everyone, so a tab that is older than
+ * the server has to stop before it opens or saves a Note. Raise this whenever
+ * the editor gains a node, a mark, or an attribute, and add the new one to
+ * `note-changes.ts`.
  */
 export const NOTE_FORMAT = 1;
 

@@ -9,15 +9,16 @@ import { BubbleMenu } from "@tiptap/react/menus";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import * as Y from "yjs";
 
+import { BLOCK_NAME } from "../shared/note-changes";
 import { NOTE_NAME_MAX_LENGTH, type Note, type NoteDetailResponse } from "../shared/notes";
 import type { ApiRequestError } from "./api";
 import { useIsArchived } from "./archived";
 import { AutosaveText } from "./AutosaveText";
 import type { SyncStatus } from "./content-sync";
 import { chooseFromMenu, readNoteMenu, type OpenNoteMenu } from "./note-menu";
-import { BLOCK_NAME, noteBlocks } from "./note-rescue";
 import { EXTENSIONS } from "./note-schema";
 import { NoteSync, readUpdates } from "./note-sync";
+import { addUpdates, noteBlocks } from "./note-updates";
 import { NoteToolbar } from "./NoteToolbar";
 import { fetchNote, saveNote } from "./notes-api";
 import { isTouchPrimary } from "./touch";
@@ -49,9 +50,7 @@ export default function NoteEditor({
   readOnlyRef.current = readOnly;
   const [doc] = useState(() => {
     const created = new Y.Doc();
-    for (const update of readUpdates(loaded.detail)) {
-      Y.applyUpdate(created, update);
-    }
+    addUpdates(created, readUpdates(loaded.detail));
     return created;
   });
   const [touch] = useState(isTouchPrimary);

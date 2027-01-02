@@ -13,7 +13,7 @@
 import type { Node as DocNode, ResolvedPos } from "@tiptap/pm/model";
 import type { Command, EditorState, Transaction } from "@tiptap/pm/state";
 
-import { BLOCK_NAME } from "./note-rescue";
+import { BLOCK_NAME } from "../shared/note-changes";
 
 export const BLOCK_TYPES = [
   "text",

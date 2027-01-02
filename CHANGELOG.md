@@ -21,6 +21,8 @@ Before the public release of 0.2.0-beta.1, this project was called "Team Chat", 
 - In the Home Screen app on an iPhone, swiping back or forward shows your theme's background behind the two screens. It
   showed white, also in dark themes. An iPhone may keep the old color until you remove the app and add it to the Home
   Screen again. Before you add it, choose your theme in Safari.
+- Opening a Note, and showing what others write in it, now take time that grows only with the size of the Note.
+- A Note still opens and saves when one of its saved changes is damaged.
 
 ## [0.8.3-beta.1] - 2026-12-24
 

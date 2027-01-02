@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 
+import { BLOCK_NAME } from "../../src/shared/note-changes";
 import { mergeNoteUpdates } from "../../src/shared/note-merge";
 import {
   NOTE_FORMAT,
@@ -9,8 +10,8 @@ import {
   type NoteDetailResponse,
 } from "../../src/shared/notes";
 import { SAVE_INTERVAL_MS, type SyncStatus } from "../../src/web/content-sync";
-import { BLOCK_NAME, noteBlocks } from "../../src/web/note-rescue";
 import { NoteSync } from "../../src/web/note-sync";
+import { noteBlocks } from "../../src/web/note-updates";
 import { ApiRequestError } from "../../src/web/transport";
 
 /** A server that behaves like the real one, without storage limits. */
@@ -64,6 +65,8 @@ function texts(doc: Y.Doc): string[] {
 function openEditor(server: FakeServer) {
   const doc = new Y.Doc();
   server.updates.forEach(({ update }) => Y.applyUpdate(doc, update));
+  // As in the editor. It keeps the text that someone erases.
+  new Y.UndoManager(noteBlocks(doc));
   const statuses: SyncStatus[] = [];
   const lost: number[] = [];
   let outdated = 0;
@@ -121,6 +124,16 @@ async function exchange(server: FakeServer, ...editors: Array<ReturnType<typeof 
     await settle();
     editors.forEach((editor) => editor.sync.versionAnnounced(server.version));
   }
+  await settle();
+}
+
+/** Makes an editor send all that it has, as it does after a refusal. */
+async function sendAll(server: FakeServer, editor: ReturnType<typeof openEditor>) {
+  server.failWith = new ApiRequestError(422, "note_too_large", "Too long.");
+  editor.type(0, 0, "!");
+  await settle();
+  server.failWith = null;
+  editor.erase(0, 0, 1);
   await settle();
 }
 
@@ -184,6 +197,40 @@ describe("NoteSync", () => {
     expect(server.read()).toEqual(expected);
   });
 
+  it("keeps it too when later changes arrive together with the deletion", async () => {
+    const server = new FakeServer();
+    const one = openEditor(server);
+    ["a", "b"].forEach((text, index) => one.add(index, text));
+    await settle();
+    const two = openEditor(server);
+    two.type(1, 1, " new");
+    one.remove(1);
+    await settle();
+    // Lists the new text as deleted. `one` got it when its block was gone already.
+    await sendAll(server, one);
+    await exchange(server, one, two);
+    expect(two.read()).toEqual(["a", " new"]);
+    expect(one.read()).toEqual(two.read());
+    expect(server.read()).toEqual(two.read());
+  });
+
+  it("keeps the order of the blocks that it brings back", async () => {
+    const server = new FakeServer();
+    const one = openEditor(server);
+    ["a", "b", "c"].forEach((text, index) => one.add(index, text));
+    await settle();
+    const two = openEditor(server);
+    one.remove(2);
+    await settle();
+    one.remove(1);
+    await settle();
+    two.type(2, 1, " last");
+    two.type(1, 1, " first");
+    await exchange(server, one, two);
+    expect(two.read()).toEqual(["a", " first", " last"]);
+    expect(server.read()).toEqual(two.read());
+  });
+
   it("does not bring back text that its writer had saved or erased before the deletion", async () => {
     const server = new FakeServer();
     const one = openEditor(server);
@@ -197,6 +244,23 @@ describe("NoteSync", () => {
     two.type(1, 5, " oops");
     two.erase(1, 5, 5);
     one.remove(1);
+    await exchange(server, one, two);
+    expect([one.read(), two.read(), server.read()]).toEqual([["a"], ["a"], ["a"]]);
+  });
+
+  it("does not bring back text that someone else erased before the deletion", async () => {
+    const server = new FakeServer();
+    const one = openEditor(server);
+    ["a", "b"].forEach((text, index) => one.add(index, text));
+    await settle();
+    const two = openEditor(server);
+    two.type(1, 1, " new");
+    await exchange(server, one, two);
+    one.erase(1, 1, 4);
+    await settle();
+    one.remove(1);
+    await settle();
+    await sendAll(server, one);
     await exchange(server, one, two);
     expect([one.read(), two.read(), server.read()]).toEqual([["a"], ["a"], ["a"]]);
   });

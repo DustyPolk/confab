@@ -8,8 +8,7 @@
  * and then the updates of a Note are merged into one, which also drops text that
  * was deleted.
  */
-import * as Y from "yjs";
-
+import { readChanges } from "../../shared/note-changes";
 import { mergeNoteUpdates } from "../../shared/note-merge";
 import { MAX_NOTES_PER_CHANNEL, MAX_NOTE_SIZE, type Note } from "../../shared/notes";
 import type { RateLimitConfig } from "../config";
@@ -141,8 +140,8 @@ const NOTES: ContentKind<Note> = {
 /** Whether `update` is a well-formed Yjs update that changes something. */
 export function isYjsUpdate(update: Uint8Array): boolean {
   try {
-    const { structs, ds } = Y.decodeUpdate(update);
-    return structs.length > 0 || ds.clients.size > 0;
+    const { structs, deleted } = readChanges([update]);
+    return structs.size > 0 || deleted.clients.size > 0;
   } catch {
     return false;
   }

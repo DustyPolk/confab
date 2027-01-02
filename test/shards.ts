@@ -24,6 +24,7 @@ export const SLOW_FILES: Readonly<Record<string, number>> = {
   "test/unit/search-index-differential-2.test.ts": 26,
   "test/unit/search-index-differential-3.test.ts": 26,
   "test/unit/search-index-unindexed.test.ts": 24,
+  "test/unit/web/note-updates.test.ts": 24,
   "test/integration/mail-config.test.ts": 23,
   "test/integration/push.test.ts": 23,
   "test/integration/backup-contract.test.ts": 21,

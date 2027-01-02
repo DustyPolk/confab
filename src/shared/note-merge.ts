@@ -1,42 +1,24 @@
 /**
- * Merging the stored updates of a Note into one.
+ * Merging the saved updates of a Note into one.
  *
  * This only sorts and joins the pieces of text. It never works out their order, as loading
  * them into a `Y.Doc` would, so the work grows with the size of the updates and with nothing else.
  */
 import * as Y from "yjs";
 
-type Struct = ReturnType<typeof Y.decodeUpdate>["structs"][number];
-type DeletedRanges = ReadonlyArray<{ readonly clock: number; readonly len: number }>;
+import {
+  cut,
+  emptied,
+  endOf,
+  readChanges,
+  writeChanges,
+  type Deleted,
+  type NoteChanges,
+  type Struct,
+  type Structs,
+} from "./note-changes";
 
-/** The structs of each client, in order and without overlaps. */
-type Structs = ReadonlyMap<number, readonly Struct[]>;
-
-const endOf = ({ id, length }: Struct): number => id.clock + length;
-
-/** The same item without what was in it. Others still find their place by it. */
-function emptied({ id, origin, rightOrigin, parent, parentSub, length }: Y.Item): Y.Item {
-  return new Y.Item(id, null, origin, null, rightOrigin, parent, parentSub, new Y.ContentDeleted(length));
-}
-
-/** Cuts text in two, `length` characters into it. */
-function cut(item: Y.Item, length: number): [Y.Item, Y.Item] {
-  const { id, origin, rightOrigin, parent, parentSub, content } = item;
-  const after = content.splice(length);
-  return [
-    new Y.Item(id, null, origin, null, rightOrigin, parent, parentSub, content),
-    new Y.Item(
-      Y.createID(id.client, id.clock + length),
-      null,
-      Y.createID(id.client, id.clock + length - 1),
-      null,
-      rightOrigin,
-      parent,
-      parentSub,
-      after,
-    ),
-  ];
-}
+type DeletedRanges = NonNullable<ReturnType<Deleted["clients"]["get"]>>;
 
 /** The parts of `item`, with the deleted ones emptied. `ranges` start with the first that ends after its start. */
 function withoutDeleted(item: Y.Item, ranges: DeletedRanges, first: number): Y.Item[] {
@@ -95,7 +77,7 @@ function find(structs: Structs, { client, clock }: Y.ID): Struct | null {
  * Nothing here calls itself, and an item counts as kept while it is looked at, because an
  * update can claim to be nested without end or in itself.
  */
-function findsDeletedAround(structs: Structs, deleted: ReturnType<typeof Y.createDeleteSet>): (item: Y.Item) => boolean {
+function findsDeletedAround({ structs, deleted }: NoteChanges): (item: Y.Item) => boolean {
   /** What holds an item: another item, a `GC` when that is gone, or null for the Note itself. */
   const holders = new Map<Y.Item, Struct | null>();
   const holderOf = (item: Y.Item): Struct | null => {
@@ -179,27 +161,12 @@ function join(last: Struct | undefined, next: Struct): boolean {
   return true;
 }
 
-/** One update that gives the same text as all of `updates`, without the content of deleted text. */
-export function mergeNoteUpdates(updates: readonly Uint8Array[]): Uint8Array {
-  const { structs, ds } = Y.decodeUpdate(Y.mergeUpdates([...updates]));
-  const deleted = Y.mergeDeleteSets([ds]);
-
-  const byClient = new Map<number, Struct[]>();
-  for (const struct of structs) {
-    const list = byClient.get(struct.id.client);
-    if (list === undefined) {
-      byClient.set(struct.id.client, [struct]);
-    } else {
-      list.push(struct);
-    }
-  }
-
-  const isInDeleted = findsDeletedAround(byClient, deleted);
-
-  // Yjs's own format: for each client its structs in order, then what was deleted.
-  const encoder = new Y.UpdateEncoderV1();
-  encoder.writeLen(byClient.size);
-  for (const [client, list] of byClient) {
+/** The same changes without the content of deleted text, and with its pieces joined where they fit. */
+function tidied(changes: NoteChanges): NoteChanges {
+  const { structs, deleted } = changes;
+  const isInDeleted = findsDeletedAround(changes);
+  const tidy = new Map<number, Struct[]>();
+  for (const [client, list] of structs) {
     const ranges = deleted.clients.get(client) ?? [];
     let range = 0;
     const merged: Struct[] = [];
@@ -218,19 +185,12 @@ export function mergeNoteUpdates(updates: readonly Uint8Array[]): Uint8Array {
         }
       }
     }
-    encoder.writeLen(merged.length);
-    encoder.writeClient(client);
-    encoder.writeLen(merged[0]!.id.clock);
-    merged.forEach((struct) => struct.write(encoder, 0));
+    tidy.set(client, merged);
   }
-  encoder.writeLen(deleted.clients.size);
-  for (const [client, ranges] of deleted.clients) {
-    encoder.writeLen(client);
-    encoder.writeLen(ranges.length);
-    for (const { clock, len } of ranges) {
-      encoder.writeDsClock(clock);
-      encoder.writeDsLen(len);
-    }
-  }
-  return encoder.toUint8Array();
+  return { structs: tidy, deleted };
+}
+
+/** One update that gives the same text as all of `updates`, without the content of deleted text. */
+export function mergeNoteUpdates(updates: readonly Uint8Array[]): Uint8Array {
+  return writeChanges(tidied(readChanges(updates)));
 }

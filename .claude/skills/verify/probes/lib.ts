@@ -5,6 +5,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import type { AuthSessionResponse, Message, MessageListResponse } from "../../src/shared/api";
+import { NOTE_FORMAT, encodeUpdate, type Note } from "../../src/shared/notes";
 import { RATE_LIMIT_POLICIES } from "../../src/worker/config";
 import {
   completeFirstRunSetup,
@@ -185,5 +186,18 @@ export async function checkDatabase(dataDir: string): Promise<{ problems: unknow
     return { problems: [...integrity, ...db.prepare("PRAGMA foreign_key_check").all()], schemaVersion: version };
   } finally {
     db.close();
+  }
+}
+
+/** Creates a Note with `updates` in it. */
+export async function createNote(client: HttpClient, channelId: string, name: string, updates: readonly Uint8Array[]): Promise<string> {
+  const { note } = ok(await client.post(`/api/channels/${channelId}/notes`, { json: { name } }), 201).json<{ note: Note }>();
+  await saveUpdates(client, note.id, updates);
+  return note.id;
+}
+
+export async function saveUpdates(client: HttpClient, noteId: string, updates: readonly Uint8Array[]): Promise<void> {
+  for (const update of updates) {
+    ok(await client.post(`/api/notes/${noteId}/updates`, { json: { format: NOTE_FORMAT, update: encodeUpdate(update) } }));
   }
 }

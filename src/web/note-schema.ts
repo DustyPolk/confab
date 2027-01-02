@@ -2,7 +2,7 @@
  * Blocks in the editor: how they look in the page, how HTML and Markdown from
  * elsewhere become blocks, and which keys do what.
  *
- * Any new node, mark, or attribute needs a higher `NOTE_FORMAT`.
+ * Any new node, mark, or attribute needs a higher `NOTE_FORMAT` and a place in `note-changes.ts`.
  */
 import { Extension, InputRule, Node, type Editor, type Mark } from "@tiptap/core";
 import { Bold } from "@tiptap/extension-bold";
@@ -15,6 +15,7 @@ import type { DOMOutputSpec, Node as DocNode, Slice } from "@tiptap/pm/model";
 import { Plugin, TextSelection, type Command } from "@tiptap/pm/state";
 import { Decoration, DecorationSet, type EditorView } from "@tiptap/pm/view";
 
+import { BLOCK_NAME } from "../shared/note-changes";
 import {
   BLOCK_TYPES,
   PLAIN,
@@ -35,7 +36,6 @@ import {
   type BlockType,
 } from "./note-blocks";
 import { NoteMenu } from "./note-menu";
-import { BLOCK_NAME } from "./note-rescue";
 
 function copyAsText(slice: Slice): string {
   const lines: string[] = [];

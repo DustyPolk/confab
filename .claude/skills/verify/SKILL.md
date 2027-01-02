@@ -47,7 +47,7 @@ V exec <run> -- pnpm exec playwright test test/browser/<area>.spec.ts
 | --- | --- | --- |
 | `journey` | Two people in browsers, one on a phone: setup, invite, talk, server restart. Leaves screenshots | A broken app, console errors, requests to other hosts, tabs that do not recover |
 | `access` | Someone without access, and an Admin, try **every route in the route table** with a private Channel's real IDs, then lists, search, and realtime | S1 to S5, S8 |
-| `hostile` | Thousands of malformed bodies to every JSON route, odd URLs, WebSocket garbage, uploads that hold scripts | Anything that answers 5xx or logs an error; S9, S10 |
+| `hostile` | Thousands of malformed bodies to every JSON route, odd URLs, WebSocket garbage, uploads that hold scripts, and Messages and Notes that are hard to show | Anything that answers 5xx or logs an error, a tab that freezes; S9, S10 |
 | `secrets` | Uses each kind of secret, then searches the log and the data directory for it | S6, S12 |
 | `crash` | `SIGKILL` during writes, six times, then compares every Message and file hash | Lost or doubled writes |
 | `upgrade` | Fills the newest release, starts this source on its data, compares every answer, then goes back | Migrations that lose or change data |
@@ -60,6 +60,7 @@ V exec <run> -- pnpm exec playwright test test/browser/<area>.spec.ts
 | `video` | Takes the Channel away while a video plays, and sends a page that calls itself a video | A video that goes on for someone without access, or that runs as code |
 | `polls` | Holds back the answer to a vote while another tab changes it, closes a Poll while people vote, and takes the Channel away | Votes that are lost, doubled, late, or seen by others |
 | `slack-import` | Kills the server while it imports and removes, looks for an import as everyone before it is published, imports a hostile file in the browser, and reads random and damaged ones | Doubled or lost Messages, an import that shows early, rows left behind, private conversations or download tokens that leave the browser |
+| `notes` | Two people press keys at random in one Note, someone writes offline while a program removes the lines, and Notes that the newest release wrote are opened | Words that vanish or move, tabs that show different text, Notes that an upgrade changes |
 
 The first six are about the whole app. Each of the others attacks one feature, and was kept from the run that verified it.
 
